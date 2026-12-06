@@ -109,3 +109,33 @@ class ReadingExportAndroidTest {
         } finally { target.delete() }
     }
 }
+
+@RunWith(AndroidJUnit4::class)
+class ReadingPreviewAndroidTest {
+    @Test fun deeplyNestedMarkupLeavesFollowingMessagesReadable() = runBlocking {
+        val nested = "<div>".repeat(3000) + "正文" + "</div>".repeat(3000)
+        val messages = listOf(nested, "后续").mapIndexed { index, text ->
+            ChatMessageState(ConversationMessage(index.toString(), MessageRole.USER, text, "玩家"), displayContent = text)
+        }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val book = prepareReadingBook(context, "测试", "角色", messages)
+        assertEquals(listOf("〔内容嵌套过深〕", "后续"), book.entries.map { it.plainText() })
+    }
+
+    @Test fun formattedBlocksAndNestedSpansSurviveQuickJsAndEpubExport() = runBlocking {
+        val display = "<div>开场</div>\n\n~~~html\n<html><body><p>页内正文</p></body></html>\n~~~\n\n" +
+            "雨声 <span title=\"注\"><em>渐远</em></span>。"
+        val message = ChatMessageState(ConversationMessage("1", MessageRole.ASSISTANT, display, "角色"),
+            displayContent = display)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val book = prepareReadingBook(context, "测试", "角色", listOf(message))
+        assertEquals("开场\n\n页内正文\n\n雨声 渐远。", book.entries.single().plainText())
+        val file = book.cachedEpub(context)
+        try {
+            ZipFile(file).use { zip ->
+                val body = zip.getInputStream(zip.getEntry("EPUB/part0.xhtml")).bufferedReader().use { it.readText() }
+                assertTrue("页内正文" in body && "<em>渐远</em>" in body)
+            }
+        } finally { file.delete() }
+    }
+}

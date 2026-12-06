@@ -2,6 +2,7 @@ package io.github.zvensmoluya.tavernplayer.conversation.reading
 
 import android.content.Context
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.QuickJsException
 import io.github.zvensmoluya.tavernplayer.conversation.ChatMessageState
 import io.github.zvensmoluya.tavernplayer.conversation.ChatMessageStatus
 import io.github.zvensmoluya.tavernplayer.conversation.MessageRole
@@ -31,7 +32,8 @@ internal suspend fun prepareReadingBook(context: Context, title: String, charact
             val js = QuickJs.create(dispatcher)
             try {
                 js.memoryLimit = 96L * 1024 * 1024
-                js.maxStackSize = 2L * 1024 * 1024
+                // Stop deeply nested markup before exhausting the Android worker thread's native stack.
+                js.maxStackSize = 256L * 1024
                 js.evaluationTimeoutMillis = 10_000
                 js.evaluate<Any?>(bundle, filename = "reading.js")
                 val entries = messages.mapNotNull { item ->
@@ -40,8 +42,14 @@ internal suspend fun prepareReadingBook(context: Context, title: String, charact
                     val display = Json.encodeToString(item.displayContent)
                     val changes = Json.encodeToString(Json.encodeToString(item.displayChanges))
                     val incomplete = item.status != ChatMessageStatus.COMPLETE
-                    val result = js.evaluate<String>("JSON.stringify(Reading.paragraphs($display, JSON.parse($changes), $incomplete))")
-                    val paragraphs = Json.decodeFromString<List<List<ReadingRun>>>(result)
+                    val paragraphs = try {
+                        val result = js.evaluate<String>("JSON.stringify(Reading.paragraphs($display, JSON.parse($changes), $incomplete))")
+                        Json.decodeFromString<List<List<ReadingRun>>>(result)
+                    } catch (error: QuickJsException) {
+                        ensureActive()
+                        if (error.message?.startsWith("InternalError: stack overflow") != true) throw error
+                        listOf(listOf(ReadingRun("〔内容嵌套过深〕")))
+                    }
                     if (paragraphs.isEmpty()) null else ReadingEntry(item.message.authorName, item.message.role == MessageRole.USER, paragraphs)
                 }
                 ReadingBook(title, character, entries)

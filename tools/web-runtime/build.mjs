@@ -4,8 +4,34 @@ import { createHash } from 'node:crypto';
 
 const output = 'build/app-assets/web';
 await mkdir(output, { recursive: true });
+// Showdown 2.1.0 reads legacy RegExp.$1/$2 after testing its HTML markers.
+// QuickJS needs the captures from exec() itself. Adapt only the offline reader.
+const readingShowdown = {
+  name: 'reading-showdown',
+  setup(build) {
+    build.onLoad({ filter: /[\\/]showdown[\\/]dist[\\/]showdown\.js$/ }, async ({ path }) => {
+      let contents = (await readFile(path, 'utf8')).replaceAll('\r\n', '\n');
+      const loops = [
+        [String.raw`while (/¨C(\d+)C/.test(repText)) {
+      var num = RegExp.$1;`, String.raw`var span;
+    while ((span = /¨C(\d+)C/.exec(repText))) {
+      var num = span[1];`],
+        [String.raw`while (/¨(K|G)(\d+)\1/.test(grafsOutIt)) {
+      var delim = RegExp.$1,
+          num   = RegExp.$2;`, String.raw`var block;
+    while ((block = /¨(K|G)(\d+)\1/.exec(grafsOutIt))) {
+      var delim = block[1], num = block[2];`],
+      ];
+      for (const [before, after] of loops) {
+        if (!contents.includes(before)) throw new Error('Review the Showdown marker adapter after upgrading');
+        contents = contents.replace(before, after);
+      }
+      return { contents, loader: 'js' };
+    });
+  },
+};
 await build({ entryPoints: ['src/reading.mjs'], bundle: true, format: 'iife', globalName: 'Reading',
-  outfile: 'build/app-assets/reading.js', target: 'es2020', legalComments: 'eof' });
+  plugins: [readingShowdown], outfile: 'build/app-assets/reading.js', target: 'es2020', legalComments: 'eof' });
 for (const name of ['shell', 'parent', 'programs']) {
   await build({ entryPoints: [`src/${name}.mjs`], bundle: true, format: 'iife',
     globalName: name === 'programs' ? 'PlayerPrograms' : undefined,
