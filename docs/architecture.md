@@ -83,15 +83,15 @@ Prompt 文本与兼容字段、Preset 名称 / 控制格式 / 结构 marker、�
 
 `WorldBookImporter` 接受至多 32 MiB 的 UTF-8 JSON：ST World Info 的 `entries` 对象，或独立 Character Book 的 `entries` 数组。ST 扁平字段先归一化，再复用角色书解析器；重复 ID、无效条目拒绝整份导入。保留原始 JSON 和字段诊断，不执行程序。字段基线参考固定 [ST world-info.js](https://github.com/SillyTavern/SillyTavern/blob/8172dcd0ee672d3cd9a5e5f7af134f91a45cd2b8/public/scripts/world-info.js)。
 
-`WorldBookRepository` 异步读取独立原子 manifest，保存来源、不可变导入定义、启用状态和玩家覆盖，先落盘后发布；损坏文件不自动覆盖。书 ID 使用独立全局命名空间；同源重复导入复用已有项，不改变启用状态。另存为以当前导出内容建立新的恢复基线和 ID。
+`WorldBookRepository` 异步读取独立原子 manifest，保存来源、不可变导入定义、启用状态和玩家覆盖，先落盘后发布；损坏文件不自动覆盖。书 ID 使用独立全局命名空间；同源重复导入复用已有项，不改变启用状态。复制藏书时，以当前内容建立新的恢复基线和 ID。
 
-角色详情将附带书的原始字段和解析定义存入书库。同源复用规则同文件导入。「从书库添加」将条目正文、使用方式和原始模板哈希冻结为 `BorrowedWorldBook`，与来源书 ID 一起保存在会话的 `worldBookState`。副本使用独立的书和条目 ID，支持会话内调整和恢复到添加时的版本。
+角色详情支持保存整本附带书或单一条目。保存单条时按原始列表下标从解析定义及导出 JSON 中取出同一条目，以阅读器的条目标题命名，保留书级扫描和预算设置。同源复用规则同文件导入。「从书库添加」将条目正文、使用方式和原始模板哈希冻结为 `BorrowedWorldBook`，与来源书 ID 一起保存在会话的 `worldBookState`。副本使用独立的书和条目 ID，支持会话内调整和恢复到添加时的版本。
 
 生成开始捕获 `GlobalWorldBookSnapshot`，计入角色附带书、会话副本及启用的书库原书。对已有副本的来源 ID 跳过全局版本，移除副本后重新读取全局启用状态。Provider 重裁剪复用同一份捕获。全局条目继续使用现有 `WorldBookEngine` 和 required 注入保证；timed state 进入该会话的 runtime checkpoint。网页会话为原始 EJS 建立哈希引用，编辑模板后沿用来源变化的跳过／强制失败规则；原生模式不新增模板执行能力。全局库不暴露为作者脚本可写的共享状态。
 
 共享总预算依次分配给角色附带书、按添加顺序排列的会话副本、按库内顺序排列的全局书。各书显式预算照常生效；分组和递归限于书内，注入按原位置及 order 合并。未新增跨书递归或 ST 可配置混排，也不按名称／正文去重。停用后不再参与；保存的计时检查点按既有引擎的代际规则处理。
 
-导出保留来源结构及未知字段，合并正文和启用调整；`entries[*].extensions.tavern_player_mode` 保存 Player 的 `AUTO` / `FORCED` / `DISABLED`，重新导入恢复。ST 不识别该扩展，因此导出不承诺 ST 能执行“始终注入”。角色阅读、会话阅读和全局阅读复用同一阅读器，全局页明确显示跨会话修改范围。
+复制藏书时保留来源结构和未知字段，合并正文与使用方式。角色、对话和书库共用阅读器。对话内按角色设定和扩展分页，扩展按书分组。书库管理入口位于「我的」。
 
 ## Conversation Runtime
 

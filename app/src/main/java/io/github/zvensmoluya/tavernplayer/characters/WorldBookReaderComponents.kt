@@ -29,7 +29,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,25 +94,20 @@ internal fun ReaderTopBar(
 }
 
 @Composable
-internal fun ReaderIntroduction(count: Int, inConversation: Boolean, global: Boolean = false) {
-    Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 24.dp, bottom = 26.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("世界书", color = ReaderColors.Ink, fontSize = 32.sp, lineHeight = 44.sp, fontWeight = FontWeight.SemiBold)
-                Text("共 $count 项内容", fontSize = 13.sp, color = ReaderColors.Muted, modifier = Modifier.padding(top = 6.dp))
-            }
-            Box(Modifier.size(54.dp).background(ReaderColors.Soft, RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
-                ReaderIcon(ReaderSymbol.Book, tint = ReaderColors.Accent, modifier = Modifier.size(27.dp))
-            }
+internal fun ReaderSectionHeader(title: String, count: Int, action: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 16.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ReaderColors.Ink)
+            Text("$count 项", fontSize = 12.sp, color = ReaderColors.Muted)
         }
-        if (inConversation) Text(if (global) "这里修改书库原书。已添加到对话的副本保留自己的版本。" else "阅读角色设定，调整这一次的游玩。", fontSize = 13.sp, lineHeight = 21.sp,
-            color = ReaderColors.Muted, modifier = Modifier.padding(top = 18.dp))
+        action()
     }
 }
 
 @Composable
 internal fun ReaderEntryRow(
-    number: Int, title: String, content: String, source: String?, mode: WorldBookEntryMode?,
+    title: String, content: String, mode: WorldBookEntryMode?,
     changed: Boolean, first: Boolean, last: Boolean, onClick: () -> Unit, tag: String,
 ) {
     val shape = RoundedCornerShape(topStart = if (first) 20.dp else 0.dp, topEnd = if (first) 20.dp else 0.dp,
@@ -121,21 +115,18 @@ internal fun ReaderEntryRow(
     val preview = remember(content) {
         when {
             content.isBlank() -> "暂无正文"
-            content.contains("<%") || content.trimStart().startsWith("<script", ignoreCase = true) -> "包含模板内容，展开查看原文"
+            content.contains("<%") || content.trimStart().startsWith("<script", ignoreCase = true) -> "模板条目"
             else -> content.take(300).replace(Regex("\\s+"), " ").trim()
         }
     }
     Column(Modifier.fillMaxWidth().clip(shape).background(ReaderColors.Sheet)) {
         Row(Modifier.fillMaxWidth().clickable(onClick = onClick, role = Role.Button).testTag(tag)
             .padding(horizontal = 18.dp, vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text(number.toString().padStart(2, '0'), fontFamily = FontFamily.Serif, fontSize = 17.sp,
-                color = ReaderColors.Muted, modifier = Modifier.widthIn(min = 22.dp).padding(top = 2.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(title, fontSize = 17.sp, lineHeight = 25.sp, fontWeight = FontWeight.Medium,
                     color = ReaderColors.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(preview, fontSize = 13.sp, lineHeight = 22.sp, color = ReaderColors.Muted,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (source != null) Text(source, fontSize = 11.sp, color = ReaderColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if ((mode != null && mode != WorldBookEntryMode.AUTO) || changed) FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -146,7 +137,7 @@ internal fun ReaderEntryRow(
             }
             ReaderIcon(ReaderSymbol.Next, tint = ReaderColors.Muted, modifier = Modifier.padding(top = 4.dp).size(17.dp))
         }
-        if (!last) HorizontalDivider(Modifier.padding(start = 54.dp, end = 18.dp), color = ReaderColors.Line.copy(alpha = 0.7f))
+        if (!last) HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = ReaderColors.Line.copy(alpha = 0.7f))
     }
 }
 
@@ -214,7 +205,7 @@ internal fun ReaderBottomBar(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReaderUsageSheet(
-    title: String, mode: WorldBookEntryMode, canRestore: Boolean, busy: Boolean, global: Boolean = false,
+    title: String, mode: WorldBookEntryMode, canRestore: Boolean, busy: Boolean,
     onDismiss: () -> Unit, onSelect: (WorldBookEntryMode) -> Unit, onRestore: () -> Unit,
 ) {
     ScrollableBottomSheet(onDismissRequest = onDismiss,
@@ -240,22 +231,13 @@ internal fun ReaderUsageSheet(
                                 WorldBookEntryMode.FORCED -> ReaderSymbol.Pin
                                 WorldBookEntryMode.DISABLED -> ReaderSymbol.Pause
                             }, tint = if (selected) tint else ReaderColors.Muted, modifier = Modifier.size(21.dp))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(option.label(), fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
-                                Text(when (option) {
-                                    WorldBookEntryMode.AUTO -> "按作者的触发条件使用"
-                                    WorldBookEntryMode.FORCED -> "每次生成都加入这段内容"
-                                    WorldBookEntryMode.DISABLED -> "后续生成不再使用这段内容"
-                                }, fontSize = 12.sp, lineHeight = 19.sp, color = ReaderColors.Muted)
-                            }
+                            Text(option.label(), Modifier.weight(1f), fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
                             if (selected) ReaderIcon(ReaderSymbol.Check, tint = tint, modifier = Modifier.size(20.dp))
                             else Spacer(Modifier.size(20.dp))
                         }
                     }
                 }
             }
-            Text(if (global) "使用书库原书的对话会在下一次生成时采用这项设置。" else "只用于本次对话，从下一次生成开始。", fontSize = 12.sp, lineHeight = 20.sp,
-                color = ReaderColors.Muted, modifier = Modifier.padding(top = 18.dp))
             if (canRestore) TextButton(onClick = onRestore, enabled = !busy,
                 colors = ButtonDefaults.textButtonColors(contentColor = ReaderColors.Accent),
                 modifier = Modifier.padding(top = 8.dp).testTag("worldBookRestoreMode")) {

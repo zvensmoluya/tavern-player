@@ -71,7 +71,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.zvensmoluya.tavernplayer.characters.WorldBookReaderScreen
 import io.github.zvensmoluya.tavernplayer.characters.readerSettings
-import io.github.zvensmoluya.tavernplayer.characters.BorrowedBookActions
 import io.github.zvensmoluya.tavernplayer.worldbooks.WorldBookRepository
 import io.github.zvensmoluya.tavernplayer.worldbooks.GlobalWorldBook
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
@@ -93,7 +92,6 @@ fun ChatRoute(
     onBack: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenPresets: () -> Unit,
-    onOpenGlobalWorldBooks: () -> Unit = {},
     worldBookLibrary: WorldBookRepository? = null,
     showChatAvatars: Boolean = false,
     onRename: () -> Unit = {},
@@ -133,7 +131,6 @@ fun ChatRoute(
             openModels = onOpenModels,
             selectPreset = presetViewModel::activate,
             openPresets = onOpenPresets,
-            openGlobalWorldBooks = onOpenGlobalWorldBooks,
             onWorldBookEntryMode = viewModel::setWorldBookEntryMode,
             onWorldBookEntryContent = viewModel::setWorldBookEntryContent,
             onCharacterSetting = viewModel::setCharacterSetting,
@@ -160,7 +157,6 @@ data class ChatScreenActions(
     val rename: () -> Unit = {},
     val selectPreset: (String) -> Unit = {},
     val openPresets: () -> Unit = {},
-    val openGlobalWorldBooks: () -> Unit = {},
     val editMessage: (messageId: String, sourceText: String, mode: MessageEditMode) -> Unit = { _, _, _ -> },
     val onWorldBookEntryMode: (String, String, WorldBookEntryMode?) -> Unit = { _, _, _ -> },
     val onWorldBookEntryContent: (String, String, String, () -> Unit) -> Unit = { _, _, _, _ -> },
@@ -196,7 +192,6 @@ fun ChatScreen(
     var moreMenu by remember(state.conversationId) { mutableStateOf(false) }
     var readingPreview by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     var preparingResources by remember(state.conversationId, browserEnvironment, state.readOnlyReason) { mutableStateOf(false) }
-    var worldBookMenu by remember { mutableStateOf(false) }
     var worldBookVisible by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     var editingMessageId by remember(state.conversationId) { mutableStateOf<String?>(null) }
     var pathsTurn by remember(state.conversationId) { mutableStateOf<String?>(null) }
@@ -224,13 +219,7 @@ fun ChatScreen(
                     ) { Text("返回") }
                 },
                 actions = {
-                    Box {
-                        TextButton(modifier = Modifier.testTag("openWorldBook"), onClick = { worldBookMenu = true }) { Text("世界书", maxLines = 1) }
-                        DropdownMenu(expanded = worldBookMenu, onDismissRequest = { worldBookMenu = false }) {
-                            DropdownMenuItem(text = { Text("角色世界书") }, onClick = { worldBookMenu = false; worldBookVisible = true })
-                            DropdownMenuItem(text = { Text("世界书库") }, onClick = { worldBookMenu = false; actions.openGlobalWorldBooks() }, enabled = !state.busy)
-                        }
-                    }
+                    TextButton(modifier = Modifier.testTag("openWorldBook"), onClick = { worldBookVisible = true }) { Text("世界书", maxLines = 1) }
                     Box {
                         IconButton(onClick = { moreMenu = true }, modifier = Modifier.testTag("chatMore")) {
                             PlayerIcon(PlayerSymbol.MORE, description = "更多")
@@ -380,20 +369,16 @@ fun ChatScreen(
         Dialog(onDismissRequest = { worldBookVisible = false },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             val busy = state.busy || state.browserGenerating || state.readOnlyReason != null
-            val borrowed = state.worldBookState.borrowedBooks
             WorldBookReaderScreen(
                 readerId = "conversation-${state.conversationId}", characterName = state.character.name,
-                books = remember(state.character.worldBooks, borrowed) { state.character.worldBooks + borrowed.map { it.book } },
+                books = state.character.worldBooks,
                 sessionState = state.worldBookState, busy = busy, message = state.worldBookMessage,
                 lastInjections = state.lastTrace?.plan?.worldBookInjections,
                 onBack = { worldBookVisible = false }, onEntryMode = actions.onWorldBookEntryMode,
                 onEntryContent = actions.onWorldBookEntryContent,
                 characterSettings = readerSettings(state.character.description, state.character.personality, state.character.scenario),
                 onCharacterSetting = actions.onCharacterSetting,
-                catalogActions = {
-                    if (worldBookLibrary != null) BorrowedBookActions(worldBookLibrary, borrowed, busy,
-                        actions.borrowBook, actions.removeBorrowedBook, state.worldBookMessage)
-                },
+                library = worldBookLibrary, onAddBook = actions.borrowBook, onRemoveBook = actions.removeBorrowedBook,
             )
         }
     }

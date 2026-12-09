@@ -42,7 +42,7 @@ The complicated parts can stay underneath. They don't all need to become setting
 | | Available capabilities |
 | --- | --- |
 | **Bring your characters** | Import V1 / V2 / V3 JSON or PNG / APNG character cards. Scan Tavern Shelf to receive cards, world books, or supported presets over the same local network. |
-| **Explore their worlds** | Read character definitions, creator notes, and world books. Prepare character images for offline viewing. Import, edit, enable, and export global world books independently. |
+| **Explore their worlds** | Read character definitions, creator notes, and world books. Prepare character images for offline viewing. Add books from your library as conversation extensions. |
 | **Step in as yourself** | Set your name, description, and avatar. New conversations capture that identity; each character can have multiple independent conversations. |
 | **Find a conversation again** | Early player messages supply the conversation title. Tap the pencil in the list to pick another line you wrote or enter a name. |
 | **Read a conversation as a book** | Preview the whole conversation or a continuous excerpt, open it in an EPUB reader, save a local ebook, or copy the selected passage. |
@@ -70,7 +70,7 @@ Your default identity, global world books, and imported presets are optional. To
 <summary><strong>Content, presets, and conversation state</strong></summary>
 
 - The character world book reader includes the card’s description, personality, scenario, and lore entries, including disabled entries. Edit or restore any of these texts for the current conversation. Lore entries also support original conditions, forced inclusion, and disabling.
-- Save an attached world book from character details to the library, then add an editable copy to another conversation. The library also supports import, export, and enabling books for all conversations. A conversation's own copy takes precedence until removed.
+- Open an entry in character details to save it as a one-entry book named after that entry, or save a whole attached book from the contents screen. Add an editable copy from the library to another conversation. Manage imports, copies, and the all-conversations setting from the library under My. A conversation's own copy takes precedence until removed.
 - Character images are saved in private app storage with pause and retry support. Preparation requires neither a model connection nor Native compilation.
 - The built-in default preset can be edited and restored but not deleted. Imported presets and saved copies retain immutable restore points. The active preset is global: each generation captures a snapshot, and switching affects subsequent generations. History display uses the current preset's display regex and `show_thoughts`.
 - Preset switches follow the actual `prompt_order`. Individual request parameters can be disabled while retaining local values; disabled parameters are omitted from compatible requests and exports.

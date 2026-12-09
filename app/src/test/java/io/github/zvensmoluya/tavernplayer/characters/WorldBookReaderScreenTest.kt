@@ -55,30 +55,51 @@ class WorldBookReaderScreenTest {
         var copies by mutableStateOf(emptyList<BorrowedWorldBook>())
         compose.setContent { TavernPlayerTheme {
             if (!inChat) WorldBookReaderScreen(character, library) { inChat = true }
-            else WorldBookReaderScreen("other", "另一个角色", copies.map { it.book }, {}, catalogActions = {
-                BorrowedBookActions(library, copies, false,
-                    onAdd = { asset, done -> copies = copies + asset.borrow(); done() },
-                    onRemove = { id -> copies = copies.filterNot { it.book.id == id } }, message = null)
-            })
+            else WorldBookReaderScreen("other", "另一个角色", emptyList(), {},
+                sessionState = io.github.zvensmoluya.tavernplayer.conversation.ConversationWorldBookState(borrowedBooks = copies),
+                library = library, onAddBook = { asset, done -> copies = copies + asset.borrow(); done() },
+                onRemoveBook = { id -> copies = copies.filterNot { it.book.id == id } })
         } }
-        compose.onNodeWithText("存入书库").performClick()
-        compose.onNodeWithText("远行资料").performClick()
+        compose.onNodeWithTag("worldBookEntries").performScrollToNode(hasText("远行资料"))
+        compose.onAllNodesWithText("整本入库").onLast().performClick()
         compose.waitUntil(10_000) { library.library.value.isNotEmpty() }
         assertEquals(false, library.library.value.single().enabled)
         compose.onNodeWithTag("worldBookBack").performClick()
-        compose.onNodeWithText("从书库添加").performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("添加").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("添加").performClick()
+        compose.onNodeWithText("对话扩展").performClick()
+        compose.onNodeWithText("添加扩展").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("添加").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("添加").performClick()
+        compose.onNodeWithText("角色设定").performClick()
+        compose.onNodeWithTag("worldBookEntry-0-0").assertDoesNotExist()
+        compose.onNodeWithText("对话扩展").performClick()
         compose.onNodeWithTag("worldBookEntry-0-0").performClick()
         compose.onNodeWithTag("worldBookText-0").assertTextEquals("雪原的道路")
         compose.onNodeWithTag("worldBookBack").performClick()
-        compose.onNodeWithText("从书库添加").performClick()
-        compose.onNodeWithText("已添加").assertIsNotEnabled()
-        compose.onNodeWithText("关闭").performClick()
+        compose.onNodeWithText("添加扩展").performClick()
+        compose.onNodeWithContentDescription("已添加").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("关闭").performClick()
         compose.onNodeWithText("移除").performClick()
         compose.onNode(hasText("移除") and hasAnyAncestor(isDialog())).performClick()
         compose.onNodeWithTag("worldBookEntry-0-0").assertDoesNotExist()
         assertEquals(1, library.library.value.size)
+    }
+
+    @Test fun `saving the selected entry creates a named single entry book`() {
+        val library = WorldBookRepository(temporary.root)
+        val card = character.copy(description = "角色描述原文", worldBooks = listOf(WorldBookDefinition("attached", name = "城镇资料",
+            entries = listOf(WorldBookEntryDefinition("same", comment = "集市", content = "市集道路"),
+                WorldBookEntryDefinition("same", comment = "灯塔", content = "灯塔守则", enabled = false)))))
+        compose.setContent { TavernPlayerTheme { WorldBookReaderScreen(card, library) {} } }
+        compose.onNodeWithText("城镇资料").assertExists()
+        compose.onNodeWithTag("worldBookEntries").performScrollToNode(hasTestTag("worldBookEntry-0-1"))
+        compose.onNodeWithTag("worldBookEntry-0-1").performClick()
+        compose.onNodeWithText("条目入库").performClick()
+        compose.waitUntil(10_000) { library.library.value.isNotEmpty() }
+        compose.onNodeWithText("已存入").assertExists()
+        val saved = library.library.value.single()
+        assertEquals("灯塔", saved.book.name)
+        assertEquals("灯塔守则", saved.borrow().book.entries.single().content)
+        assertEquals(false, saved.book.entries.single().enabled)
     }
 
     @Test fun `browsing opens disabled source text and restores the selected entry without search or editing`() {
@@ -93,6 +114,7 @@ class WorldBookReaderScreenTest {
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithTag("worldBookText-0").assertTextEquals(source)
         compose.onNodeWithTag("worldBookBack").performClick()
+        compose.onNodeWithTag("worldBookEntries").performScrollToNode(hasTestTag("worldBookEntry-1-0"))
         compose.onNodeWithTag("worldBookEntry-1-0").performClick()
         compose.onNodeWithTag("worldBookText-0").assertTextEquals("雪原的道路")
         compose.onNodeWithTag("worldBookBack").performClick()
@@ -207,8 +229,9 @@ class WorldBookReaderScreenTest {
             WorldBookReaderScreen("session", character.name, character.worldBooks, {},
                 sessionState = io.github.zvensmoluya.tavernplayer.conversation.ConversationWorldBookState())
         } }
-        compose.onNodeWithText("包含模板内容，展开查看原文").assertExists()
-        compose.onNodeWithText("雪原的道路").assertExists()
+        compose.onNodeWithText("模板条目").assertExists()
+        compose.onNodeWithTag("worldBookEntries").performScrollToNode(hasText("雪原的道路"))
+        compose.onNodeWithTag("worldBookEntries").performScrollToNode(hasTestTag("worldBookEntry-0-0"))
         compose.onNodeWithTag("worldBookEntry-0-0").performClick()
         compose.onNodeWithTag("worldBookPrevious").assertIsNotEnabled()
         compose.onNodeWithTag("worldBookEntryMode-FORCED").assertDoesNotExist()
@@ -225,13 +248,13 @@ class WorldBookReaderScreenTest {
             WorldBookReaderScreen("global", character.name, character.worldBooks, {}, global = true,
                 sessionState = io.github.zvensmoluya.tavernplayer.conversation.ConversationWorldBookState())
         } }
-        compose.onNodeWithText("这里修改书库原书。已添加到对话的副本保留自己的版本。").assertExists()
+        compose.onNodeWithText("世界书库").assertExists()
         compose.onNodeWithTag("worldBookEntry-0-0").performClick()
         compose.onNodeWithTag("worldBookUsage").performClick()
-        compose.onNodeWithText("使用书库原书的对话会在下一次生成时采用这项设置。").assertExists()
+        compose.onNodeWithTag("worldBookUsageSheet").assertExists()
         compose.onNodeWithTag("worldBookEntryMode-AUTO").performClick()
         compose.onNodeWithTag("worldBookEditContent").performClick()
-        compose.onNodeWithText("修改将保存到书库原书。恢复原文会取回存入书库时的正文。").assertExists()
+        compose.onNodeWithText("世界书库").assertExists()
     }
 
 }

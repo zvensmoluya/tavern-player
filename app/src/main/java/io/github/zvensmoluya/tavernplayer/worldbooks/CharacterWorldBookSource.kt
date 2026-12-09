@@ -3,6 +3,8 @@ package io.github.zvensmoluya.tavernplayer.worldbooks
 import io.github.zvensmoluya.tavernplayer.content.*
 import kotlinx.serialization.json.*
 
+internal fun WorldBookEntryDefinition.displayTitle(index: Int): String = comment.ifBlank { name }.ifBlank { "内容 ${index + 1}" }
+
 /** Keep the embedded Character Book's original fields for standalone export. */
 internal fun CharacterAsset.worldBookSource(book: WorldBookDefinition): JsonObject {
     val data = if (cardGeneration == CharacterCardGeneration.V1) rawCard else rawCard["data"] as? JsonObject

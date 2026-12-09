@@ -195,7 +195,6 @@ fun TavernPlayerApp(
                         },
                         onOpenModels = ::openModels,
                         onOpenPresets = ::openPresets,
-                        onOpenGlobalWorldBooks = ::openWorldBooks,
                         worldBookLibrary = worldBookRepository?.invoke(),
                     )
                     AppSurface.MODEL_CONFIGURATION -> ModelConnectionsRoute(
@@ -272,7 +271,6 @@ private fun OpenedConversation(
     onBack: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenPresets: () -> Unit,
-    onOpenGlobalWorldBooks: () -> Unit,
     worldBookLibrary: io.github.zvensmoluya.tavernplayer.worldbooks.WorldBookRepository?,
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -300,7 +298,7 @@ private fun OpenedConversation(
             focusInput = focusInput, onFocused = onFocused,
             conversationTitle = links.current?.displayTitle(state.character.name) ?: state.character.name,
             onBack = onBack, onOpenModels = onOpenModels, onOpenPresets = onOpenPresets, onRename = onRename,
-            onOpenGlobalWorldBooks = onOpenGlobalWorldBooks, worldBookLibrary = worldBookLibrary, showChatAvatars = showChatAvatars)
+            worldBookLibrary = worldBookLibrary, showChatAvatars = showChatAvatars)
     } else {
         BackHandler { if (!state.loadingConversation) onBack() }
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),

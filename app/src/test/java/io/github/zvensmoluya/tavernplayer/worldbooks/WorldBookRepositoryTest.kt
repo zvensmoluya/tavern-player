@@ -14,6 +14,30 @@ import org.junit.rules.TemporaryFolder
 class WorldBookRepositoryTest {
     @get:Rule val temporary = TemporaryFolder()
     private val bytes = """{"unknown":3,"entries":{"0":{"uid":0,"key":["gate"],"content":"original","disable":true}}}""".toByteArray()
+    @Test fun `saving a single entry also restricts exported source and preserves its rules`() = runTest {
+        val source = """{"name":"Atlas","scan_depth":5,"entries":[{"id":7,"content":"sibling"},{"id":2,"comment":"Gate","content":"gate text","keys":["key"],"extensions":{"position":4,"depth":3,"custom":"kept"}}]}"""
+        val book = WorldBookImporter().import(source.toByteArray(), "card").book
+        val card = CharacterAsset("card", name = "sample", worldBooks = listOf(book),
+            rawCard = Json.parseToJsonElement("""{"data":{"character_book":$source}}""").jsonObject)
+        val repository = WorldBookRepository(temporary.root)
+        val whole = repository.saveFromCharacter(card, book.id)
+        val saved = repository.saveFromCharacter(card, book.id, 1)
+        assertFalse(saved.enabled)
+        assertEquals("Gate", saved.book.name)
+        assertEquals(saved.book.id, repository.saveFromCharacter(card, book.id, 1).book.id)
+        assertEquals(2, repository.library.value.size)
+        assertEquals(2, whole.book.entries.size)
+        val exported = saved.source.toString()
+        assertFalse(exported.contains("sibling"))
+        assertTrue(exported.contains("\"custom\":\"kept\""))
+        val imported = WorldBookImporter().import(exported.toByteArray(), "saved").book
+        assertEquals(5, imported.scanDepth)
+        val entry = imported.entries.single()
+        assertEquals(listOf("key"), entry.keys)
+        assertEquals(3, entry.depth)
+        assertEquals(book.entries[1].position, entry.position)
+        assertEquals("gate text", entry.content)
+    }
     @Test fun `saving an attached book keeps source fields and borrowing freezes current library changes`() = runTest {
         val source = """{"name":"Atlas","unknown":42,"entries":[{"id":7,"keys":["gate"],"content":"original","enabled":false,"extensions":{"depth":3,"position":4,"custom":"keep"}}]}"""
         val definition = WorldBookImporter().import(source.toByteArray(), "card").book
@@ -29,7 +53,8 @@ class WorldBookRepositoryTest {
         repository.setMode(saved.book.id, entry.id, WorldBookEntryMode.FORCED)
         repository.setContent(saved.book.id, entry.id, "library edit")
         val reloaded = WorldBookRepository(temporary.root).also { it.initialize() }.library.value.single()
-        val exported = repository.export(reloaded)
+        repository.duplicate(saved.book.id)
+        val exported = repository.library.value.last().source.toString()
         assertTrue(exported.contains("\"unknown\":42"))
         assertTrue(exported.contains("\"custom\":\"keep\""))
         assertFalse(exported.contains(card.description))
@@ -66,13 +91,14 @@ class WorldBookRepositoryTest {
         assertTrue(repository.capture().books.isEmpty())
         assertEquals(1, before.books.size)
     }
-    @Test fun `export reimport preserves unknown source and force without misusing constant`() = runTest {
+    @Test fun `copy preserves unknown source and force without misusing constant`() = runTest {
         val repository = WorldBookRepository(temporary.root)
         val asset = repository.import(bytes, "sample.json")
         val id = asset.book.entries.single().id
         repository.setMode(asset.book.id, id, WorldBookEntryMode.FORCED)
         repository.setContent(asset.book.id, id, "edited")
-        val exported = repository.export(repository.library.value.single())
+        repository.duplicate(asset.book.id)
+        val exported = repository.library.value.last().source.toString()
         assertTrue(exported.contains("\"unknown\":3"))
         val imported = repository.import(exported.toByteArray(), "copy.json")
         assertEquals("edited", imported.book.entries.single().content)

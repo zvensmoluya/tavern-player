@@ -78,11 +78,17 @@ class WorldBookRepository(filesDir: File) {
         return storeBook(parsed)
     }
 
-    suspend fun saveFromCharacter(character: CharacterAsset, bookId: String): GlobalWorldBook = withContext(Dispatchers.IO) {
+    suspend fun saveFromCharacter(character: CharacterAsset, bookId: String, entryIndex: Int? = null): GlobalWorldBook = withContext(Dispatchers.IO) {
         val book = character.worldBooks.single { it.id == bookId }
         val source = character.worldBookSource(book)
-        val name = book.name.ifBlank { "${character.name}的世界书" }
-        storeBook(WorldBookImport(book.copy(name = name), JsonObject(source + ("name" to JsonPrimitive(name))), emptyList()))
+        val selection = if (entryIndex == null) book.copy(name = book.name.ifBlank { "${character.name}的世界书" }) else {
+            val entry = book.entries[entryIndex]
+            book.copy(name = entry.displayTitle(entryIndex), entries = listOf(entry))
+        }
+        val fields = source.toMutableMap()
+        fields["name"] = JsonPrimitive(selection.name)
+        if (entryIndex != null) fields["entries"] = JsonArray(listOf(source.getValue("entries").jsonArray[entryIndex]))
+        storeBook(WorldBookImport(selection, JsonObject(fields), emptyList()))
     }
 
     private suspend fun storeBook(parsed: WorldBookImport): GlobalWorldBook {
@@ -118,8 +124,8 @@ class WorldBookRepository(filesDir: File) {
     suspend fun duplicate(id: String) = change { books ->
         val original = books.single { it.book.id == id }
         val newId = "global-${UUID.randomUUID()}"
-        val exported = export(original)
-        val parsed = WorldBookImporter().import(exported.toByteArray(Charsets.UTF_8), original.book.name)
+        val snapshot = copySource(original)
+        val parsed = WorldBookImporter().import(snapshot.toString().toByteArray(Charsets.UTF_8), original.book.name)
         val entries = parsed.book.entries.mapIndexed { index, entry -> entry.copy(id = "$newId:entry:$index") }
         books + GlobalWorldBook(book = parsed.book.copy(id = newId, name = original.book.name + " 副本", entries = entries),
             source = parsed.source, sourceHash = BrowserProgramReader.sha256(parsed.source.toString()), diagnostics = parsed.diagnostics)
@@ -131,7 +137,7 @@ class WorldBookRepository(filesDir: File) {
     }
 
     /** Preserve original source fields; Player forced mode is a namespaced extension, not ST constant. */
-    fun export(asset: GlobalWorldBook): String {
+    private fun copySource(asset: GlobalWorldBook): JsonObject {
         val rawEntries = asset.source.getValue("entries")
         fun entry(index: Int, raw: JsonElement): JsonElement {
             val source = raw as JsonObject
@@ -149,6 +155,6 @@ class WorldBookRepository(filesDir: File) {
         }
         val exported = if (rawEntries is JsonObject) JsonObject(rawEntries.entries.mapIndexed { index, pair -> pair.key to entry(index, pair.value) }.toMap())
             else JsonArray((rawEntries as JsonArray).mapIndexed(::entry))
-        return JsonObject(asset.source + mapOf("name" to JsonPrimitive(asset.book.name), "entries" to exported)).toString()
+        return JsonObject(asset.source + mapOf("name" to JsonPrimitive(asset.book.name), "entries" to exported))
     }
 }

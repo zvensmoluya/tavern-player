@@ -100,7 +100,6 @@ class ChatScreenTest {
             WorldBookDefinition("book", entries = listOf(WorldBookEntryDefinition("entry", comment = "中性内容", content = "阅读正文"))))))
         compose.setContent { TavernPlayerTheme { ChatScreen(state = screen, actions = actions()) } }
         compose.onNodeWithTag("openWorldBook").performClick()
-        compose.onNodeWithText("角色世界书").performClick()
         compose.onNodeWithText("角色描述").performClick()
         compose.onNodeWithTag("worldBookEditContent").assertIsNotEnabled()
         compose.onNodeWithTag("worldBookBack").performClick()

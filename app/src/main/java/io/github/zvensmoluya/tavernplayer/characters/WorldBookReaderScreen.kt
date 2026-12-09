@@ -1,6 +1,7 @@
 package io.github.zvensmoluya.tavernplayer.characters
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,13 +24,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.zvensmoluya.tavernplayer.content.CharacterAsset
 import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
-import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
 import io.github.zvensmoluya.tavernplayer.conversation.CharacterSetting
 import io.github.zvensmoluya.tavernplayer.conversation.ConversationWorldBookState
 import io.github.zvensmoluya.tavernplayer.conversation.WorldBookEntryMode
 import io.github.zvensmoluya.tavernplayer.conversation.WorldBookInjectionStatus
 import io.github.zvensmoluya.tavernplayer.conversation.entryMode
+import io.github.zvensmoluya.tavernplayer.worldbooks.GlobalWorldBook
 import io.github.zvensmoluya.tavernplayer.worldbooks.WorldBookRepository
+import io.github.zvensmoluya.tavernplayer.worldbooks.displayTitle
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 
@@ -38,7 +40,7 @@ fun WorldBookReaderScreen(character: CharacterAsset, library: WorldBookRepositor
     onBack: () -> Unit) = WorldBookReaderScreen(
     readerId = "character-${character.id}", characterName = character.name, books = character.worldBooks, onBack = onBack,
     characterSettings = character.readerSettings(),
-    catalogActions = { if (library != null) SaveCharacterBookAction(character, library) },
+    onStore = library?.let { repo -> { bookId, index -> repo.saveFromCharacter(character, bookId, index) } },
 )
 
 internal fun CharacterAsset.readerSettings() = readerSettings(description, personality, scenario)
@@ -63,7 +65,10 @@ fun WorldBookReaderScreen(
     onEntryContent: (String, String, String, () -> Unit) -> Unit = { _, _, _, _ -> },
     characterSettings: Map<CharacterSetting, String> = emptyMap(),
     onCharacterSetting: (CharacterSetting, String, () -> Unit) -> Unit = { _, _, _ -> },
-    catalogActions: @Composable () -> Unit = {},
+    onStore: (suspend (String, Int?) -> GlobalWorldBook)? = null,
+    library: WorldBookRepository? = null,
+    onAddBook: (GlobalWorldBook, () -> Unit) -> Unit = { _, _ -> },
+    onRemoveBook: (String) -> Unit = {},
 ) {
     ReaderSystemBars()
     var selectedKey by rememberSaveable(readerId) { mutableStateOf<String?>(null) }
@@ -71,8 +76,16 @@ fun WorldBookReaderScreen(
     var draft by rememberSaveable(readerId) { mutableStateOf("") }
     var confirmDiscard by remember { mutableStateOf(false) }
     var usageVisible by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
-    val rows = remember(books, characterSettings, sessionState) { readerEntries(books, characterSettings, sessionState) }
+    val inChat = sessionState != null && !global
+    var extensions by rememberSaveable(readerId) { mutableStateOf(false) }
+    var picker by rememberSaveable(readerId) { mutableStateOf(false) }
+    var removeId by rememberSaveable(readerId) { mutableStateOf<String?>(null) }
+    val borrowed = sessionState?.borrowedBooks.orEmpty()
+    val shownBooks = if (inChat && extensions) remember(borrowed) { borrowed.map { it.book } } else books
+    val settings = if (inChat && extensions) emptyMap() else characterSettings
+    val rows = remember(shownBooks, settings, sessionState) { readerEntries(shownBooks, settings, sessionState) }
+    val sections = remember(rows) { rows.groupBy { (it.target as? ReaderTarget.BookEntry)?.bookId } }
+    val listState = key(readerId, extensions) { rememberLazyListState() }
     val selectedIndex = rows.indexOfFirst { it.target.key == selectedKey }
     val selected = rows.getOrNull(selectedIndex)
     val bookEntry = selected?.target as? ReaderTarget.BookEntry
@@ -101,38 +114,59 @@ fun WorldBookReaderScreen(
         containerColor = ReaderColors.Paper,
         contentColor = ReaderColors.Ink,
         topBar = {
-            ReaderTopBar(
-                title = if (isEditing) "修改正文" else if (selected != null) "世界书" else characterName,
-                subtitle = characterName.takeIf { selected != null && !isEditing },
-                onBack = goBack, backEnabled = !isEditing || !busy,
-                backLabel = if (isEditing) "返回阅读" else if (selected != null) "返回目录" else "返回",
-            ) {
-                when {
-                    isEditing -> Button(
-                        onClick = {
-                            val saved = { editing = false }
-                            when (val target = selected.target) {
-                                is ReaderTarget.BookEntry -> onEntryContent(target.bookId, target.entryId, draft, saved)
-                                is ReaderTarget.Setting -> onCharacterSetting(target.field, draft, saved)
-                            }
-                        },
-                        enabled = !busy && draft != content,
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ReaderColors.Accent),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                        modifier = Modifier.padding(end = 16.dp).testTag("worldBookSave"),
-                    ) { Text(if (busy) "保存中" else "保存", fontSize = 14.sp) }
-                    selected != null && sessionState != null -> TextButton(
-                        onClick = { draft = content; editing = true }, enabled = !busy,
-                        colors = ButtonDefaults.textButtonColors(contentColor = ReaderColors.Accent),
-                        modifier = Modifier.padding(end = 12.dp).testTag("worldBookEditContent"),
-                    ) {
-                        ReaderIcon(ReaderSymbol.Edit, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("修改", fontSize = 14.sp)
+            Column {
+                ReaderTopBar(
+                    title = if (isEditing) "修改正文" else if (global) characterName else "世界书",
+                    subtitle = when {
+                        global -> "世界书库"
+                        inChat && selected != null -> if (extensions) "对话扩展 · $characterName" else "角色设定 · $characterName"
+                        else -> characterName
+                    },
+                    onBack = goBack, backEnabled = !isEditing || !busy,
+                    backLabel = if (isEditing) "返回阅读" else if (selected != null) "返回目录" else "返回",
+                ) {
+                    when {
+                        isEditing -> Button(
+                            onClick = {
+                                val saved = { editing = false }
+                                when (val target = selected.target) {
+                                    is ReaderTarget.BookEntry -> onEntryContent(target.bookId, target.entryId, draft, saved)
+                                    is ReaderTarget.Setting -> onCharacterSetting(target.field, draft, saved)
+                                }
+                            },
+                            enabled = !busy && draft != content,
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ReaderColors.Accent),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(end = 16.dp).testTag("worldBookSave"),
+                        ) { Text(if (busy) "保存中" else "保存", fontSize = 14.sp) }
+                        selected != null && sessionState != null -> TextButton(
+                            onClick = { draft = content; editing = true }, enabled = !busy,
+                            colors = ButtonDefaults.textButtonColors(contentColor = ReaderColors.Accent),
+                            modifier = Modifier.padding(end = 12.dp).testTag("worldBookEditContent"),
+                        ) {
+                            ReaderIcon(ReaderSymbol.Edit, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("修改", fontSize = 14.sp)
+                        }
+                        selected == null && inChat && extensions && library != null -> TextButton(
+                            enabled = !busy, onClick = { picker = true }, modifier = Modifier.padding(end = 8.dp)
+                        ) { Text("添加扩展", color = ReaderColors.Accent) }
+                        selected != null && bookEntry != null && onStore != null -> key(bookEntry.key) {
+                            SaveCharacterBookAction("条目入库") { onStore(bookEntry.bookId, bookEntry.sourceIndex) }
+                        }
                     }
-                    else -> ReaderBadge(if (sessionState == null) "角色附带" else if (global) "书库原书" else "本次对话",
-                        modifier = Modifier.padding(end = 20.dp))
+                }
+                if (inChat && selected == null) Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 20.dp)) {
+                    listOf("角色设定", "对话扩展").forEachIndexed { index, label ->
+                        val active = extensions == (index == 1)
+                        Column(Modifier.weight(1f)) {
+                            Tab(selected = active, onClick = { extensions = index == 1 },
+                                selectedContentColor = ReaderColors.Accent, unselectedContentColor = ReaderColors.Muted,
+                                text = { Text(label, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal) })
+                            HorizontalDivider(thickness = if (active) 2.dp else 1.dp, color = if (active) ReaderColors.Accent else ReaderColors.Line)
+                        }
+                    }
                 }
             }
         },
@@ -162,15 +196,12 @@ fun WorldBookReaderScreen(
                     ) {
                         item("heading") {
                             Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(bottom = 26.dp)) {
-                                Text(buildString {
-                                    append((selectedIndex + 1).toString().padStart(2, '0'))
-                                    selected.source?.let { append("  /  $it") }
-                                }, color = ReaderColors.Muted, fontSize = 12.sp, letterSpacing = 1.sp)
+                                selected.source?.let { Text(it, color = ReaderColors.Muted, fontSize = 12.sp) }
                                 Text(selected.title,
                                     fontSize = 29.sp, lineHeight = 39.sp, fontWeight = FontWeight.SemiBold, color = ReaderColors.Ink)
                                 if (sessionState == null && bookEntry != null) Text(if (selected.mode != WorldBookEntryMode.DISABLED) "作者已启用" else "作者已停用",
                                     fontSize = 12.sp, color = ReaderColors.Muted)
-                                if (selected.changed) ReaderBadge(if (global) "正文已调整 · 书库原书" else "正文已调整 · 仅本次对话",
+                                if (selected.changed) ReaderBadge("已修改",
                                     accent = true, modifier = Modifier.testTag("worldBookContentChanged"))
                                 bookEntry?.let { lastInjections?.get(it.bookId)?.get(it.entryId) }?.let { status ->
                                     Text("最近一次生成 · ${status.label()}", fontSize = 12.sp, color = ReaderColors.Muted,
@@ -194,27 +225,44 @@ fun WorldBookReaderScreen(
                     Modifier.widthIn(max = 720.dp).fillMaxSize().testTag("worldBookEntries"), state = listState,
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
                 ) {
-                    item("intro") { ReaderIntroduction(rows.size, sessionState != null, global) }
-                    item("catalog-actions") { catalogActions() }
                     message?.let { item("notice") { ReaderMessage(it) } }
-                    if (rows.isEmpty()) item {
-                        ReaderEmptyState(if (books.isEmpty()) "这张角色卡没有附带世界书" else "世界书暂无内容")
+                    val sectionBooks = if (settings.isEmpty()) shownBooks else listOf(null) + shownBooks
+                    if (sectionBooks.isEmpty()) item {
+                        ReaderEmptyState(if (inChat && extensions) "暂无对话扩展" else "这张角色卡没有附带世界书")
                     }
-                    itemsIndexed(rows, key = { _, row -> row.target.key }) { index, row ->
-                        ReaderEntryRow(
-                            number = index + 1, title = row.title, content = row.content, source = row.source,
-                            mode = row.mode, changed = row.changed,
-                            first = index == 0, last = index == rows.lastIndex,
-                            onClick = { select(row) }, tag = row.tag,
-                        )
+                    sectionBooks.forEach { book ->
+                        val id = book?.id
+                        val entries = sections[id].orEmpty()
+                        if (!global) item("header-$id") {
+                            ReaderSectionHeader(book?.name?.ifBlank { if (inChat && extensions) "扩展" else "附带世界书" }
+                                ?: "角色资料", entries.size) {
+                                if (book != null && onStore != null) SaveCharacterBookAction("整本入库") { onStore(book.id, null) }
+                                if (book != null && inChat && extensions) TextButton(enabled = !busy,
+                                    onClick = { removeId = book.id }) { Text("移除", color = ReaderColors.Muted) }
+                            }
+                        }
+                        if (entries.isEmpty()) item("empty-$id") { ReaderEmptyState("暂无条目") }
+                        itemsIndexed(entries, key = { _, row -> row.target.key }) { index, row ->
+                            ReaderEntryRow(title = row.title, content = row.content,
+                                mode = row.mode, changed = row.changed, first = index == 0, last = index == entries.lastIndex,
+                                onClick = { select(row) }, tag = row.tag)
+                        }
                     }
                 }
             }
         }
     }
+    if (picker && library != null) ExtensionPicker(library, borrowed, busy, message,
+        onAdd = { asset -> onAddBook(asset) { picker = false } }, onDismiss = { picker = false })
+    borrowed.find { it.book.id == removeId }?.let { copy ->
+        AlertDialog(onDismissRequest = { removeId = null }, title = { Text("移除「${copy.book.name}」？") },
+            text = { Text("本次对话中对这本书的修改将一并移除。") },
+            confirmButton = { TextButton(enabled = !busy, onClick = { removeId = null; onRemoveBook(copy.book.id) }) { Text("移除") } },
+            dismissButton = { TextButton(onClick = { removeId = null }) { Text("取消") } })
+    }
     if (usageVisible && bookEntry != null && mode != null) ReaderUsageSheet(
         title = selected.title, mode = mode,
-        canRestore = sessionState?.playerOverrides?.get(bookEntry.bookId)?.get(bookEntry.entryId)?.mode != null, busy = busy, global = global,
+        canRestore = sessionState?.playerOverrides?.get(bookEntry.bookId)?.get(bookEntry.entryId)?.mode != null, busy = busy,
         onDismiss = { usageVisible = false },
         onSelect = { option ->
             if (option != mode) onEntryMode(bookEntry.bookId, bookEntry.entryId, option)
@@ -241,13 +289,12 @@ private fun ReaderEditor(
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium,
                 color = ReaderColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (global) "书库原书" else "仅本次对话", fontSize = 11.sp, color = ReaderColors.Muted)
+            Text(if (global) "书库" else "本次对话", fontSize = 11.sp, color = ReaderColors.Muted)
         } else {
             Text(title, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold,
                 color = ReaderColors.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
-            Text(if (global) "修改将保存到书库原书。恢复原文会取回存入书库时的正文。" else "修改仅用于本次对话。", fontSize = 13.sp, lineHeight = 21.sp, color = ReaderColors.Muted)
-            if (showTemplateHint) Text("原文包含模板。修改后若仍含模板代码，该段不会执行或注入；恢复原文可恢复模板。",
+            if (showTemplateHint && draft != original && "<%" in draft) Text("已改写的模板将跳过执行。",
                 fontSize = 12.sp, lineHeight = 19.sp, color = ReaderColors.Muted, modifier = Modifier.padding(top = 8.dp))
         }
         message?.let { ReaderMessage(it, Modifier.padding(top = 8.dp)) }
@@ -281,7 +328,7 @@ private fun ReaderEditor(
 internal val ReaderBodyStyle = TextStyle(fontSize = 17.sp, lineHeight = 30.sp, letterSpacing = 0.2.sp, color = ReaderColors.Ink)
 private sealed class ReaderTarget(val key: String) {
     class Setting(val field: CharacterSetting) : ReaderTarget("setting-${field.name}")
-    class BookEntry(val bookId: String, val entryId: String) : ReaderTarget("book-${bookId.length}-$bookId-$entryId")
+    class BookEntry(val bookId: String, val entryId: String, val sourceIndex: Int) : ReaderTarget("book-${bookId.length}-$bookId-$sourceIndex-$entryId")
 }
 
 private data class ReaderEntry(
@@ -305,14 +352,13 @@ private fun readerEntries(
         ))
     }
     books.forEachIndexed { bookIndex, book ->
-        val source = if (state?.borrowedBooks?.any { it.book.id == book.id } == true) "来自书库 · ${book.name}"
-            else book.name.ifBlank { "角色附带内容" }.takeIf { books.size > 1 || settings.isNotEmpty() }
+        val source = book.name.takeIf { it.isNotBlank() }
         book.entries.withIndex().sortedBy { (index, entry) ->
             (entry.extensions["display_index"] as? JsonPrimitive)?.intOrNull ?: index
         }.forEach { (index, entry) ->
             val edited = state?.playerOverrides?.get(book.id)?.get(entry.id)?.content
             add(ReaderEntry(
-                target = ReaderTarget.BookEntry(book.id, entry.id), title = entry.readerTitle(index), source = source,
+                target = ReaderTarget.BookEntry(book.id, entry.id, index), title = entry.displayTitle(index), source = source,
                 original = entry.content, content = edited ?: entry.content, changed = edited != null,
                 mode = state?.entryMode(book.id, entry) ?: if (entry.enabled) WorldBookEntryMode.AUTO else WorldBookEntryMode.DISABLED,
                 tag = "worldBookEntry-$bookIndex-$index",
@@ -320,7 +366,6 @@ private fun readerEntries(
         }
     }
 }
-private fun WorldBookEntryDefinition.readerTitle(index: Int): String = comment.ifBlank { name }.ifBlank { "内容 ${index + 1}" }
 internal fun WorldBookEntryMode.label(): String = when (this) {
     WorldBookEntryMode.DISABLED -> "停用"
     WorldBookEntryMode.AUTO -> "按原条件"
