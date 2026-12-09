@@ -131,11 +131,14 @@ data class ConversationWorldBookState(
     val editedContent: Map<String, String> = emptyMap(),
     /** 玩家手动调整独立于作者程序；不修改角色资产或会话中的作者原文。 */
     val playerOverrides: Map<String, Map<String, WorldBookEntryOverride>> = emptyMap(),
+    val characterSettingOverrides: Map<CharacterSetting, String> = emptyMap(),
+    val borrowedBooks: List<BorrowedWorldBook> = emptyList(),
 ) {
     fun isEdited(entryId: String): Boolean = entryId in editedContent
 
     fun hasChanges(): Boolean = forcedBooks.isNotEmpty() || activation.books.isNotEmpty() ||
-        activation.entries.values.any { it.isNotEmpty() } || editedContent.isNotEmpty() || playerOverrides.isNotEmpty()
+        activation.entries.values.any { it.isNotEmpty() } || editedContent.isNotEmpty() ||
+        playerOverrides.isNotEmpty() || characterSettingOverrides.isNotEmpty() || borrowedBooks.isNotEmpty()
 }
 
 @Serializable
@@ -236,6 +239,7 @@ data class PreparedMessage(
     val adapterId: String? = null,
     /** 玩家要求始终注入的内容不能在最终上下文预算中被裁掉。 */
     val required: Boolean = false,
+    val sources: List<ContextSource> = emptyList(),
 )
 
 @Serializable
@@ -290,6 +294,8 @@ data class GenerationPlan(
     val activatedWorldBookEntries: List<String> = emptyList(),
     /** 基于最终请求正文核对的内容；null 表示旧记录没有这项证据。 */
     val worldBookInjections: Map<String, Map<String, WorldBookInjectionStatus>>? = null,
+    val contextNotes: List<ContextPassage> = emptyList(),
+    val sentPassages: List<ContextPassage> = emptyList(),
     @Transient val nativeAdaptation: NativeAdaptation? = null,
     /** Room retained the three detail lists for this variant. The in-memory lists are unloaded. */
     @Transient val deferredPartsVariantId: String? = null,

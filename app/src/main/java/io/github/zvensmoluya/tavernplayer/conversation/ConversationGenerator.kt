@@ -68,6 +68,8 @@ data class ProviderRequestPreview(
     val assistantPrefillApplied: Boolean,
     val appliedPresetControls: List<String> = emptyList(),
     val omittedPresetControls: List<PresetControlOmission> = emptyList(),
+    /** Responses can move selected system messages ahead of earlier input messages. */
+    val orderedSources: List<PreparedMessage>? = null,
 )
 
 data class PresetControlOmission(
@@ -466,7 +468,8 @@ internal object GenerationRequestMapper {
                 topP = topP,
                 store = false,
             ),
-            preview = preview(connection, plan, system = instructions, messages.map { it.role.wire to it.text }, report = report),
+            preview = preview(connection, plan, system = instructions, messages.map { it.role.wire to it.text }, report = report)
+                .copy(orderedSources = if (playerOwnedContract != null) playerOwnedInstructions + transportMessages else null),
         )
     }
 
@@ -794,7 +797,7 @@ internal object GenerationRequestMapper {
                     when (step) {
                         is GeminiInteractionInputStep.UserInput -> "user_input" to step.text
                         is GeminiInteractionInputStep.ModelOutput -> "model_output" to step.text
-                        is GeminiInteractionInputStep.Thought -> "thought" to "[opaque signature]"
+                        is GeminiInteractionInputStep.Thought -> "thought" to step.summary.orEmpty()
                     }
                 },
                 report = report,

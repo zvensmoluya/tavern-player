@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -100,6 +101,10 @@ class ChatScreenTest {
         compose.setContent { TavernPlayerTheme { ChatScreen(state = screen, actions = actions()) } }
         compose.onNodeWithTag("openWorldBook").performClick()
         compose.onNodeWithText("角色世界书").performClick()
+        compose.onNodeWithText("角色描述").performClick()
+        compose.onNodeWithTag("worldBookEditContent").assertIsNotEnabled()
+        compose.onNodeWithTag("worldBookBack").performClick()
+        compose.onNodeWithTag("worldBookEntries").performScrollToNode(hasTestTag("worldBookEntry-0-0"))
         compose.onNodeWithTag("worldBookEntry-0-0").performClick()
         compose.onNodeWithTag("worldBookText-0").assertTextEquals("阅读正文")
         compose.onNodeWithTag("worldBookUsage").assertIsNotEnabled()
@@ -196,6 +201,9 @@ class ChatScreenTest {
         compose.runOnIdle { assertTrue(reads.isEmpty()) }
         compose.onNodeWithTag("chatMore").performClick()
         compose.onNodeWithTag("openTrace").performClick()
+        compose.onNodeWithText("编排后的内容").assertExists()
+        compose.onNodeWithText("WARNING: SAVED").assertDoesNotExist()
+        compose.onNodeWithText("技术详情").performClick()
         compose.onNodeWithText("WARNING: SAVED").assertIsDisplayed()
         compose.runOnIdle { assertEquals(listOf("selected"), reads) }
     }
@@ -220,6 +228,8 @@ class ChatScreenTest {
                 assistantPrefill = "",
                 presetId = "demo",
                 presetName = "Demo",
+                sentPassages = listOf(ContextPassage("角色卡 · 角色描述", "系统提示")),
+                contextNotes = listOf(ContextPassage("世界书 · 雪原", "已停用")),
                 diagnostics = listOf(warning),
                 trace = emptyList(),
             ),
@@ -247,6 +257,12 @@ class ChatScreenTest {
         compose.onNodeWithTag("openTrace").performClick()
 
         compose.onNodeWithTag("traceSheet").assertIsDisplayed()
+        compose.onNodeWithText("上一轮发送内容").assertExists()
+        compose.onNodeWithText("角色卡 · 角色描述").assertIsDisplayed()
+        compose.onNodeWithText("系统提示").assertIsDisplayed()
+        compose.onNodeWithText("未加入条目").performClick()
+        compose.onNodeWithText("世界书 · 雪原").assertIsDisplayed()
+        compose.onNodeWithText("技术详情").performClick()
         compose.onNodeWithText("WARNING: CONTEXT_BUDGET_NOT_ENFORCED").assertIsDisplayed()
         compose.onNodeWithTag("traceSheet").performScrollToNode(hasText("Provider 映射"))
         compose.onNodeWithText("Provider 映射").assertExists()

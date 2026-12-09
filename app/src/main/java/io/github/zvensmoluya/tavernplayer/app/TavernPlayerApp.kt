@@ -159,7 +159,7 @@ fun TavernPlayerApp(
                         }
                     }
                     AppSurface.CHARACTER_WORLD_BOOKS -> selectedCharacter?.let { character ->
-                        WorldBookReaderScreen(character, onBack = { surface = AppSurface.CHARACTER_DETAIL })
+                        WorldBookReaderScreen(character, worldBookRepository?.invoke(), onBack = { surface = AppSurface.CHARACTER_DETAIL })
                     }
                     AppSurface.CHARACTER_RESOURCES -> selectedCharacter?.let { character ->
                         LaunchedEffect(character.id) { characterLibraryViewModel.loadImages(character.id) }
@@ -196,6 +196,7 @@ fun TavernPlayerApp(
                         onOpenModels = ::openModels,
                         onOpenPresets = ::openPresets,
                         onOpenGlobalWorldBooks = ::openWorldBooks,
+                        worldBookLibrary = worldBookRepository?.invoke(),
                     )
                     AppSurface.MODEL_CONFIGURATION -> ModelConnectionsRoute(
                         viewModel = connectionsViewModel(),
@@ -272,6 +273,7 @@ private fun OpenedConversation(
     onOpenModels: () -> Unit,
     onOpenPresets: () -> Unit,
     onOpenGlobalWorldBooks: () -> Unit,
+    worldBookLibrary: io.github.zvensmoluya.tavernplayer.worldbooks.WorldBookRepository?,
 ) {
     val state by viewModel.uiState.collectAsState()
     var requested by remember(conversationId) { mutableStateOf(false) }
@@ -298,7 +300,7 @@ private fun OpenedConversation(
             focusInput = focusInput, onFocused = onFocused,
             conversationTitle = links.current?.displayTitle(state.character.name) ?: state.character.name,
             onBack = onBack, onOpenModels = onOpenModels, onOpenPresets = onOpenPresets, onRename = onRename,
-            onOpenGlobalWorldBooks = onOpenGlobalWorldBooks, showChatAvatars = showChatAvatars)
+            onOpenGlobalWorldBooks = onOpenGlobalWorldBooks, worldBookLibrary = worldBookLibrary, showChatAvatars = showChatAvatars)
     } else {
         BackHandler { if (!state.loadingConversation) onBack() }
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),

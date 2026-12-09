@@ -501,6 +501,8 @@ class ChatViewModelTest {
         assertEquals("stop", state.messages.last().metadata?.finishReason)
         assertEquals(14L, state.lastTrace?.usage?.totalTokens)
         assertNotNull(state.lastTrace?.providerPreview)
+        assertEquals(listOf(ContextPassage("用户消息", "hello")), state.lastTrace?.plan?.sentPassages)
+        assertEquals(state.messages.last().message.id, state.lastTrace?.replyMessageId)
         assertTrue(state.regenerateAvailable)
     }
 
@@ -533,6 +535,8 @@ class ChatViewModelTest {
             fun branch(name: String) = created.runtimeState.copy(localVariables = mapOf(name to MacroValue("visited")))
             val firstBranch = branch("first")
             val secondBranch = branch("second")
+            fun savedPlan(text: String) = GenerationPlan(emptyList(), 512, null, "", "p", "预设",
+                diagnostics = emptyList(), trace = emptyList(), sentPassages = listOf(ContextPassage("系统指令", text)))
             val userTurn = ConversationTurn(
                 id = "seed-user-turn",
                 role = MessageRole.USER,
@@ -553,6 +557,7 @@ class ChatViewModelTest {
                     MessageVariant(
                         id = "first-variant",
                         message = ConversationMessage("first-message", MessageRole.ASSISTANT, "first", character.promptName),
+                        generationPlan = savedPlan("first request"),
                         runtimeStateBefore = firstBranch,
                         projectionRuntimeStateBefore = firstBranch,
                         runtimeStateAfter = firstBranch,
@@ -560,6 +565,7 @@ class ChatViewModelTest {
                     MessageVariant(
                         id = "second-variant",
                         message = ConversationMessage("second-message", MessageRole.ASSISTANT, "second", character.promptName),
+                        generationPlan = savedPlan("second request"),
                         runtimeStateBefore = firstBranch,
                         projectionRuntimeStateBefore = firstBranch,
                         runtimeStateAfter = secondBranch,
@@ -599,7 +605,10 @@ class ChatViewModelTest {
 
             viewModel.regenerate()
             viewModel.previousVariant()
+            assertEquals("second-message", viewModel.uiState.value.lastTrace?.replyMessageId)
+            assertEquals("second request", viewModel.readSavedPlan("second-variant")?.sentPassages?.single()?.text)
             viewModel.previousVariant()
+            assertEquals("first-message", viewModel.uiState.value.lastTrace?.replyMessageId)
             viewModel.updateInput("continue from the other candidate")
             viewModel.send()
 
@@ -724,6 +733,7 @@ class ChatViewModelTest {
 
             viewModel.setWorldBookEntryMode("book", "entry", WorldBookEntryMode.FORCED)
             viewModel.setWorldBookEntryContent("book", "entry", "revised lore")
+            viewModel.setCharacterSetting(CharacterSetting.DESCRIPTION, "revised character description") {}
             assertEquals(WorldBookEntryMode.FORCED, conversations.get(seeded.id)?.worldBookState?.playerOverrides?.get("book")?.get("entry")?.mode)
 
             viewModel.editMessage("first-user", "changed first", MessageEditMode.BRANCH)
@@ -731,11 +741,14 @@ class ChatViewModelTest {
             assertEquals(3, viewModel.uiState.value.messages.size)
             assertEquals(listOf("entry"), plans.single().activatedWorldBookEntries)
             assertTrue(plans.single().messages.any { it.required && "revised lore" in it.content })
+            assertTrue(plans.single().messages.any { "revised character description" in it.content })
             assertEquals(seeded.turns, conversations.get(seeded.id)!!.turns)
             val restarted = conversations.get(viewModel.uiState.value.conversationId!!)
             assertEquals("constant lore", restarted?.character?.worldBooks?.single()?.entries?.single()?.content)
             assertEquals(WorldBookEntryMode.FORCED, restarted?.worldBookState?.playerOverrides?.get("book")?.get("entry")?.mode)
             assertEquals("revised lore", restarted?.worldBookState?.playerOverrides?.get("book")?.get("entry")?.content)
+            assertEquals("revised character description", restarted?.promptCharacter?.description)
+            assertEquals(character.description, restarted?.character?.description)
         } finally {
             directory.deleteRecursively()
         }
@@ -1317,8 +1330,8 @@ class ChatViewModelTest {
         var fail = true
         val generator = FakeGenerator { connection, _ ->
             flow {
-                if (fail) throw GatewayException.Network(IOException("offline"))
                 emit(GenerationEvent.RequestPrepared(preview(connection)))
+                if (fail) throw GatewayException.Network(IOException("offline"))
                 emit(GenerationEvent.TextDelta("现在可以了。"))
                 emit(GenerationEvent.Finished("stop"))
             }
@@ -1330,6 +1343,7 @@ class ChatViewModelTest {
 
         assertEquals(listOf(MessageRole.ASSISTANT, MessageRole.USER), viewModel.uiState.value.messages.map { it.message.role })
         assertTrue(viewModel.uiState.value.retryAvailable)
+        assertTrue(viewModel.uiState.value.lastTrace?.plan?.sentPassages.orEmpty().isEmpty())
 
         fail = false
         viewModel.retry()

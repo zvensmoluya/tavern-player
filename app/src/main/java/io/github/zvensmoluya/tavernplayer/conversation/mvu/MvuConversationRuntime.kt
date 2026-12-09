@@ -45,7 +45,7 @@ class MvuConversationRuntime(
                 val projected = if (result.processedText == variant.message.sourceText) null else compiler.projectAssistantText(
                     text = result.processedText,
                     projection = RegexProjection.STORAGE,
-                    character = record.character,
+                    character = record.promptCharacter,
                     persona = record.persona,
                     preset = preset,
                     runtimeState = variant.projectionRuntimeStateBefore ?: record.runtimeState,

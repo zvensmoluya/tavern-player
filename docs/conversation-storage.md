@@ -16,11 +16,13 @@ Room 2.8.4 使用 KSP 生成 DAO，开启 WAL。schema 1、2 保存在 `app/sche
 | 列表 | `conversation_summary`：角色 ID、角色内编号、稳定标题、活动时间、消息数、预览、执行模式；列表 Flow 仅观察该表 |
 | 草稿 | `conversation_draft`：正文、来源、单调递增 draftSeq；普通打字不改历史或活动时间 |
 | 消息与候选 | `conversation_turn`、`variant`：稳定身份、顺序、选中候选、正文/推理/检查点引用 |
-| 生成诊断 | `generation`、`generation_part`：计划元数据、逐条请求消息、trace、diagnostic；正文按内容复用 |
+| 生成诊断 | `generation`、`generation_part`：计划元数据、编排消息、发送正文、未加入条目、轨迹与诊断。发送正文按内容复用。 |
 | 原生操作 | `runtime_operation`：每个操作独立存储，保留已成功的小事务及结束状态 |
 | 流式进度 | `stream_progress`、`stream_chunk`：求值上下文、有序原始事件、持久/投影水位、最近预览 |
 | 内容 | `content_blob`：带版本前缀的 SHA-256 指纹和不可变 UTF-8 bytes，引用共享正文和检查点 |
 | 旧数据 | `legacy_import`：来源哈希、逐份完成标记、全体激活标记 |
+
+生成计划随候选保存当轮的来源标签及文本偏移。收到模型响应事件后，把对应协议映射的正文按发送顺序写入 `sent` 分片，条目核对说明保存在 `context-notes` 分片。两者均在打开「上下文」后按候选读取。没有发送分片的历史记录可阅读已保存的编排正文。
 
 活动会话的读取共享相同正文与运行检查点实例，避免把完整 turn 列表重新编码成 JSON 后再解码。保存以已提交对象为基线，只编码变化的候选和计划部分。业务事务校验 revision、消息所属会话、候选所属消息、选中候选与重复身份。
 

@@ -1,7 +1,11 @@
 package io.github.zvensmoluya.tavernplayer.worldbooks
 
 import io.github.zvensmoluya.tavernplayer.conversation.*
+import io.github.zvensmoluya.tavernplayer.content.CharacterAsset
+import io.github.zvensmoluya.tavernplayer.content.WorldBookImporter
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -10,6 +14,40 @@ import org.junit.rules.TemporaryFolder
 class WorldBookRepositoryTest {
     @get:Rule val temporary = TemporaryFolder()
     private val bytes = """{"unknown":3,"entries":{"0":{"uid":0,"key":["gate"],"content":"original","disable":true}}}""".toByteArray()
+    @Test fun `saving an attached book keeps source fields and borrowing freezes current library changes`() = runTest {
+        val source = """{"name":"Atlas","unknown":42,"entries":[{"id":7,"keys":["gate"],"content":"original","enabled":false,"extensions":{"depth":3,"position":4,"custom":"keep"}}]}"""
+        val definition = WorldBookImporter().import(source.toByteArray(), "card").book
+        val card = CharacterAsset("card", name = "Author", description = "separate description", worldBooks = listOf(definition),
+            rawCard = Json.parseToJsonElement("""{"data":{"character_book":$source}}""").jsonObject)
+        val repository = WorldBookRepository(temporary.root)
+        val saved = repository.saveFromCharacter(card, definition.id)
+        assertFalse(saved.enabled)
+        assertNotEquals(definition.id, saved.book.id)
+        assertEquals(saved.book.id, repository.saveFromCharacter(card, definition.id).book.id)
+        assertEquals(1, repository.library.value.size)
+        val entry = saved.book.entries.single()
+        repository.setMode(saved.book.id, entry.id, WorldBookEntryMode.FORCED)
+        repository.setContent(saved.book.id, entry.id, "library edit")
+        val reloaded = WorldBookRepository(temporary.root).also { it.initialize() }.library.value.single()
+        val exported = repository.export(reloaded)
+        assertTrue(exported.contains("\"unknown\":42"))
+        assertTrue(exported.contains("\"custom\":\"keep\""))
+        assertFalse(exported.contains(card.description))
+        val imported = WorldBookImporter().import(exported.toByteArray(), "export").book.entries.single()
+        assertEquals(entry.position, imported.position)
+        assertEquals(3, imported.depth)
+        assertEquals(listOf("gate"), imported.keys)
+        val copy = reloaded.borrow()
+        val local = copy.book.entries.single()
+        assertEquals("library edit", local.content)
+        assertEquals(setOf(local.id), copy.forcedEntries)
+        assertTrue(local.enabled)
+        assertNotEquals(entry.id, local.id)
+        assertEquals(saved.book.id, copy.libraryId)
+        repository.delete(saved.book.id)
+        assertEquals("library edit", copy.book.entries.single().content)
+        assertEquals("original", card.worldBooks.single().entries.single().content)
+    }
     @Test fun `import does not enable and saved capture stays immutable across edits and restart`() = runTest {
         val repository = WorldBookRepository(temporary.root)
         val asset = repository.import(bytes, "sample.json")

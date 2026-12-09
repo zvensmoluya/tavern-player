@@ -215,7 +215,7 @@ class CharacterLibraryViewModel(
                         "worldbook" -> {
                             val book = requireNotNull(worldBookRepository) { "世界书仓库不可用" }().import(transfer.sourceBytes, transfer.manifest.filename)
                             _uiState.update { it.copy(importing = false, importDiagnostics = book.diagnostics,
-                                message = "已导入 ${book.book.name}，请在全局世界书中启用") }
+                                message = "「${book.book.name}」已存入世界书库") }
                         }
                         else -> _uiState.update {
                             it.copy(importing = false, message = "未知的 Shelf 资源类型：${transfer.manifest.kind}")

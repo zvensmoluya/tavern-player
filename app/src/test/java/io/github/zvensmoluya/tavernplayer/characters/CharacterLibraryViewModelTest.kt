@@ -115,7 +115,7 @@ class CharacterLibraryViewModelTest {
         harness.viewModel.importFromShelf("http://shelf/transfer")
         harness.awaitImport()
 
-        assertEquals("已导入 book，请在全局世界书中启用", harness.viewModel.uiState.value.message)
+        assertEquals("「book」已存入世界书库", harness.viewModel.uiState.value.message)
         assertEquals(1, harness.worldBooks.library.value.size)
         assertTrue(harness.worldBooks.capture().books.isEmpty())
         assertTrue(harness.characterRepository.characters.value.isEmpty())

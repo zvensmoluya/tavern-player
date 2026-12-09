@@ -148,7 +148,7 @@ internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets
                 SettingsEntry("预设", "管理写作指导与生成偏好", PlayerSymbol.PRESET, "openPresetsFromMy", onOpenPresets)
             }
             item {
-                SettingsEntry("全局世界书", "选择跨角色使用的背景知识", PlayerSymbol.BOOK, "openGlobalWorldBooks", onOpenWorldBooks)
+                SettingsEntry("世界书库", "管理可以跨角色使用的世界书", PlayerSymbol.BOOK, "openGlobalWorldBooks", onOpenWorldBooks)
             }
             item {
                 Row(Modifier.fillMaxWidth().toggleable(value = showChatAvatars, role = Role.Switch,

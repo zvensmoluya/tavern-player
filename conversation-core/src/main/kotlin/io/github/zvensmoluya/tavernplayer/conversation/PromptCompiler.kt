@@ -326,7 +326,10 @@ class PromptCompiler(
         messageVariables = messageVariables,
     )
 
-    override fun compile(input: NormalGenerationInput): CompilationResult {
+    override fun compile(input: NormalGenerationInput): CompilationResult =
+        compilePrompts(input.copy(character = input.worldBookState.applyCharacterSettings(input.character)))
+
+    private fun compilePrompts(input: NormalGenerationInput): CompilationResult {
         val diagnostics = mutableListOf<CompilationDiagnostic>()
         val trace = mutableListOf<CompilationTraceEntry>()
         val definitions = validatePreset(input.preset, diagnostics)
@@ -591,7 +594,14 @@ class PromptCompiler(
 
         val examples = projectExamples(input, injections, macroContext, transaction, diagnostics, trace)
         val absolute = resolved.filter { it.definition.injectionPosition == InjectionPosition.ABSOLUTE }
-        val injectedHistory = injectAbsolute(projectedHistory, absolute, trace)
+        val literalPattern = Regex(Regex.escape(ejsLiteralPrefix) + "[0-9]+\uE001")
+        fun restoreEjs(text: String): String = literalPattern.replace(text) { ejsLiterals.getValue(it.value) }
+        val requiredPattern = Regex(Regex.escape(requiredPrefix) + "[0-9]+\uE001")
+        fun restoreContent(text: String): String = restoreEjs(requiredPattern.replace(text) { requiredInjections.getValue(it.value).content })
+        val contextSources = ContextSources(input, activation, trace, ::restoreEjs)
+        val injectedHistory = injectAbsolute(projectedHistory, absolute, trace) { prompt, text ->
+            contextSources.annotate(prompt.toPreparedMessage(restoreContent(text)))
+        }
         val historyCollection = buildList {
             expand(input.preset.controlSettings.newChatPrompt, NEW_CHAT_SOURCE, macroContext, transaction, diagnostics)
                 .takeIf(String::isNotBlank)
@@ -687,12 +697,9 @@ class PromptCompiler(
                 PreparedMessage(injection.role, marker, PromptOrigin("world-book", injection.entryIds), required = true)
             })
         }
-        val literalPattern = Regex(Regex.escape(ejsLiteralPrefix) + "[0-9]+\uE001")
-        fun restoreEjs(text: String): String = literalPattern.replace(text) { ejsLiterals.getValue(it.value) }
-        val requiredPattern = Regex(Regex.escape(requiredPrefix) + "[0-9]+\uE001")
-        fun restoreContent(text: String): String = restoreEjs(requiredPattern.replace(text) { requiredInjections.getValue(it.value).content })
         val literalCompiled = compiled.map { it.copy(content = restoreContent(it.content)) }
         val preparedForTransport = applyNamesBehavior(literalCompiled, input.preset.controlSettings.namesBehavior, trace)
+            .map(contextSources::annotate)
             .let { messages ->
                 if (input.preset.controlSettings.squashSystemMessages) squashSystemMessages(messages, trace) else messages
             }
@@ -718,7 +725,7 @@ class PromptCompiler(
             firstIncludedMessageId != input.firstIncludedMessageId &&
             input.chatRangeResolutionPass < MAX_CHAT_RANGE_RESOLUTION_PASSES
         ) {
-            return compile(
+            return compilePrompts(
                 input.copy(
                     firstIncludedMessageId = firstIncludedMessageId,
                     chatRangeResolutionPass = input.chatRangeResolutionPass + 1,
@@ -755,6 +762,18 @@ class PromptCompiler(
             worldBookEntries = activation.runtimeState,
             generationIndex = input.runtimeState.generationIndex + 1,
         )
+        val texts = activation.entryTexts.associateBy { it.bookId to it.entryId }
+        val statuses = input.character.worldBooks.associate { book -> book.id to book.entries.associate { entry ->
+            val text = texts[book.id to entry.id]?.content?.let(::restoreEjs)
+            val candidates = if (entry.position == WorldBookPosition.OUTLET) budget.messages.filter { it.origin.stage != "chat-history" }
+                else budget.messages.filter { entry.id in it.origin.sourceIds }
+            entry.id to when {
+                text.isNullOrBlank() -> WorldBookInjectionStatus.NOT_INCLUDED
+                candidates.any { text in it.content } -> WorldBookInjectionStatus.INCLUDED
+                candidates.isEmpty() && entry.position != WorldBookPosition.OUTLET -> WorldBookInjectionStatus.NOT_INCLUDED
+                else -> WorldBookInjectionStatus.UNCONFIRMED
+            }
+        } }
         return CompilationResult.Success(
             GenerationPlan(
                 messages = budget.messages,
@@ -770,17 +789,8 @@ class PromptCompiler(
                 runtimeState = nextRuntime,
                 tokenAccounting = budget.report,
                 activatedWorldBookEntries = activation.activatedEntryIds,
-                worldBookInjections = input.character.worldBooks.associate { book -> book.id to book.entries.associate { entry ->
-                    val text = activation.entryTexts.find { it.bookId == book.id && it.entryId == entry.id }?.content?.let(::restoreEjs)
-                    val candidates = if (entry.position == WorldBookPosition.OUTLET) budget.messages.filter { it.origin.stage != "chat-history" }
-                        else budget.messages.filter { entry.id in it.origin.sourceIds }
-                    entry.id to when {
-                        text.isNullOrBlank() -> WorldBookInjectionStatus.NOT_INCLUDED
-                        candidates.any { text in it.content } -> WorldBookInjectionStatus.INCLUDED
-                        candidates.isEmpty() && entry.position != WorldBookPosition.OUTLET -> WorldBookInjectionStatus.NOT_INCLUDED
-                        else -> WorldBookInjectionStatus.UNCONFIRMED
-                    }
-                } },
+                worldBookInjections = statuses,
+                contextNotes = contextSources.notes(statuses, activation, activationOverrides, trace),
                 nativeAdaptation = input.character.nativeAdaptation,
             ),
         )
@@ -1160,6 +1170,11 @@ class PromptCompiler(
             result[result.lastIndex] = previous.copy(
                 required = previous.required || message.required,
                 content = listOf(previous.content, message.content).filter(String::isNotBlank).joinToString("\n\n"),
+                sources = when {
+                    previous.content.isBlank() -> message.sources
+                    message.content.isBlank() -> previous.sources
+                    else -> previous.sources + message.sources.map { it.copy(offset = previous.content.length + 2 + it.offset) }
+                },
                 origin = PromptOrigin(
                     stage = "system-squash",
                     sourceIds = previous.origin.sourceIds + message.origin.sourceIds,
@@ -1187,6 +1202,7 @@ class PromptCompiler(
         chronologicalHistory: List<PreparedMessage>,
         prompts: List<ResolvedPrompt>,
         trace: MutableList<CompilationTraceEntry>,
+        sourceMessage: (ResolvedPrompt, String) -> PreparedMessage,
     ): List<PreparedMessage> {
         if (prompts.isEmpty()) return chronologicalHistory
         val reverse = chronologicalHistory.reversed().toMutableList()
@@ -1201,10 +1217,18 @@ class PromptCompiler(
                     val content = matches.mapNotNull { it.content?.trim() }.filter(String::isNotEmpty).joinToString("\n")
                     if (content.isNotEmpty()) {
                         val worldIds = matches.flatMap { it.worldBookEntryIds }
+                        var offset = 0
+                        val sources = matches.flatMap { prompt ->
+                            val part = sourceMessage(prompt, prompt.content.orEmpty().trim())
+                            val shifted = part.sources.map { it.copy(offset = it.offset + offset) }
+                            offset += part.content.length + 1
+                            shifted
+                        }
                         messages += PreparedMessage(
                             role,
                             content,
                             PromptOrigin(if (worldIds.isEmpty()) "depth-injection" else "world-book", worldIds.ifEmpty { matches.map { it.definition.identifier } }),
+                            sources = sources,
                         )
                         trace += CompilationTraceEntry(
                             "depth-injection",

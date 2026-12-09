@@ -98,7 +98,7 @@ internal fun recoverConversation(record: ConversationRecord, streams: List<Recov
             check(saved.progress.persistedThrough == expected - 1)
             val before = variant.projectionRuntimeStateBefore ?: record.runtimeState
             val projected = compiler.projectAssistantOutput(rawText = raw.toString(), rawReasoning = reasoning.map { it.first.toString() },
-                character = record.character, persona = record.persona, preset = context.preset, runtimeState = before,
+                character = record.promptCharacter, persona = record.persona, preset = context.preset, runtimeState = before,
                 history = record.copy(turns = record.turns.takeWhile { it.id != turn.id }).promptMessages(),
                 conversationId = record.id, generationId = context.generationId, modelId = context.modelId,
                 evaluationInstant = Instant.parse(context.evaluationInstant), evaluationZoneId = ZoneId.of(context.evaluationZone))

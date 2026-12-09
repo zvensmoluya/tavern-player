@@ -11,6 +11,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -88,22 +91,25 @@ fun WorldBookLibraryScreen(repository: WorldBookRepository, onBack: () -> Unit) 
         return
     }
     BackHandler { if (!busy) onBack() }
-    Scaffold(topBar = { TopAppBar(title = { Text("全局世界书") }, navigationIcon = {
+    Scaffold(topBar = { TopAppBar(title = { Text("世界书库") }, navigationIcon = {
         TextButton(onClick = onBack, enabled = !busy) { Text("返回") }
     }, actions = { TextButton(enabled = ready && !busy, onClick = { importer.launch(arrayOf("application/json", "text/json", "application/octet-stream")) }) { Text("导入") } }) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).testTag("globalWorldBookLibrary"), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item { Text("启用后用于所有会话的后续生成，与预设独立。条目按原条件触发，可逐项设为始终注入。") }
+            item { Text("可在聊天中选书加入本次对话，也可以在这里开启「所有对话启用」。") }
             message?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
             if (!ready) item { TextButton(onClick = { work { repository.initialize(); ready = true } }, enabled = !busy) { Text("重新读取") } }
-            if (ready && books.isEmpty()) item { Text("还没有全局世界书。可导入 JSON，或在角色首页从 Shelf 接收。") }
+            if (ready && books.isEmpty()) item { Text("书库还是空的。可以从角色详情存入世界书、导入 JSON，或从 Shelf 接收。") }
             items(books, key = { it.book.id }) { book ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { selected = book.book.id; message = null }, enabled = !busy, modifier = Modifier.weight(1f)) { Text(book.book.name) }
-                            Switch(checked = book.enabled, enabled = !busy, onCheckedChange = { work { repository.setEnabled(book.book.id, it) } }, modifier = Modifier.testTag("globalWorldBookEnabled-${book.book.id}"))
+                            Text("所有对话启用", style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = book.enabled, enabled = !busy, onCheckedChange = { work { repository.setEnabled(book.book.id, it) } },
+                                modifier = Modifier.padding(start = 8.dp).testTag("globalWorldBookEnabled-${book.book.id}")
+                                    .semantics { contentDescription = "${book.book.name}，所有对话启用" })
                         }
-                        Text("${book.book.entries.size} 项 · ${if (book.enabled) "已启用" else "未启用"}")
+                        Text("${book.book.entries.size} 项")
                         book.diagnostics.forEach { Text(it.message, style = MaterialTheme.typography.bodySmall) }
                         Row {
                             TextButton(enabled = !busy, onClick = { work { repository.duplicate(book.book.id) } }) { Text("另存为") }
@@ -116,7 +122,7 @@ fun WorldBookLibraryScreen(repository: WorldBookRepository, onBack: () -> Unit) 
         }
     }
     deleting?.let { book -> AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除世界书？") },
-        text = { Text("${book.book.name} 将从全局列表移除，不影响已生成的消息。") },
+        text = { Text("「${book.book.name}」将从书库删除。各对话已添加的副本和已生成的消息都会保留。") },
         confirmButton = { TextButton(onClick = { deleting = null; work { repository.delete(book.book.id) } }) { Text("删除") } },
         dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } }) }
 }

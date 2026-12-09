@@ -3,8 +3,57 @@ package io.github.zvensmoluya.tavernplayer.conversation
 import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
 import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
 
+enum class CharacterSetting {
+    DESCRIPTION, PERSONALITY, SCENARIO;
+
+    fun original(character: CharacterSnapshot): String = when (this) {
+        DESCRIPTION -> character.description
+        PERSONALITY -> character.personality
+        SCENARIO -> character.scenario
+    }
+}
+
+fun ConversationWorldBookState.applyCharacterSettings(character: CharacterSnapshot): CharacterSnapshot {
+    if (characterSettingOverrides.isEmpty()) return character
+    return character.copy(
+        description = characterSettingOverrides[CharacterSetting.DESCRIPTION] ?: character.description,
+        personality = characterSettingOverrides[CharacterSetting.PERSONALITY] ?: character.personality,
+        scenario = characterSettingOverrides[CharacterSetting.SCENARIO] ?: character.scenario,
+    )
+}
+
+val ConversationRecord.promptCharacter: CharacterSnapshot
+    get() = worldBookState.applyCharacterSettings(character)
+
 /** 只修改本对话的玩家覆盖；作者程序和角色原文继续保留自己的归属。 */
 object ConversationWorldBookController {
+    fun addBook(record: ConversationRecord, copy: BorrowedWorldBook): ConversationRecord {
+        val state = record.worldBookState
+        if (state.borrowedBooks.any { it.libraryId == copy.libraryId }) return record
+        return record.copy(worldBookState = state.copy(borrowedBooks = state.borrowedBooks + copy))
+    }
+
+    fun removeBook(record: ConversationRecord, bookId: String): ConversationRecord {
+        val state = record.worldBookState
+        val removed = state.borrowedBooks.find { it.book.id == bookId } ?: return record
+        val timerKeys = removed.book.entries.map { "$bookId:${it.id}" }.toSet()
+        return record.copy(
+            worldBookState = state.copy(borrowedBooks = state.borrowedBooks - removed, playerOverrides = state.playerOverrides - bookId),
+            runtimeState = record.runtimeState.copy(worldBookEntries = record.runtimeState.worldBookEntries - timerKeys),
+        )
+    }
+
+    fun setCharacterSetting(record: ConversationRecord, field: CharacterSetting, content: String): ConversationRecord {
+        val state = record.worldBookState
+        val overrides = if (content == field.original(record.character)) {
+            state.characterSettingOverrides - field
+        } else {
+            require(content.length <= 1_000_000) { "这段内容过长，无法保存" }
+            state.characterSettingOverrides + (field to content)
+        }
+        return record.copy(worldBookState = state.copy(characterSettingOverrides = overrides))
+    }
+
     fun setMode(record: ConversationRecord, bookId: String, entryId: String, mode: WorldBookEntryMode?): ConversationRecord =
         update(record, bookId, entryId) { current, _ -> current.copy(mode = mode) }
 
@@ -21,7 +70,8 @@ object ConversationWorldBookController {
         entryId: String,
         change: (WorldBookEntryOverride, WorldBookEntryDefinition) -> WorldBookEntryOverride,
     ): ConversationRecord {
-        val entry = record.character.worldBooks.find { it.id == bookId }?.entries?.find { it.id == entryId }
+        val book = record.character.worldBooks.find { it.id == bookId } ?: record.worldBookState.borrowedBooks.find { it.book.id == bookId }?.book
+        val entry = book?.entries?.find { it.id == entryId }
             ?: error("这项世界书内容已不存在")
         val books = record.worldBookState.playerOverrides.toMutableMap()
         val entries = books[bookId].orEmpty().toMutableMap()
@@ -33,9 +83,11 @@ object ConversationWorldBookController {
 }
 
 fun ConversationWorldBookState.entryMode(bookId: String, entry: WorldBookEntryDefinition): WorldBookEntryMode =
-    playerOverrides[bookId]?.get(entry.id)?.mode ?: if (activation.isEntryEnabled(bookId, entry.id, entry.enabled)) {
-        WorldBookEntryMode.AUTO
-    } else WorldBookEntryMode.DISABLED
+    playerOverrides[bookId]?.get(entry.id)?.mode ?: when {
+        !activation.isEntryEnabled(bookId, entry.id, entry.enabled) -> WorldBookEntryMode.DISABLED
+        borrowedBooks.any { it.book.id == bookId && entry.id in it.forcedEntries } -> WorldBookEntryMode.FORCED
+        else -> WorldBookEntryMode.AUTO
+    }
 
 fun ConversationWorldBookState.entryContent(bookId: String, entry: WorldBookEntryDefinition): String =
     playerOverrides[bookId]?.get(entry.id)?.content ?: entry.content
@@ -58,6 +110,11 @@ fun ConversationWorldBookState.effectiveActivation(books: List<WorldBookDefiniti
     return WorldBookActivationOverrides(bookOverrides, entryOverrides)
 }
 
-fun ConversationWorldBookState.forcedEntries(): Map<String, Set<String>> = playerOverrides.mapValues { (_, entries) ->
-    entries.filterValues { it.mode == WorldBookEntryMode.FORCED }.keys
-}.filterValues { it.isNotEmpty() }
+fun ConversationWorldBookState.forcedEntries(): Map<String, Set<String>> = buildMap {
+    borrowedBooks.forEach { copy -> if (copy.forcedEntries.isNotEmpty()) put(copy.book.id, copy.forcedEntries) }
+    playerOverrides.forEach { (bookId, entries) ->
+        val explicit = entries.filterValues { it.mode != null }
+        val forced = (get(bookId).orEmpty() - explicit.keys) + explicit.filterValues { it.mode == WorldBookEntryMode.FORCED }.keys
+        if (forced.isEmpty()) remove(bookId) else put(bookId, forced)
+    }
+}

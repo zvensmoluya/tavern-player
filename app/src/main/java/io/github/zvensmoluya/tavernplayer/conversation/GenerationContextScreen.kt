@@ -1,0 +1,239 @@
+package io.github.zvensmoluya.tavernplayer.conversation
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+
+private enum class ContextPage(val label: String) { TEXT("正文"), OMITTED("未加入条目"), TECHNICAL("技术详情") }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GenerationContextScreen(
+    summary: GenerationTraceState, reply: ChatMessageState?,
+    readSavedPlan: suspend (String) -> GenerationPlan?, onDismiss: () -> Unit,
+) {
+    val variantId = summary.plan?.deferredPartsVariantId
+    var details by remember(variantId) { mutableStateOf<GenerationPlan?>(null) }
+    var failed by remember(variantId) { mutableStateOf(false) }
+    var attempt by remember(variantId) { mutableIntStateOf(0) }
+    LaunchedEffect(variantId, attempt) {
+        if (variantId != null) {
+            failed = false
+            try {
+                details = readSavedPlan(variantId)
+                failed = details == null
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failed = true
+            }
+        }
+    }
+    val plan = details ?: summary.plan
+    val trace = details?.let { summary.copy(plan = it, compileTrace = it.trace, compileDiagnostics = it.diagnostics) } ?: summary
+    var page by rememberSaveable(summary.replyMessageId, variantId) { mutableStateOf(ContextPage.TEXT) }
+    val pending = variantId != null && details == null
+    val title = when {
+        pending -> "上一轮上下文"
+        !plan?.sentPassages.isNullOrEmpty() -> "上一轮发送内容"
+        plan != null -> "编排后的内容"
+        else -> "本轮未完成编排"
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Scaffold(topBar = {
+            TopAppBar(title = { Text(title) }, navigationIcon = {
+                TextButton(onClick = onDismiss) { Text("返回") }
+            })
+        }) { insets ->
+            Column(Modifier.fillMaxSize().padding(insets)) {
+                plan?.presetName?.takeIf { it.isNotBlank() }?.let { name ->
+                    Text("本轮预设 · $name", Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                reply?.let {
+                    val excerpt = it.displayContent.take(120).trim()
+                    if (excerpt.isNotEmpty()) Text(
+                        (if (it.variantCount > 1) "回复 ${it.variantIndex + 1}/${it.variantCount} · " else "回复 · ") + excerpt,
+                        Modifier.padding(horizontal = 20.dp, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                PrimaryTabRow(selectedTabIndex = page.ordinal) {
+                    ContextPage.entries.forEach { tab ->
+                        Tab(selected = page == tab, onClick = { page = tab }, text = { Text(tab.label) })
+                    }
+                }
+                key(page, summary.replyMessageId) {
+                    LazyColumn(Modifier.fillMaxSize().testTag("traceSheet"),
+                        contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        when {
+                            pending -> item {
+                                if (failed) TextButton(onClick = { attempt++ }) { Text("读取失败，点此重试") }
+                                else Text("正在读取本轮记录…")
+                            }
+                            page == ContextPage.TECHNICAL -> technicalDetails(trace)
+                            page == ContextPage.OMITTED -> {
+                                val notes = plan?.contextNotes.orEmpty()
+                                if (notes.isEmpty()) item {
+                                    val uncertain = plan?.worldBookInjections?.values?.sumOf { entries ->
+                                        entries.values.count { it != WorldBookInjectionStatus.INCLUDED }
+                                    }
+                                    Text(when {
+                                        uncertain == null -> "这轮没有保存条目核对记录。"
+                                        uncertain > 0 -> "这轮有 ${uncertain} 项世界书内容未加入或无法确认，旧记录没有保存条目名称和原因。"
+                                        else -> "这轮没有记录到未加入或待确认的条目。"
+                                    })
+                                }
+                                items(notes) { note -> TraceBlock(note.title, note.text) }
+                            }
+                            else -> {
+                                if (plan == null) item {
+                                    Text(trace.compileDiagnostics.firstOrNull { it.severity == DiagnosticSeverity.ERROR }?.message
+                                        ?: "这轮没有可读取的请求正文。")
+                                } else {
+                                    if (plan.sentPassages.isEmpty()) item {
+                                        Text("这里展示本轮编排结果。记录中缺少已发送正文的确认。",
+                                            style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    contextText(plan)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.contextText(plan: GenerationPlan) {
+    val passages = plan.sentPassages.ifEmpty { plan.messages.flatMap { it.contextPassages() } }
+    passages.forEach { passage ->
+        if (passage.text.isNotBlank()) {
+            item { Text(passage.title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
+            // Long cards exceed the platform's single text layout limits.
+            var start = 0
+            while (start < passage.text.length) {
+                var end = (start + 8000).coerceAtMost(passage.text.length)
+                if (end < passage.text.length && passage.text[end - 1].isHighSurrogate() && passage.text[end].isLowSurrogate()) end--
+                val from = start
+                val until = end
+                item {
+                    SelectionContainer { Text(passage.text.substring(from, until), style = MaterialTheme.typography.bodyLarge) }
+                }
+                start = end
+            }
+        }
+    }
+}
+
+private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
+    trace.compileDiagnostics.forEachIndexed { index, diagnostic ->
+        item("diagnostic-$index") {
+            TraceBlock(
+                title = "${diagnostic.severity}: ${diagnostic.code}",
+                content = diagnostic.message,
+            )
+        }
+    }
+    trace.plan?.tokenAccounting?.let { accounting ->
+        item("token-accounting") {
+            TraceBlock(
+                title = "Context 与 Token",
+                content = "context=${accounting.contextLimit ?: "未声明"} input=${accounting.inputTokens} " +
+                    "reservedOutput=${accounting.reservedOutputTokens} quality=${accounting.quality} " +
+                    "counter=${accounting.tokenizer}",
+            )
+        }
+    }
+    trace.plan?.activatedWorldBookEntries?.takeIf(List<String>::isNotEmpty)?.let { entries ->
+        item("world-book-activation") {
+            TraceBlock("激活的 World Book 条目", entries.joinToString("\n"))
+        }
+    }
+    trace.compileTrace.forEachIndexed { index, entry ->
+        item("compile-trace-$index") {
+            TraceBlock(
+                title = "${entry.stage} · ${entry.decision}",
+                content = entry.sourceIds.joinToString().ifBlank { "（无 source id）" },
+            )
+        }
+    }
+    trace.plan?.messages?.forEachIndexed { index, message ->
+        item("message-$index") {
+            TraceBlock(
+                title = "${message.role} · ${message.origin.sourceIds.joinToString()}",
+                content = message.content,
+            )
+        }
+    }
+    trace.providerPreview?.let { preview ->
+        item("provider") {
+            TraceBlock(
+                title = "Provider 映射",
+                content = buildString {
+                    append("${preview.protocol.displayName()} · ${preview.model}\n")
+                    append(
+                        "store=false · hostedState=false · maxOutput=" +
+                            (preview.maxOutputTokens?.toString() ?: "未携带"),
+                    )
+                    preview.systemInstruction?.let { append("\n\nsystemInstruction:\n$it") }
+                },
+            )
+        }
+        preview.messages.forEachIndexed { index, message ->
+            item("provider-message-$index") {
+                TraceBlock(
+                    title = message.role + if (message.hasThoughtSignature) " · signature present" else "",
+                    content = message.content,
+                )
+            }
+        }
+    }
+    if (trace.streamDiagnostics.isNotEmpty()) {
+        item("stream-diagnostics") {
+            TraceBlock("Stream diagnostics", trace.streamDiagnostics.joinToString("\n"))
+        }
+    }
+    trace.usage?.let { usage ->
+        item("usage") {
+            TraceBlock(
+                "Usage",
+                "input=${usage.inputTokens} output=${usage.outputTokens} total=${usage.totalTokens} " +
+                    "cached=${usage.cachedTokens} reasoning=${usage.reasoningTokens}",
+            )
+        }
+    }
+    trace.finishReason?.let { item("finish") { TraceBlock("Finish reason", it) } }
+    trace.error?.let { item("error") { TraceBlock("Error", it) } }
+
+}
+
+@Composable
+private fun TraceBlock(title: String, content: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Text(content, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun io.github.zvensmoluya.modelgateway.ModelProtocol.displayName(): String = when (this) {
+    io.github.zvensmoluya.modelgateway.ModelProtocol.OPENAI_RESPONSES -> "OpenAI Responses"
+    io.github.zvensmoluya.modelgateway.ModelProtocol.OPENAI_CHAT_COMPLETIONS -> "OpenAI Chat Completions"
+    io.github.zvensmoluya.modelgateway.ModelProtocol.ANTHROPIC_MESSAGES -> "Anthropic Messages"
+    io.github.zvensmoluya.modelgateway.ModelProtocol.GEMINI_INTERACTIONS -> "Gemini Interactions"
+    io.github.zvensmoluya.modelgateway.ModelProtocol.GEMINI_GENERATE_CONTENT -> "Gemini GenerateContent"
+}

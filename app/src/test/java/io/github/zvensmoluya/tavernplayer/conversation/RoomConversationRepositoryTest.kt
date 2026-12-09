@@ -1,6 +1,8 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
 import io.github.zvensmoluya.tavernplayer.conversation.storage.StreamChunk
+import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
+import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.flow.first
@@ -32,6 +34,28 @@ class RoomConversationRepositoryTest {
     private fun playerReply(id: String, text: String): ConversationTurn {
         val message = ConversationMessage(id, MessageRole.USER, text, "Reader")
         return ConversationTurn(id, MessageRole.USER, listOf(MessageVariant(id, message)))
+    }
+
+    @Test fun `borrowed book and its local text survive reopening only their own conversation`() = runBlocking {
+        val root = folder.newFolder()
+        val entry = WorldBookEntryDefinition("local-entry", content = "original", keys = listOf("gate"))
+        val book = WorldBookDefinition("local-book", entries = listOf(entry))
+        val copy = BorrowedWorldBook("source", book, setOf(entry.id))
+        val (id, otherId) = ConversationRepository(root, compiler).use { repo ->
+            val record = create(repo)
+            val added = ConversationWorldBookController.addBook(record, copy)
+            repo.save(ConversationWorldBookController.setContent(added, book.id, entry.id, "local text"), record)
+            record.id to create(repo).id
+        }
+        ConversationRepository(root, compiler).use { repo ->
+            val restored = requireNotNull(repo.open(id))
+            assertEquals(copy, restored.worldBookState.borrowedBooks.single())
+            assertEquals("local text", restored.worldBookState.entryContent(book.id, entry))
+            assertEquals(WorldBookEntryMode.FORCED, restored.worldBookState.entryMode(book.id, entry))
+            assertTrue(requireNotNull(repo.open(otherId)).worldBookState.borrowedBooks.isEmpty())
+            repo.save(ConversationWorldBookController.removeBook(restored, book.id), restored)
+            assertFalse(requireNotNull(repo.get(id)).worldBookState.hasChanges())
+        }
     }
 
     @Test fun `titles use sent player excerpts and survive subsequent saves and reopen`() = runBlocking {
@@ -155,6 +179,8 @@ class RoomConversationRepositoryTest {
                 maxOutputTokens = 42, declaredContextTokens = null, assistantPrefill = "", presetId = "p", presetName = "Sample",
                 diagnostics = listOf(CompilationDiagnostic(DiagnosticSeverity.WARNING, "TEST", "sample warning")),
                 trace = listOf(CompilationTraceEntry("test", emptyList(), "included")),
+                contextNotes = listOf(ContextPassage("世界书 · 集市", "本轮未触发")),
+                sentPassages = listOf(ContextPassage("角色卡 · 角色描述", "prompt")),
             )
             val first = turn.selected.copy(generationPlan = plan)
             val last = first.copy(id = "tail-variant", message = first.message.copy(id = "tail-message"))
@@ -164,6 +190,7 @@ class RoomConversationRepositoryTest {
             val opened = repository.openForPlay(initial.id, DemoConversationContent.preset, null)!!.record
             val header = opened.turns.last().selected.generationPlan!!
             assertEquals(plan.copy(messages = emptyList(), trace = emptyList(), diagnostics = emptyList(),
+                contextNotes = emptyList(), sentPassages = emptyList(),
                 deferredPartsVariantId = last.id), header)
             assertTrue(detailReads.isEmpty())
             assertEquals(plan, repository.readPlan(last.id))

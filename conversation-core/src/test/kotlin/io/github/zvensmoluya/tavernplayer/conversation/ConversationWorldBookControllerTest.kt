@@ -9,6 +9,8 @@ import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
 import io.github.zvensmoluya.tavernplayer.content.WorldBookPosition
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -29,6 +31,42 @@ class ConversationWorldBookControllerTest {
         is CompilationResult.Failure -> error(result.diagnostics.toString())
     }
 
+    @Test fun `character settings replace their preset fields once and restore independently`() {
+        val base = record(emptyList())
+        val original = base.copy(character = base.character.copy(description = "Original description", personality = "Quiet", scenario = "Mountain"))
+        val revised = ConversationWorldBookController.setCharacterSetting(original, CharacterSetting.DESCRIPTION, "Revised for {{user}}")
+        val cleared = ConversationWorldBookController.setCharacterSetting(revised, CharacterSetting.PERSONALITY, "")
+        val edited = ConversationWorldBookController.setCharacterSetting(cleared, CharacterSetting.SCENARIO, "Harbor")
+        val loaded = Json.decodeFromString<ConversationRecord>(Json.encodeToString(edited))
+        val prompt = plan(loaded).messages.joinToString("\n") { it.content }
+        assertEquals(1, Regex("Revised for Traveler").findAll(prompt).count())
+        assertTrue("Harbor" in prompt)
+        assertFalse(listOf("Original description", "Mountain", "Quiet").any { it in prompt })
+        assertEquals(original.character, loaded.character)
+        val restored = ConversationWorldBookController.setCharacterSetting(loaded, CharacterSetting.DESCRIPTION, original.character.description)
+        assertFalse(CharacterSetting.DESCRIPTION in restored.worldBookState.characterSettingOverrides)
+        assertTrue(plan(restored).messages.any { "Original description" in it.content })
+        assertEquals("", restored.promptCharacter.personality)
+        assertTrue(plan(original).messages.any { "Quiet" in it.content })
+    }
+
+    @Test fun `custom preset macros and lore scans use the same edited description`() {
+        val lore = entry.copy(constant = false, keys = listOf("lighthouse"), content = "Beacon lore",
+            extensions = buildJsonObject { put("match_character_description", true) })
+        val source = record(listOf(lore))
+        val edited = ConversationWorldBookController.setCharacterSetting(source, CharacterSetting.DESCRIPTION, "lighthouse keeper")
+        val base = input(edited)
+        val preset = base.preset.copy(
+            promptOrder = base.preset.promptOrder.filterNot { it.identifier == "charDescription" },
+            prompts = base.preset.prompts.map { if (it.identifier == "main") it.copy(content = "Profile: {{description}}") else it },
+        )
+        val plan = (PromptCompiler().compile(base.copy(preset = preset)) as CompilationResult.Success).plan
+        val prompt = plan.messages.joinToString("\n") { it.content }
+        assertTrue("Profile: lighthouse keeper" in prompt)
+        assertEquals(1, Regex("lighthouse keeper").findAll(prompt).count())
+        assertEquals(listOf(lore.id), plan.activatedWorldBookEntries)
+    }
+
     @Test fun `editing and restoring are local overlays and survive serialization`() {
         val original = record()
         val edited = ConversationWorldBookController.setContent(original, "book", "entry", "KEEP THIS SENTENCE.")
@@ -44,6 +82,18 @@ class ConversationWorldBookControllerTest {
         assertEquals(WorldBookEntryMode.FORCED, restored.worldBookState.entryMode("book", entry))
         val resetMode = ConversationWorldBookController.setMode(restored, "book", "entry", null)
         assertEquals(original, resetMode)
+    }
+
+    @Test fun `reader labels survive system merging and retain lore titles and omitted reasons`() {
+        val base = input(record(listOf(entry, entry.copy(id = "off", comment = "未开放区域", enabled = false))))
+        val compiled = PromptCompiler().compile(base.copy(character = base.character.copy(description = "Captain"),
+            preset = base.preset.copy(controlSettings = base.preset.controlSettings.copy(squashSystemMessages = true)))) as CompilationResult.Success
+        val merged = compiled.plan.messages.first { it.origin.stage == "system-squash" }
+        val parts = merged.contextPassages()
+        assertEquals(merged.content, parts.joinToString("") { it.text })
+        assertTrue(parts.any { "中性设定" in it.title && entry.content in it.text })
+        assertTrue(parts.any { it.title == "角色卡 · 角色描述" && "Captain" in it.text })
+        assertTrue(compiled.plan.contextNotes.contains(ContextPassage("世界书 · 未开放区域", "已停用")))
     }
 
     @Test fun `same entry id in another book is untouched and disabling releases forced injection`() {

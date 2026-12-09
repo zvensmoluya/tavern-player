@@ -106,14 +106,14 @@ internal fun ReaderIntroduction(count: Int, inConversation: Boolean, global: Boo
                 ReaderIcon(ReaderSymbol.Book, tint = ReaderColors.Accent, modifier = Modifier.size(27.dp))
             }
         }
-        if (inConversation) Text(if (global) "修改影响所有会话的后续生成。" else "阅读角色设定，调整这一次的游玩。", fontSize = 13.sp, lineHeight = 21.sp,
+        if (inConversation) Text(if (global) "这里修改书库原书。已添加到对话的副本保留自己的版本。" else "阅读角色设定，调整这一次的游玩。", fontSize = 13.sp, lineHeight = 21.sp,
             color = ReaderColors.Muted, modifier = Modifier.padding(top = 18.dp))
     }
 }
 
 @Composable
 internal fun ReaderEntryRow(
-    number: Int, title: String, content: String, source: String?, mode: WorldBookEntryMode,
+    number: Int, title: String, content: String, source: String?, mode: WorldBookEntryMode?,
     changed: Boolean, first: Boolean, last: Boolean, onClick: () -> Unit, tag: String,
 ) {
     val shape = RoundedCornerShape(topStart = if (first) 20.dp else 0.dp, topEnd = if (first) 20.dp else 0.dp,
@@ -136,7 +136,7 @@ internal fun ReaderEntryRow(
                 Text(preview, fontSize = 13.sp, lineHeight = 22.sp, color = ReaderColors.Muted,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (source != null) Text(source, fontSize = 11.sp, color = ReaderColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (mode != WorldBookEntryMode.AUTO || changed) FlowRow(
+                if ((mode != null && mode != WorldBookEntryMode.AUTO) || changed) FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (mode == WorldBookEntryMode.FORCED) ReaderBadge("始终注入", forced = true)
@@ -174,7 +174,7 @@ internal fun ReaderMessage(message: String, modifier: Modifier = Modifier) {
 
 @Composable
 internal fun ReaderBottomBar(
-    index: Int, count: Int, mode: WorldBookEntryMode?, busy: Boolean, global: Boolean = false,
+    index: Int, count: Int, mode: WorldBookEntryMode?, busy: Boolean, global: Boolean = false, caption: String,
     onUsage: () -> Unit, onPrevious: () -> Unit, onNext: () -> Unit,
 ) {
     Surface(color = ReaderColors.Paper, shadowElevation = 3.dp) {
@@ -191,12 +191,12 @@ internal fun ReaderBottomBar(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(if (global) "全局" else "本次对话", fontSize = 10.sp, lineHeight = 14.sp, color = ReaderColors.Muted)
+                        Text(if (global) "书库原书" else "本次对话", fontSize = 10.sp, lineHeight = 14.sp, color = ReaderColors.Muted)
                         Text(mode.label(), fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
                             color = if (mode == WorldBookEntryMode.FORCED) ReaderColors.Amber else ReaderColors.Ink)
                     }
                     ReaderIcon(ReaderSymbol.Expand, tint = ReaderColors.Muted, modifier = Modifier.size(18.dp))
-                } else Text("角色附带 · 只读", Modifier.weight(1f).padding(start = 8.dp), fontSize = 12.sp, color = ReaderColors.Muted)
+                } else Text(caption, Modifier.weight(1f).padding(start = 8.dp), fontSize = 12.sp, color = ReaderColors.Muted)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onPrevious, enabled = index > 0, modifier = Modifier.testTag("worldBookPrevious")) {
                         ReaderIcon(ReaderSymbol.Previous, description = "上一项", tint = if (index > 0) ReaderColors.Ink else ReaderColors.Line)
@@ -254,7 +254,7 @@ internal fun ReaderUsageSheet(
                     }
                 }
             }
-            Text(if (global) "该书启用时，用于所有会话的后续生成。" else "只用于本次对话，从下一次生成开始。", fontSize = 12.sp, lineHeight = 20.sp,
+            Text(if (global) "使用书库原书的对话会在下一次生成时采用这项设置。" else "只用于本次对话，从下一次生成开始。", fontSize = 12.sp, lineHeight = 20.sp,
                 color = ReaderColors.Muted, modifier = Modifier.padding(top = 18.dp))
             if (canRestore) TextButton(onClick = onRestore, enabled = !busy,
                 colors = ButtonDefaults.textButtonColors(contentColor = ReaderColors.Accent),

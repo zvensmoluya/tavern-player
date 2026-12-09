@@ -1,6 +1,7 @@
 package io.github.zvensmoluya.tavernplayer.worldbooks
 
 import io.github.zvensmoluya.tavernplayer.content.*
+import io.github.zvensmoluya.tavernplayer.content.CharacterAsset
 import io.github.zvensmoluya.tavernplayer.conversation.*
 import io.github.zvensmoluya.tavernplayer.storage.AtomicFileStore
 import java.io.File
@@ -31,6 +32,22 @@ data class GlobalWorldBook(
         entry.id to override.copy(mode = override.mode ?: importedMode)
     }
     val state get() = ConversationWorldBookState(playerOverrides = mapOf(book.id to effectiveOverrides))
+
+    fun borrow(): BorrowedWorldBook {
+        val localId = "borrowed-${UUID.randomUUID()}"
+        val captured = effectiveOverrides
+        val forced = mutableSetOf<String>()
+        val templates = mutableListOf<NativeWorldBookReference>()
+        val entries = book.entries.mapIndexed { index, entry ->
+            val entryId = "$localId:entry:$index"
+            val adjustment = captured[entry.id]
+            if (adjustment?.mode == WorldBookEntryMode.FORCED) forced += entryId
+            if ("<%" in entry.content) templates += NativeWorldBookReference(localId, entryId, BrowserProgramReader.sha256(entry.content))
+            entry.copy(id = entryId, content = adjustment?.content ?: entry.content,
+                enabled = adjustment?.mode?.let { it != WorldBookEntryMode.DISABLED } ?: entry.enabled)
+        }
+        return BorrowedWorldBook(book.id, book.copy(id = localId, entries = entries), forced, templates)
+    }
 }
 
 /** Definitions and player intent are global; generation checkpoints remain in each conversation. */
@@ -58,6 +75,17 @@ class WorldBookRepository(filesDir: File) {
     }
     suspend fun import(bytes: ByteArray, name: String): GlobalWorldBook {
         val parsed = withContext(Dispatchers.IO) { WorldBookImporter().import(bytes, name) }
+        return storeBook(parsed)
+    }
+
+    suspend fun saveFromCharacter(character: CharacterAsset, bookId: String): GlobalWorldBook = withContext(Dispatchers.IO) {
+        val book = character.worldBooks.single { it.id == bookId }
+        val source = character.worldBookSource(book)
+        val name = book.name.ifBlank { "${character.name}的世界书" }
+        storeBook(WorldBookImport(book.copy(name = name), JsonObject(source + ("name" to JsonPrimitive(name))), emptyList()))
+    }
+
+    private suspend fun storeBook(parsed: WorldBookImport): GlobalWorldBook {
         val hash = BrowserProgramReader.sha256(parsed.source.toString())
         var saved: GlobalWorldBook? = null
         change { books ->

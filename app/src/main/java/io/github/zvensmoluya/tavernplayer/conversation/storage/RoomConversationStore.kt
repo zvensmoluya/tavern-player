@@ -120,6 +120,8 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
         if (plans == PlanRead.HEADER) return header.copy(deferredPartsVariantId = id)
         val parts = dao.planParts(id)
         return header.copy(
+            sentPassages = parts.filter { it.kind == "sent" }.map { ContextPassage(it.metadata, reader.text(it.content)) },
+            contextNotes = parts.firstOrNull { it.kind == "context-notes" }?.let { reader.value<List<ContextPassage>>(it.content) }.orEmpty(),
             messages = parts.filter { it.kind == "message" }.map { json.decodeFromJsonElement<PreparedMessage>(
                 JsonObject(obj(it.metadata) + ("content" to JsonPrimitive(reader.text(it.content))))) },
             trace = parts.filter { it.kind == "trace" }.map { reader.value(it.content) },
@@ -238,15 +240,27 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
     }
 
     private fun putPlan(codec: Codec, id: String, plan: GenerationPlan, previous: GenerationPlan?) {
-        val meta = json.encodeToJsonElement(plan.copy(messages = emptyList(), trace = emptyList(), diagnostics = emptyList(), runtimeState = ConversationRuntimeState()))
+        val meta = json.encodeToJsonElement(plan.copy(messages = emptyList(), trace = emptyList(), diagnostics = emptyList(),
+            contextNotes = emptyList(), sentPassages = emptyList(), runtimeState = ConversationRuntimeState()))
             .jsonObject.filterKeys { it !in setOf("messages", "trace", "diagnostics", "runtimeState") }
         dao.put(PlanRow(id, JsonObject(meta).toString(), codec.value(plan.runtimeState)))
         if (plan.deferredPartsVariantId != null) {
             check(plan.deferredPartsVariantId == id && previous != null) { "生成明细引用无效" }
-            check(plan.messages.isEmpty() && plan.trace.isEmpty() && plan.diagnostics.isEmpty()) { "修改生成明细前需要完整读取" }
+            check(plan.messages.isEmpty() && plan.trace.isEmpty() && plan.diagnostics.isEmpty() &&
+                plan.sentPassages.isEmpty() && plan.contextNotes.isEmpty()) { "修改生成明细前需要完整读取" }
             return
         }
         val old = previous?.takeIf { it.deferredPartsVariantId == null }
+        if (plan.sentPassages !== old?.sentPassages) {
+            dao.deletePlanParts(id, "sent")
+            plan.sentPassages.forEachIndexed { index, passage ->
+                dao.put(PlanPartRow(id, "sent", index, passage.title, codec.text(passage.text)))
+            }
+        }
+        if (plan.contextNotes !== old?.contextNotes) {
+            dao.deletePlanParts(id, "context-notes")
+            if (plan.contextNotes.isNotEmpty()) dao.put(PlanPartRow(id, "context-notes", 0, "{}", codec.value(plan.contextNotes)))
+        }
         if (plan.messages !== old?.messages) {
             dao.deletePlanParts(id, "message")
             plan.messages.forEachIndexed { index, m -> dao.put(PlanPartRow(id, "message", index,

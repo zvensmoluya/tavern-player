@@ -21,6 +21,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GenerationRequestMapperTest {
+    @Test fun `request reader preserves every adapters mapped text and source order`() {
+        for (protocol in ModelProtocol.entries) {
+            val initial = plan(prefill = "预填", reasoningAdapter = protocol.name)
+            val plan = initial.copy(messages = initial.messages.mapIndexed { index, m ->
+                m.copy(sources = listOf(ContextSource(0, "来源 $index")))
+            })
+            val preview = GenerationRequestMapper.map(connection(protocol), plan).preview
+            val passages = preview.captureText(plan)
+            assertEquals(protocol.name, plan.messages.indices.map { "来源 $it" }, passages.map { it.title }.filter { it.startsWith("来源") })
+            val mapped = listOfNotNull(preview.systemInstruction) + preview.messages.map { it.content }
+            assertEquals(protocol.name, mapped.joinToString(""), passages.joinToString("") { it.text })
+            assertFalse(passages.any { it.text == "sig" })
+        }
+    }
     @Test
     fun `OpenAI adapters preserve structured roles and disable hosted state`() {
         val responses = GenerationRequestMapper.map(connection(ModelProtocol.OPENAI_RESPONSES), plan())
@@ -68,6 +82,7 @@ class GenerationRequestMapperTest {
             prepared.request.input.map { it.role.wire },
         )
         assertEquals(prepared.request.instructions, prepared.preview.systemInstruction)
+        assertEquals(listOf("对话状态", "状态更新指令"), prepared.preview.captureText(base).take(2).map { it.title })
     }
 
     @Test

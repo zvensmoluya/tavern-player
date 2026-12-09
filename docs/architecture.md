@@ -85,9 +85,11 @@ Prompt 文本与兼容字段、Preset 名称 / 控制格式 / 结构 marker、�
 
 `WorldBookRepository` 异步读取独立原子 manifest，保存来源、不可变导入定义、启用状态和玩家覆盖，先落盘后发布；损坏文件不自动覆盖。书 ID 使用独立全局命名空间；同源重复导入复用已有项，不改变启用状态。另存为以当前导出内容建立新的恢复基线和 ID。
 
-生成开始捕获 `GlobalWorldBookSnapshot`，只为本次编排合并 Character 书和全局书，不改角色资产或会话角色快照。Provider 重裁剪复用同一份捕获。全局条目继续使用现有 `WorldBookEngine` 和 required 注入保证；timed state 进入该会话的 runtime checkpoint。网页会话为全局原始 EJS 建立哈希引用，编辑模板后沿用来源变化的跳过／强制失败规则；原生模式不新增模板执行能力。全局库不暴露为作者脚本可写的共享状态。
+角色详情将附带书的原始字段和解析定义存入书库。同源复用规则同文件导入。「从书库添加」将条目正文、使用方式和原始模板哈希冻结为 `BorrowedWorldBook`，与来源书 ID 一起保存在会话的 `worldBookState`。副本使用独立的书和条目 ID，支持会话内调整和恢复到添加时的版本。
 
-来源组合沿用已有引擎：角色书先于全局书消耗共享总预算，全局书保持库内导入顺序，各书显式预算照常生效；分组和递归限于书内，注入按原位置及 order 合并。未新增跨书递归或 ST 可配置混排，也不按名称／正文去重。停用后不再参与；保存的计时检查点按既有引擎的代际规则处理。
+生成开始捕获 `GlobalWorldBookSnapshot`，计入角色附带书、会话副本及启用的书库原书。对已有副本的来源 ID 跳过全局版本，移除副本后重新读取全局启用状态。Provider 重裁剪复用同一份捕获。全局条目继续使用现有 `WorldBookEngine` 和 required 注入保证；timed state 进入该会话的 runtime checkpoint。网页会话为原始 EJS 建立哈希引用，编辑模板后沿用来源变化的跳过／强制失败规则；原生模式不新增模板执行能力。全局库不暴露为作者脚本可写的共享状态。
+
+共享总预算依次分配给角色附带书、按添加顺序排列的会话副本、按库内顺序排列的全局书。各书显式预算照常生效；分组和递归限于书内，注入按原位置及 order 合并。未新增跨书递归或 ST 可配置混排，也不按名称／正文去重。停用后不再参与；保存的计时检查点按既有引擎的代际规则处理。
 
 导出保留来源结构及未知字段，合并正文和启用调整；`entries[*].extensions.tavern_player_mode` 保存 Player 的 `AUTO` / `FORCED` / `DISABLED`，重新导入恢复。ST 不识别该扩展，因此导出不承诺 ST 能执行“始终注入”。角色阅读、会话阅读和全局阅读复用同一阅读器，全局页明确显示跨会话修改范围。
 
@@ -115,6 +117,8 @@ World Book 的 sticky / cooldown 状态以 `bookId:entryId` 保存；delay 根�
 `ConversationRecord.worldBookState.playerOverrides` 按书 id / 条目 id 保存玩家的 `mode` 和 `content`，与作者程序使用的 `activation`、`forcedBooks`、`editedContent` 分开。`ConversationWorldBookController` 只修改玩家覆盖，不改 `CharacterSnapshot` 或角色资产；恢复使用方式与恢复正文分别处理。读取展示和编排时合成覆盖，玩家明确选择的模式优先于作者启停，正文在 Native 原文选择后覆盖，避免原文范围失效或选文覆盖玩家文字。作者删除条目时回收对应玩家覆盖。旧作者书级 force 接口仍只绕过关键词和概率，不暴露为玩家“始终注入”。
 
 普通生成、重新生成及带预设的网页辅助生成显式传入会话世界书状态。玩家强制项在 `WorldBookEngine` 绕过自动条件及世界书预算，仍做正文 Macro / Regex / EJS 处理；空输出或失效模板不能满足强制要求。强制文字以本轮临时标记沿原位置编排，缺失的 marker / outlet 补到历史前；文字在最终编排时恢复为字面量。`PreparedMessage.required` 贯穿名字处理、system squash、上下文预算及 Provider 重裁剪，无法容纳时返回明确错误。`GenerationPlan.worldBookInjections` 对逐项实际处理文字和最终消息做核对，区分已注入、未注入与未确认，不把 `activatedWorldBookEntries` 作为最终注入证据。结果随消息候选持久化。
+
+角色描述、性格和场景的调整保存在 `worldBookState.characterSettingOverrides`，按角色字段标识索引。空字符串表示玩家清空正文，恢复原文会移除对应字段的覆盖。编排时先将覆盖应用到本轮的角色快照，供预设位置、宏和关键词扫描共同读取。
 
 玩家覆盖在会话级保存，不随候选回退；sticky / cooldown 继续使用剧情检查点。世界书保存期间占用 `worldBookSaving`，先落盘再发布，正文编辑器仅在成功后退出。
 

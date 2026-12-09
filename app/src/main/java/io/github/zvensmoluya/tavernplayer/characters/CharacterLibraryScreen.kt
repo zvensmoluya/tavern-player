@@ -195,8 +195,7 @@ fun CharacterDetailScreen(
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("世界书", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                if (character.worldBooks.isEmpty()) "这张角色卡没有附带世界书"
-                                else "${character.worldBooks.sumOf { it.entries.size }} 项内容",
+                                "${character.readerSettings().size + character.worldBooks.sumOf { it.entries.size }} 项内容",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

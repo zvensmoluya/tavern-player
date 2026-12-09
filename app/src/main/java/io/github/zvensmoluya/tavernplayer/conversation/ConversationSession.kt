@@ -11,6 +11,7 @@ import io.github.zvensmoluya.tavernplayer.connections.CredentialStatus
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.BrowserProgram
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
+import io.github.zvensmoluya.tavernplayer.worldbooks.GlobalWorldBook
 import io.github.zvensmoluya.tavernplayer.content.mvuProgram
 import io.github.zvensmoluya.tavernplayer.presets.ActivePresetSource
 import java.time.Instant
@@ -73,6 +74,7 @@ data class ChatMessageState(
 
 
 data class GenerationTraceState(
+    val replyMessageId: String? = null,
     val plan: GenerationPlan? = null,
     val compileDiagnostics: List<CompilationDiagnostic> = emptyList(),
     val compileTrace: List<CompilationTraceEntry> = emptyList(),
@@ -276,32 +278,41 @@ class ConversationSession(
      * 一次保存成功后才发布，失败保留原状态并给出提示。
      */
     fun setWorldBookEntryMode(bookId: String, entryId: String, mode: WorldBookEntryMode?) = commitWorldBook {
-        ConversationWorldBookController.setMode(it, bookId, entryId, mode)
+        ConversationWorldBookController.setMode(record, bookId, entryId, mode)
     }
 
     fun setWorldBookEntryContent(bookId: String, entryId: String, content: String, onSaved: () -> Unit = {}) = commitWorldBook(onSaved) {
-        ConversationWorldBookController.setContent(it, bookId, entryId, content)
+        ConversationWorldBookController.setContent(record, bookId, entryId, content)
     }
 
-    private fun commitWorldBook(onSaved: () -> Unit = {}, edit: (ConversationRecord) -> ConversationRecord) {
+    fun setCharacterSetting(field: CharacterSetting, content: String, onSaved: () -> Unit) = commitWorldBook(onSaved) {
+        ConversationWorldBookController.setCharacterSetting(record, field, content)
+    }
+
+    fun borrowWorldBook(asset: GlobalWorldBook, onSaved: () -> Unit) = commitWorldBook(onSaved) {
+        val copy = withContext(projectionDispatcher) { asset.borrow() }
+        ConversationWorldBookController.addBook(record, copy)
+    }
+
+    fun removeBorrowedBook(bookId: String) = commitWorldBook { ConversationWorldBookController.removeBook(record, bookId) }
+
+    private fun commitWorldBook(onSaved: () -> Unit = {}, edit: suspend () -> ConversationRecord) {
         if (_uiState.value.readOnlyReason != null) return
         if (_uiState.value.busy || _uiState.value.browserGenerating) return
-        val proposed = try {
-            edit(record)
-        } catch (error: Exception) {
-            _uiState.update { it.copy(worldBookMessage = error.message ?: "世界书调整失败") }
-            return
-        }
-        if (proposed == record) { onSaved(); return }
+        val originalEpoch = epoch
         _uiState.update { it.copy(worldBookSaving = true, worldBookMessage = null) }
         scope.launch {
             try {
-                record = commit(proposed)
-                syncRecord()
+                val proposed = edit()
+                if (epoch != originalEpoch) return@launch
+                if (proposed != record) {
+                    record = commit(proposed)
+                    syncRecord()
+                }
                 onSaved()
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                _uiState.update { it.copy(worldBookMessage = "世界书调整未能保存，请重试") }
+                _uiState.update { it.copy(worldBookMessage = error.message ?: "世界书调整未能保存，请重试") }
             } finally {
                 _uiState.update { it.copy(worldBookSaving = false) }
             }
@@ -402,7 +413,7 @@ class ConversationSession(
             val runtimeBeforeInput = record.runtimeState
             val projected = compiler.projectUserInput(
                 text = inputText,
-                character = record.character,
+                character = record.promptCharacter,
                 persona = record.persona,
                 preset = capturedPreset,
                 runtimeState = record.runtimeState,
@@ -423,7 +434,7 @@ class ConversationSession(
                 compiler.projectDisplayText(
                     text = userMessage.content,
                     role = MessageRole.USER,
-                    character = record.character,
+                    character = record.promptCharacter,
                     persona = record.persona,
                     preset = capturedPreset,
                     runtimeState = projected.runtimeState,
@@ -539,7 +550,7 @@ class ConversationSession(
                 MessageRole.USER -> {
                     val projected = compiler.projectUserInput(
                         text = sourceText,
-                        character = record.character,
+                        character = record.promptCharacter,
                         persona = record.persona,
                         preset = capturedPreset,
                         runtimeState = runtimeBefore,
@@ -594,7 +605,7 @@ class ConversationSession(
                     fun project(text: String) = compiler.projectAssistantOutput(
                         rawText = text,
                         rawReasoning = emptyList(),
-                        character = record.character,
+                        character = record.promptCharacter,
                         persona = record.persona,
                         preset = capturedPreset,
                         runtimeState = projectionRuntime,
@@ -960,7 +971,7 @@ class ConversationSession(
 
     fun resetConversation() {
         if (_uiState.value.readOnlyReason != null) return
-        if (_uiState.value.editingMessage) return
+        if (_uiState.value.editingMessage || _uiState.value.worldBookSaving) return
         if (_uiState.value.browserOperationRunning || _uiState.value.loadingConversation) return
         _uiState.update { it.copy(loadingConversation = true) }
         scope.launch {
@@ -1183,6 +1194,7 @@ class ConversationSession(
             message = null,
             trace = GenerationTraceState(
                 plan = finalPlan,
+                replyMessageId = assistantMessage.id,
                 compileDiagnostics = finalPlan.diagnostics,
                 compileTrace = finalPlan.trace,
             ),
@@ -1235,7 +1247,19 @@ class ConversationSession(
         }
         try {
             currentCoroutineContext().ensureActive()
+            var mappedRequest: ProviderRequestPreview? = null
             generator.stream(connection, finalPlan).collect { event ->
+                if (event is GenerationEvent.RequestPrepared) mappedRequest = event.preview
+                else if (event !is GenerationEvent.Diagnostic) mappedRequest?.let { preview ->
+                    val passages = preview.captureText(finalPlan)
+                    updateVariant(variant.id) { current -> current.copy(
+                        generationPlan = current.generationPlan?.copy(sentPassages = passages),
+                    ) }
+                    // Stream previews omit generation plans. Retain the confirmed request even if the process stops mid-reply.
+                    record = commit(record)
+                    updateTrace { copy(plan = this.plan?.copy(sentPassages = passages)) }
+                    mappedRequest = null
+                }
                 activeJournal.receive(event)
                 applyEvent(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId, event)
                 schedulePersist()
@@ -1415,7 +1439,7 @@ class ConversationSession(
             compiler.projectAssistantOutput(
                 rawText = completedMvuResult?.processedText ?: source,
                 rawReasoning = blocks.map { it.text },
-                character = snapshot.character,
+                character = snapshot.promptCharacter,
                 persona = snapshot.persona,
                 preset = preset,
                 runtimeState = projectionRuntime,
@@ -1479,7 +1503,7 @@ class ConversationSession(
             pendingAssistantRuntime = null
             removeVariant(variantId, priorSelection)
             _uiState.update { it.copy(retryAvailable = true, message = "模型没有返回正文") }
-            updateTrace { copy(error = "模型没有返回正文") }
+            updateTrace { copy(error = "模型没有返回正文", replyMessageId = replyMessageId.takeIf { priorSelection != null }) }
         } else {
             pendingAssistantRuntime?.let { runtime -> record = record.copy(runtimeState = runtime) }
             pendingAssistantRuntime = null
@@ -1513,7 +1537,7 @@ class ConversationSession(
         }
         val userMessage = if (cancelled) "已停止生成" else error?.userMessage().orEmpty().ifBlank { "生成失败" }
         _uiState.update { it.copy(retryAvailable = record.turns.lastOrNull()?.role == MessageRole.USER, message = userMessage) }
-        updateTrace { copy(error = userMessage) }
+        updateTrace { copy(error = userMessage, replyMessageId = replyMessageId.takeIf { hasPartial || priorSelection != null }) }
     }
 
     private fun selectVariant(delta: Int) {
@@ -1635,13 +1659,14 @@ class ConversationSession(
         val messages = snapshot.selectedMessages()
         val modelId = _uiState.value.selectedConnection?.selectedModel.orEmpty()
         val rendered = withContext(projectionDispatcher) {
+            val character = snapshot.promptCharacter
             messages.mapIndexed { index, message ->
                 // 消息变量宏按当前楼层选中候选自己的变量取值；没有来源时沿用原路径。
                 val messageVariables = snapshot.turns[index].selected.displayVariables()
                 val content = compiler.projectDisplayText(
                     text = message.content,
                     role = message.role,
-                    character = snapshot.character,
+                    character = character,
                     persona = snapshot.persona,
                     preset = preset,
                     runtimeState = snapshot.runtimeState,
@@ -1658,7 +1683,7 @@ class ConversationSession(
                     (compiler.projectReasoningText(
                         text = block.text,
                         projection = RegexProjection.DISPLAY,
-                        character = snapshot.character,
+                        character = character,
                         persona = snapshot.persona,
                         preset = preset,
                         runtimeState = snapshot.runtimeState,
@@ -1958,7 +1983,9 @@ private fun ConversationRecord.toUiState(
         turns.dropLast(1).lastOrNull()?.role == MessageRole.USER,
     variantNavigationAvailable = turns.lastOrNull()?.let { it.role == MessageRole.ASSISTANT && it.variants.size > 1 } == true,
     message = message,
-    lastTrace = lastTrace ?: persistedTrace(),
+    lastTrace = lastTrace?.takeIf { trace -> trace.replyMessageId == null ||
+        trace.replyMessageId == turns.lastOrNull { it.role == MessageRole.ASSISTANT }?.selected?.message?.id
+    } ?: persistedTrace(),
     conversationState = runtimeState.conversationState.values,
 )
 
@@ -1969,14 +1996,14 @@ private data class RenderedMessage(
 )
 
 private fun ConversationRecord.persistedTrace(): GenerationTraceState? {
-    val variant = turns.lastOrNull()
-        ?.takeIf { it.role == MessageRole.ASSISTANT }
+    val variant = turns.lastOrNull { it.role == MessageRole.ASSISTANT }
         ?.selected
         ?.takeIf { it.generationPlan != null }
         ?: return null
     val plan = variant.generationPlan ?: return null
     return GenerationTraceState(
         plan = plan,
+        replyMessageId = variant.message.id,
         compileDiagnostics = plan.diagnostics,
         compileTrace = plan.trace,
         usage = GenerationUsage(variant.inputTokens, variant.outputTokens, variant.totalTokens, variant.cachedTokens, variant.reasoningTokens),

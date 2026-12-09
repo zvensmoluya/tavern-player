@@ -70,6 +70,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.zvensmoluya.tavernplayer.characters.WorldBookReaderScreen
+import io.github.zvensmoluya.tavernplayer.characters.readerSettings
+import io.github.zvensmoluya.tavernplayer.characters.BorrowedBookActions
+import io.github.zvensmoluya.tavernplayer.worldbooks.WorldBookRepository
+import io.github.zvensmoluya.tavernplayer.worldbooks.GlobalWorldBook
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
@@ -90,6 +94,7 @@ fun ChatRoute(
     onOpenModels: () -> Unit,
     onOpenPresets: () -> Unit,
     onOpenGlobalWorldBooks: () -> Unit = {},
+    worldBookLibrary: WorldBookRepository? = null,
     showChatAvatars: Boolean = false,
     onRename: () -> Unit = {},
     conversationTitle: String? = null,
@@ -107,6 +112,7 @@ fun ChatRoute(
         presets = presetState.presets,
         showChatAvatars = showChatAvatars,
         browserEnvironment = viewModel.browserEnvironment,
+        worldBookLibrary = worldBookLibrary,
         browserInvoke = viewModel::invokeBrowser,
         actions = ChatScreenActions(
             updateInput = viewModel::updateInput,
@@ -130,6 +136,9 @@ fun ChatRoute(
             openGlobalWorldBooks = onOpenGlobalWorldBooks,
             onWorldBookEntryMode = viewModel::setWorldBookEntryMode,
             onWorldBookEntryContent = viewModel::setWorldBookEntryContent,
+            onCharacterSetting = viewModel::setCharacterSetting,
+            borrowBook = viewModel::borrowWorldBook,
+            removeBorrowedBook = viewModel::removeBorrowedBook,
             readSavedPlan = viewModel::readSavedPlan,
         ),
     )
@@ -155,9 +164,12 @@ data class ChatScreenActions(
     val editMessage: (messageId: String, sourceText: String, mode: MessageEditMode) -> Unit = { _, _, _ -> },
     val onWorldBookEntryMode: (String, String, WorldBookEntryMode?) -> Unit = { _, _, _ -> },
     val onWorldBookEntryContent: (String, String, String, () -> Unit) -> Unit = { _, _, _, _ -> },
+    val onCharacterSetting: (CharacterSetting, String, () -> Unit) -> Unit = { _, _, _ -> },
     val branch: (String) -> Unit = {},
     val visit: (String, String, String) -> Unit = { _, _, _ -> },
     val readSavedPlan: suspend (String) -> GenerationPlan? = { null },
+    val borrowBook: (GlobalWorldBook, () -> Unit) -> Unit = { _, _ -> },
+    val removeBorrowedBook: (String) -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -166,6 +178,7 @@ fun ChatScreen(
     state: ChatUiState,
     actions: ChatScreenActions,
     presets: List<PresetAsset> = emptyList(),
+    worldBookLibrary: WorldBookRepository? = null,
     browserEnvironment: io.github.zvensmoluya.tavernplayer.conversation.web.BrowserEnvironment? = null,
     browserInvoke: suspend (BrowserActor, String, String, kotlinx.serialization.json.JsonObject) -> kotlinx.serialization.json.JsonObject = { _, _, _, _ -> error("网页宿主未连接") },
     // 底部条自己让开系统栏与键盘，Scaffold 便以它的高度把消息区压到键盘之上；测试可注入固定值断言这一点。
@@ -215,7 +228,7 @@ fun ChatScreen(
                         TextButton(modifier = Modifier.testTag("openWorldBook"), onClick = { worldBookMenu = true }) { Text("世界书", maxLines = 1) }
                         DropdownMenu(expanded = worldBookMenu, onDismissRequest = { worldBookMenu = false }) {
                             DropdownMenuItem(text = { Text("角色世界书") }, onClick = { worldBookMenu = false; worldBookVisible = true })
-                            DropdownMenuItem(text = { Text("全局世界书") }, onClick = { worldBookMenu = false; actions.openGlobalWorldBooks() }, enabled = !state.busy)
+                            DropdownMenuItem(text = { Text("世界书库") }, onClick = { worldBookMenu = false; actions.openGlobalWorldBooks() }, enabled = !state.busy)
                         }
                     }
                     Box {
@@ -358,20 +371,29 @@ fun ChatScreen(
     }
     if (traceVisible) {
         state.lastTrace?.let { trace ->
-            TraceSheet(trace, actions.readSavedPlan, onDismiss = { traceVisible = false })
+            GenerationContextScreen(trace, state.messages.lastOrNull { it.message.id == trace.replyMessageId },
+                actions.readSavedPlan, onDismiss = { traceVisible = false })
         }
     }
     if (worldBookVisible) {
         // 全屏阅读保留底下的会话 WebView，避免打开资料时销毁作者运行环境。
         Dialog(onDismissRequest = { worldBookVisible = false },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            val busy = state.busy || state.browserGenerating || state.readOnlyReason != null
+            val borrowed = state.worldBookState.borrowedBooks
             WorldBookReaderScreen(
                 readerId = "conversation-${state.conversationId}", characterName = state.character.name,
-                books = state.character.worldBooks, sessionState = state.worldBookState,
-                busy = state.busy || state.browserGenerating || state.readOnlyReason != null, message = state.worldBookMessage,
+                books = remember(state.character.worldBooks, borrowed) { state.character.worldBooks + borrowed.map { it.book } },
+                sessionState = state.worldBookState, busy = busy, message = state.worldBookMessage,
                 lastInjections = state.lastTrace?.plan?.worldBookInjections,
                 onBack = { worldBookVisible = false }, onEntryMode = actions.onWorldBookEntryMode,
                 onEntryContent = actions.onWorldBookEntryContent,
+                characterSettings = readerSettings(state.character.description, state.character.personality, state.character.scenario),
+                onCharacterSetting = actions.onCharacterSetting,
+                catalogActions = {
+                    if (worldBookLibrary != null) BorrowedBookActions(worldBookLibrary, borrowed, busy,
+                        actions.borrowBook, actions.removeBorrowedBook, state.worldBookMessage)
+                },
             )
         }
     }
@@ -610,132 +632,4 @@ internal fun PresetPicker(
             TextButton(enabled = enabled, onClick = onManage) { Text("管理预设") }
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TraceSheet(summary: GenerationTraceState, readSavedPlan: suspend (String) -> GenerationPlan?, onDismiss: () -> Unit) {
-    val variantId = summary.plan?.deferredPartsVariantId
-    var details by remember(variantId) { mutableStateOf<GenerationPlan?>(null) }
-    var failed by remember(variantId) { mutableStateOf(false) }
-    LaunchedEffect(variantId) {
-        if (variantId != null) {
-            try {
-                details = readSavedPlan(variantId)
-                failed = details == null
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                failed = true
-            }
-        }
-    }
-    val trace = details?.let { summary.copy(plan = it, compileTrace = it.trace, compileDiagnostics = it.diagnostics) } ?: summary
-    ScrollableBottomSheet(onDismissRequest = onDismiss) {
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().testTag("traceSheet"),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item { Text("最近一轮上下文", style = MaterialTheme.typography.titleLarge) }
-            if (variantId != null && details == null) {
-                item { Text(if (failed) "无法读取生成明细，请重新打开上下文" else "正在读取生成明细…") }
-            }
-            trace.compileDiagnostics.forEachIndexed { index, diagnostic ->
-                item("diagnostic-$index") {
-                    TraceBlock(
-                        title = "${diagnostic.severity}: ${diagnostic.code}",
-                        content = diagnostic.message,
-                    )
-                }
-            }
-            trace.plan?.tokenAccounting?.let { accounting ->
-                item("token-accounting") {
-                    TraceBlock(
-                        title = "Context 与 Token",
-                        content = "context=${accounting.contextLimit ?: "未声明"} input=${accounting.inputTokens} " +
-                            "reservedOutput=${accounting.reservedOutputTokens} quality=${accounting.quality} " +
-                            "counter=${accounting.tokenizer}",
-                    )
-                }
-            }
-            trace.plan?.activatedWorldBookEntries?.takeIf(List<String>::isNotEmpty)?.let { entries ->
-                item("world-book-activation") {
-                    TraceBlock("激活的 World Book 条目", entries.joinToString("\n"))
-                }
-            }
-            trace.compileTrace.forEachIndexed { index, entry ->
-                item("compile-trace-$index") {
-                    TraceBlock(
-                        title = "${entry.stage} · ${entry.decision}",
-                        content = entry.sourceIds.joinToString().ifBlank { "（无 source id）" },
-                    )
-                }
-            }
-            trace.plan?.messages?.forEachIndexed { index, message ->
-                item("message-$index") {
-                    TraceBlock(
-                        title = "${message.role} · ${message.origin.sourceIds.joinToString()}",
-                        content = message.content,
-                    )
-                }
-            }
-            trace.providerPreview?.let { preview ->
-                item("provider") {
-                    TraceBlock(
-                        title = "Provider 映射",
-                        content = buildString {
-                            append("${preview.protocol.displayName()} · ${preview.model}\n")
-                            append(
-                                "store=false · hostedState=false · maxOutput=" +
-                                    (preview.maxOutputTokens?.toString() ?: "未携带"),
-                            )
-                            preview.systemInstruction?.let { append("\n\nsystemInstruction:\n$it") }
-                        },
-                    )
-                }
-                preview.messages.forEachIndexed { index, message ->
-                    item("provider-message-$index") {
-                        TraceBlock(
-                            title = message.role + if (message.hasThoughtSignature) " · signature present" else "",
-                            content = message.content,
-                        )
-                    }
-                }
-            }
-            if (trace.streamDiagnostics.isNotEmpty()) {
-                item("stream-diagnostics") {
-                    TraceBlock("Stream diagnostics", trace.streamDiagnostics.joinToString("\n"))
-                }
-            }
-            trace.usage?.let { usage ->
-                item("usage") {
-                    TraceBlock(
-                        "Usage",
-                        "input=${usage.inputTokens} output=${usage.outputTokens} total=${usage.totalTokens} " +
-                            "cached=${usage.cachedTokens} reasoning=${usage.reasoningTokens}",
-                    )
-                }
-            }
-            trace.finishReason?.let { item("finish") { TraceBlock("Finish reason", it) } }
-            trace.error?.let { item("error") { TraceBlock("Error", it) } }
-            item { Spacer(Modifier.height(24.dp)) }
-        }
-    }
-}
-
-@Composable
-private fun TraceBlock(title: String, content: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-        Text(content, style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-private fun io.github.zvensmoluya.modelgateway.ModelProtocol.displayName(): String = when (this) {
-    io.github.zvensmoluya.modelgateway.ModelProtocol.OPENAI_RESPONSES -> "OpenAI Responses"
-    io.github.zvensmoluya.modelgateway.ModelProtocol.OPENAI_CHAT_COMPLETIONS -> "OpenAI Chat Completions"
-    io.github.zvensmoluya.modelgateway.ModelProtocol.ANTHROPIC_MESSAGES -> "Anthropic Messages"
-    io.github.zvensmoluya.modelgateway.ModelProtocol.GEMINI_INTERACTIONS -> "Gemini Interactions"
-    io.github.zvensmoluya.modelgateway.ModelProtocol.GEMINI_GENERATE_CONTENT -> "Gemini GenerateContent"
 }
