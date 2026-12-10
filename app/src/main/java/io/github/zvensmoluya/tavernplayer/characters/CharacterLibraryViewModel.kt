@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 
 data class CharacterLibraryUiState(
     val layout: CharacterLibraryLayout = CharacterLibraryLayout.GRID,
+    val covers: Map<String, CharacterCover> = emptyMap(),
     val showChatAvatars: Boolean = false,
     val openingConversation: Boolean = false,
     val loadingCharacters: Boolean = true,
@@ -46,6 +47,8 @@ data class CharacterLibraryUiState(
     val busy: Boolean get() = importing || openingConversation
     val selectedCharacter: CharacterAsset?
         get() = characters.firstOrNull { it.id == selectedCharacterId }
+
+    fun avatarPath(characterId: String): String? = covers[characterId]?.displayPath
 
     fun conversationsFor(characterId: String): List<ConversationSummary> =
         conversations.filter { it.assetId == characterId }
@@ -102,6 +105,7 @@ class CharacterLibraryViewModel(
             } finally {
                 _uiState.update { it.copy(
                     characters = characterRepository.characters.value,
+                    covers = characterRepository.covers.value,
                     persona = defaultPersonaSource.persona.value,
                     loadingCharacters = false,
                 ) }
@@ -113,19 +117,17 @@ class CharacterLibraryViewModel(
             }
         }
         viewModelScope.launch {
-            combine(characterRepository.characters, defaultPersonaSource.persona) { characters, persona ->
-                characters to persona
-            }.collect { (characters, persona) ->
-                _uiState.update { current ->
-                    current.copy(
-                        characters = characters,
-                        persona = persona,
-                        selectedCharacterId = current.selectedCharacterId.takeIf { id ->
-                            characters.any { it.id == id }
-                        },
-                    )
+            combine(characterRepository.characters, defaultPersonaSource.persona, characterRepository.covers, ::Triple)
+                .collect { (characters, persona, covers) ->
+                    _uiState.update { current ->
+                        current.copy(
+                            characters = characters,
+                            covers = covers,
+                            persona = persona,
+                            selectedCharacterId = current.selectedCharacterId.takeIf { id -> characters.any { it.id == id } },
+                        )
+                    }
                 }
-            }
         }
         loadConversations()
     }
@@ -343,7 +345,10 @@ class CharacterLibraryViewModel(
         _uiState.update { it.copy(openConversationId = null) }
     }
 
-    fun avatarPath(characterId: String): String? = characterRepository.avatarFile(characterId)?.absolutePath
+    suspend fun replaceCover(characterId: String, openImage: () -> java.io.InputStream?) =
+        characterRepository.replaceCover(characterId, openImage)
+
+    suspend fun selectCover(characterId: String, custom: Boolean) = characterRepository.selectCover(characterId, custom)
 
 
     class Factory(

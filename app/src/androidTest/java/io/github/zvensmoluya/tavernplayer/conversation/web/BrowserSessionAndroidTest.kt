@@ -16,10 +16,12 @@ import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.zvensmoluya.tavernplayer.app.AppGraph
+import io.github.zvensmoluya.tavernplayer.characters.CharacterCover
 import io.github.zvensmoluya.tavernplayer.conversation.*
 import io.github.zvensmoluya.tavernplayer.content.BrowserProgram
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -276,8 +278,9 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
         }
         val characterImage = portrait("character.png", android.graphics.Color.RED)
         val userImage = portrait("user.png", android.graphics.Color.BLUE)
+        val covers = MutableStateFlow(emptyMap<String, CharacterCover>())
         val environment = BrowserEnvironment(context, graph.browserEnvironment.images, graph.browserEnvironment.resources,
-            assetFile = { _, _ -> null }, avatarFile = { characterImage })
+            assetFile = { _, _ -> null }, avatarFile = { characterImage }, characterCovers = covers)
         val record = ConversationRecord(id = "history", character = CharacterAsset("card", name = "Actor").snapshot(),
             persona = Persona("p", "Reader", avatar = userImage.toURI().toString()),
             turns = MessageRole.entries.map { role ->
@@ -312,6 +315,13 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
             val avatar = "role => document.querySelector('article[data-role=' + role + '] header img')"
             assertEquals("true", evaluate("((img) => !img('system') && img('assistant').src !== img('user').src && img('user').width === 24)($avatar)"))
             assertEquals(width, evaluate(widthScript))
+            val original = evaluate("($avatar)('assistant').src")
+            val cover = CharacterCover(characterImage.path, userImage.path, true)
+            covers.value = mapOf("card" to cover)
+            compose.waitUntil(10_000) { evaluate("((img) => img('assistant')?.naturalWidth > 0 && img('assistant').src === img('user')?.src)($avatar)") == "true" }
+            assertEquals(characterImage, environment.avatarFile("card"))
+            covers.value = mapOf("card" to cover.copy(useCustom = false))
+            compose.waitUntil(10_000) { evaluate("($avatar)('assistant')?.src") == original }
             compose.runOnIdle { persona.value = record.persona.copy(avatar = File(root, "missing.png").path) }
             compose.waitUntil(10_000) { evaluate("((img) => !!img('assistant') && !img('user'))($avatar)") == "true" }
             assertEquals("true", evaluate("document.querySelector('article[data-role=user] header').textContent.includes('USER')"))

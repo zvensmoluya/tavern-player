@@ -57,11 +57,13 @@ fun WebMessageView(
     onPreparationFinished: () -> Unit = {},
 ) {
     val resolver = LocalContext.current.contentResolver
-    val avatars = key(showChatAvatars, state.conversationId, state.character.assetId, state.persona.avatar, environment) {
+    val cover = if (showChatAvatars) environment?.characterCovers?.collectAsState()?.value?.get(state.character.assetId) else null
+    val avatars = key(showChatAvatars, state.conversationId, state.character.assetId, cover?.displayPath, state.persona.avatar, environment) {
         val loaded by produceState(ChatAvatars.Empty) {
             if (showChatAvatars) value = withContext(Dispatchers.IO) {
                 ChatAvatars(buildMap {
-                    resolver.chatThumbnail(environment?.avatarFile(state.character.assetId)?.path)?.let { put(MessageRole.ASSISTANT, it) }
+                    val path = cover?.displayPath ?: environment?.avatarFile(state.character.assetId)?.path
+                    resolver.chatThumbnail(path)?.let { put(MessageRole.ASSISTANT, it) }
                     resolver.chatThumbnail(state.persona.avatar)?.let { put(MessageRole.USER, it) }
                 })
             }

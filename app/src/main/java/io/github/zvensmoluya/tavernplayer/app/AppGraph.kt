@@ -59,6 +59,7 @@ class AppGraph(context: Context) {
             io.github.zvensmoluya.tavernplayer.conversation.web.WebResourceRepository(appContext.filesDir),
             characterRepository::assetFile,
             characterRepository::avatarFile,
+            characterRepository.covers,
         )
     }
     val conversationRepository by lazy {

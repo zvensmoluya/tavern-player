@@ -16,6 +16,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import io.github.zvensmoluya.tavernplayer.characters.CharacterDetailScreen
+import io.github.zvensmoluya.tavernplayer.characters.CharacterCover
+import io.github.zvensmoluya.tavernplayer.characters.CharacterCoverMenu
 import io.github.zvensmoluya.tavernplayer.characters.CharacterLibraryRoute
 import io.github.zvensmoluya.tavernplayer.characters.CharacterLibraryViewModel
 import io.github.zvensmoluya.tavernplayer.characters.WorldBookReaderScreen
@@ -123,7 +125,7 @@ fun TavernPlayerApp(
             screenState.SaveableStateProvider(displayedSurface.name) {
                 when (displayedSurface) {
                     AppSurface.CONVERSATIONS -> ConversationLibraryScreen(
-                        libraryState, characterLibraryViewModel::avatarPath, characterLibraryViewModel::openConversation,
+                        libraryState, libraryState::avatarPath, characterLibraryViewModel::openConversation,
                         onOpenCharacters = { navigateHome(AppSurface.CHARACTER_LIBRARY) },
                         onRename = { renameId = it },
                     )
@@ -145,7 +147,12 @@ fun TavernPlayerApp(
                             CharacterDetailScreen(
                                 character = character,
                                 conversations = libraryState.conversationsFor(character.id),
-                                avatarPath = characterLibraryViewModel.avatarPath(character.id),
+                                avatarPath = libraryState.avatarPath(character.id),
+                                coverMenu = {
+                                    CharacterCoverMenu(character.id, character.name, libraryState.covers[character.id] ?: CharacterCover(),
+                                        onReplace = { openImage -> characterLibraryViewModel.replaceCover(character.id, openImage) },
+                                        onSelect = { custom -> characterLibraryViewModel.selectCover(character.id, custom) })
+                                },
                                 onBack = {
                                     navigateHome(AppSurface.CHARACTER_LIBRARY)
                                 },

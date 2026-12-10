@@ -3,6 +3,8 @@ package io.github.zvensmoluya.tavernplayer.conversation.web
 import android.content.Context
 import com.dokar.quickjs.QuickJs
 import io.github.zvensmoluya.tavernplayer.characters.CharacterImageRepository
+import io.github.zvensmoluya.tavernplayer.characters.CharacterCover
+import kotlinx.coroutines.flow.StateFlow
 import io.github.zvensmoluya.tavernplayer.content.BrowserProgram
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -15,6 +17,7 @@ class BrowserEnvironment(
     val resources: WebResourceRepository,
     val assetFile: (String, String) -> File?,
     val avatarFile: (String) -> File?,
+    val characterCovers: StateFlow<Map<String, CharacterCover>>? = null,
 ) {
     private val context = context.applicationContext
     private val parser by lazy { asset("programs.js").toString(Charsets.UTF_8) }

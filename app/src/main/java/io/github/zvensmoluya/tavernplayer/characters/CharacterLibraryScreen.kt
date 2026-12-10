@@ -105,7 +105,7 @@ fun CharacterLibraryRoute(
     }
     CharacterLibraryScreen(
         state = state,
-        avatarPath = viewModel::avatarPath,
+        avatarPath = state::avatarPath,
         onImport = {
             launcher.launch(arrayOf("image/png", "application/json", "text/json", "application/octet-stream"))
         },
@@ -140,6 +140,7 @@ fun CharacterDetailScreen(
     message: String? = null,
     onReadWorldBooks: () -> Unit = {},
     onOpenResources: () -> Unit = {},
+    coverMenu: @Composable () -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     Scaffold(
@@ -147,6 +148,7 @@ fun CharacterDetailScreen(
             TopAppBar(
                 title = { Text(character.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
+                actions = { coverMenu() },
             )
         },
     ) { padding ->

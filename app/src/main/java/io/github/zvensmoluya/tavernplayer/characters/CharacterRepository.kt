@@ -10,6 +10,8 @@ import io.github.zvensmoluya.tavernplayer.content.CharacterSourceFormat
 import io.github.zvensmoluya.tavernplayer.content.CompatibilityDiagnostic
 import io.github.zvensmoluya.tavernplayer.storage.AtomicFileStore
 import java.io.File
+import java.io.InputStream
+import java.util.UUID
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +31,8 @@ private data class CharacterManifest(
     val originalFileName: String,
     val sourceFileName: String,
     val avatarFileName: String? = null,
+    val customCoverFileName: String? = null,
+    val useCustomCover: Boolean = false,
     val localAssets: List<LocalCharacterAsset> = emptyList(),
     val importedAtEpochMillis: Long,
 )
@@ -41,6 +45,14 @@ private data class LocalCharacterAsset(
     val width: Int,
     val height: Int,
 )
+
+data class CharacterCover(
+    val originalPath: String? = null,
+    val customPath: String? = null,
+    val useCustom: Boolean = false,
+) {
+    val displayPath: String? get() = if (useCustom && customPath != null) customPath else originalPath
+}
 
 sealed interface CharacterSaveResult {
     data class Saved(
@@ -88,6 +100,8 @@ class CharacterRepository internal constructor(
     private var manifestsById: Map<String, CharacterManifest> = emptyMap()
     private val _characters = MutableStateFlow<List<CharacterAsset>>(emptyList())
     val characters: StateFlow<List<CharacterAsset>> = _characters.asStateFlow()
+    private val _covers = MutableStateFlow<Map<String, CharacterCover>>(emptyMap())
+    val covers = _covers.asStateFlow()
     val imageResources = CharacterImageRepository(filesDir, ::get, ::assetFile)
 
     init {
@@ -136,6 +150,7 @@ class CharacterRepository internal constructor(
                         throw error
                     }
                     manifestsById = manifestsById + (character.id to manifest)
+                    _covers.value += character.id to manifest.cover()
                     _characters.value = (_characters.value + character).sortedWith(CHARACTER_ORDER)
                     CharacterSaveResult.Saved(character, false, decoded.diagnostics)
                 }
@@ -147,6 +162,49 @@ class CharacterRepository internal constructor(
 
     fun avatarFile(characterId: String): File? = manifestsById[characterId]?.avatarFileName?.let { name ->
         File(File(root, characterId), name).takeIf(File::isFile)
+    }
+
+    suspend fun replaceCover(characterId: String, openImage: () -> InputStream?) = withContext(ioDispatcher) {
+        initialize()
+        mutex.withLock {
+            val manifest = manifestsById[characterId] ?: error("角色不存在")
+            val directory = File(File(root, characterId), "covers")
+            check(directory.isDirectory || directory.mkdirs()) { "无法创建卡面目录" }
+            val destination = File(directory, "cover-${UUID.randomUUID()}.png")
+            try {
+                writeCharacterCover(destination, openImage)
+                saveCover(manifest.copy(customCoverFileName = destination.name, useCustomCover = true))
+            } catch (failure: Exception) {
+                destination.delete()
+                throw failure
+            }
+            manifest.customCoverFileName?.takeIf { COVER_FILE.matches(it) }?.let { File(directory, it).delete() }
+            Unit
+        }
+    }
+
+    suspend fun selectCover(characterId: String, custom: Boolean) = withContext(ioDispatcher) {
+        initialize()
+        mutex.withLock {
+            val manifest = manifestsById[characterId] ?: error("角色不存在")
+            require(!custom || manifest.cover().customPath != null) { "请先选择自定义图片" }
+            if (manifest.useCustomCover != custom) saveCover(manifest.copy(useCustomCover = custom))
+        }
+    }
+
+    private fun saveCover(manifest: CharacterManifest) {
+        val id = manifest.character.id
+        writeAtomic(File(File(root, id), MANIFEST_FILE), json.encodeToString(manifest))
+        manifestsById = manifestsById + (id to manifest)
+        _covers.value += id to manifest.cover()
+    }
+
+    private fun CharacterManifest.cover(): CharacterCover {
+        val directory = File(root, character.id)
+        val original = avatarFileName?.let { File(directory, it).takeIf(File::isFile)?.absolutePath }
+        val custom = customCoverFileName?.takeIf { COVER_FILE.matches(it) }
+            ?.let { File(File(directory, "covers"), it).takeIf(File::isFile)?.absolutePath }
+        return CharacterCover(original, custom, useCustomCover && custom != null)
     }
 
     fun sourceFile(characterId: String): File? = manifestsById[characterId]?.sourceFileName?.let { name ->
@@ -171,6 +229,14 @@ class CharacterRepository internal constructor(
             .filter { it.isDirectory && !it.name.endsWith(".importing") }
             .mapNotNull(::readManifest)
         manifestsById = manifests.associateBy { it.character.id }
+        _covers.value = manifests.associate { manifest ->
+            // A process exit can leave an unpublished image or the old file after a successful switch.
+            File(File(root, manifest.character.id), "covers").listFiles()?.forEach { file ->
+                val obsolete = COVER_FILE.matches(file.name) && file.name != manifest.customCoverFileName
+                if (obsolete || (file.name.startsWith(".cover-") && file.name.endsWith(".tmp"))) file.delete()
+            }
+            manifest.character.id to manifest.cover()
+        }
         _characters.value = manifests.map(CharacterManifest::character).sortedWith(CHARACTER_ORDER)
         initialized = true
     }
@@ -275,6 +341,7 @@ class CharacterRepository internal constructor(
     }
 
     companion object {
+        private val COVER_FILE = Regex("cover-[0-9a-f-]{36}\\.png")
         private const val MANIFEST_FILE = "manifest.json"
         private const val AVATAR_FILE = "avatar.png"
         private const val AVATAR_MAX_SIZE = 512
