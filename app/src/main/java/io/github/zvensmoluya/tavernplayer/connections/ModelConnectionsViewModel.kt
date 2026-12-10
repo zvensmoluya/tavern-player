@@ -4,6 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.zvensmoluya.modelgateway.GatewayException
+import io.github.zvensmoluya.modelgateway.ModelGateway
+import io.github.zvensmoluya.modelgateway.OpenRouterKeyUsage
+import io.github.zvensmoluya.modelgateway.OpenRouterEndpoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -13,7 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class ConnectionPage { CREATE, DETAIL, ADDRESS, KEY, MODELS, NAME, LIMITS }
+enum class ConnectionPage { CREATE, DETAIL, ADDRESS, KEY, MODELS, NAME, LIMITS, KEY_USAGE, USER_AGENT, PROVIDERS }
 
 data class ConnectionEditorState(
     val draft: ConnectionDraft,
@@ -54,8 +57,9 @@ data class ConnectionsUiState(
 
 class ModelConnectionsViewModel(
     private val repository: ConnectionRepository,
-    private val probeService: ProbeService,
+    private val gateway: ModelGateway,
 ) : ViewModel() {
+    private val probeService = ProbeService(gateway, repository)
     private val _uiState = MutableStateFlow(ConnectionsUiState())
     val uiState: StateFlow<ConnectionsUiState> = _uiState.asStateFlow()
     private var probeJob: Job? = null
@@ -107,16 +111,15 @@ class ModelConnectionsViewModel(
         }
     }
 
-    fun startNew() {
+    fun startNew(template: ConnectionTemplate) {
         cancelProbe()
         cancelModelDiscovery()
-        val template = ConnectionTemplates.openAiResponses
         _uiState.update {
             it.copy(
                 editor = ConnectionEditorState(
                     draft = ConnectionDraft(
                         id = ConnectionRepository.newConnectionId(),
-                        name = "",
+                        name = if (template == ConnectionTemplates.openRouter) template.displayName else "",
                         templateId = template.id,
                         protocol = template.protocol,
                         apiAddress = ConnectionEndpointResolver.displayAddress(
@@ -176,6 +179,7 @@ class ModelConnectionsViewModel(
     }
 
     fun updateName(value: String) = updateDraft { copy(name = value) }
+    fun updateUserAgent(value: String) = updateDraft { copy(userAgent = value) }
     fun updateApiAddress(value: String) = changeSettings {
         it.copy(draft = it.draft.copy(apiAddress = value), confirmCredentialReuse = false, message = null, modelMessage = null)
     }
@@ -209,6 +213,7 @@ class ModelConnectionsViewModel(
                     ConnectionPage.ADDRESS -> current.copy(apiAddress = editor.draft.apiAddress, protocol = editor.draft.protocol,
                         templateId = editor.draft.templateId)
                     ConnectionPage.NAME -> current.copy(name = editor.draft.name)
+                    ConnectionPage.USER_AGENT -> current.copy(userAgent = editor.draft.userAgent)
                     ConnectionPage.LIMITS -> {
                         if (current.selectedModel != editor.initialDraft.selectedModel) {
                             throw GatewayException.Configuration("Connection changed during save")
@@ -226,6 +231,7 @@ class ModelConnectionsViewModel(
                 }
                 val shouldDiscover = previous == null ||
                     previous.protocol != preparedDraft.protocol ||
+                    previous.userAgent.orEmpty() != preparedDraft.userAgent.trim(' ') ||
                     previous.apiAddress != preparedDraft.apiAddress.trim().trimEnd('/') ||
                     editor.credentialInput.isNotBlank() ||
                     editor.confirmCredentialReuse
@@ -266,6 +272,24 @@ class ModelConnectionsViewModel(
                 }
             }
         }
+    }
+
+    suspend fun loadProviders(connection: StoredConnection): List<OpenRouterEndpoint> {
+        repository.ensureReady(connection)
+        return gateway.openRouter.endpoints(connection.target(), connection.selectedModel)
+    }
+
+    suspend fun selectProvider(connection: StoredConnection, endpoint: OpenRouterEndpoint?) {
+        repository.selectOpenRouterEndpoint(connection.id, connection.selectedModel, endpoint)
+        cancelProbe()
+        showPage(ConnectionPage.DETAIL)
+    }
+
+    suspend fun loadKeyUsage(connectionId: String): OpenRouterKeyUsage {
+        val connection = repository.requireConnection(connectionId)
+        if (!connection.isOpenRouter) throw GatewayException.Configuration("Expected an OpenRouter connection")
+        repository.ensureReady(connection)
+        return gateway.openRouter.keyUsage(connection.target())
     }
 
     fun refreshModels() {
@@ -390,11 +414,11 @@ class ModelConnectionsViewModel(
 
     class Factory(
         private val repository: ConnectionRepository,
-        private val probeService: ProbeService,
+        private val gateway: ModelGateway,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            ModelConnectionsViewModel(repository, probeService) as T
+            ModelConnectionsViewModel(repository, gateway) as T
     }
 }
 
@@ -405,6 +429,7 @@ private fun StoredConnection.toDraft() = ConnectionDraft(
     protocol = protocol,
     apiAddress = apiAddress,
     selectedModel = selectedModel,
+    userAgent = userAgent.orEmpty(),
     contextTokenLimitOverride = modelTokenLimitOverrides[selectedModel]?.contextTokens?.toString().orEmpty(),
     outputTokenLimitOverride = modelTokenLimitOverrides[selectedModel]?.outputTokens?.toString().orEmpty(),
 )
@@ -425,7 +450,7 @@ private fun ModelDiscoveryResult.userMessage(): String? = when (this) {
     }
 }
 
-private fun Throwable.userMessage(): String = when (this) {
+internal fun Throwable.userMessage(): String = when (this) {
     is GatewayException.Authentication -> credentialFailureText(null)
     is GatewayException.AuthenticationFailure -> credentialFailureText(status)
     is GatewayException.RateLimited -> "请求过于频繁，请稍后再试"
@@ -437,6 +462,7 @@ private fun Throwable.userMessage(): String = when (this) {
     is GatewayException.Security -> "API 地址未获授权"
     is GatewayException.Configuration -> when {
         message == "Connection changed during save" -> "连接已更改，请返回详情后重试"
+        message.orEmpty().startsWith("User-Agent") -> "请求标识只能包含可打印的 ASCII 字符"
         message.orEmpty().contains("token limit", ignoreCase = true) -> "Token 上限必须是正整数"
         message.orEmpty().contains("model", ignoreCase = true) -> "请选择模型"
         message.orEmpty().contains("HTTPS", ignoreCase = true) -> "API 地址必须使用 HTTPS"
@@ -461,6 +487,7 @@ internal fun ConnectionEditorState.canUseSavedConnection(stored: StoredConnectio
 private fun StoredConnection.matches(draft: ConnectionDraft): Boolean =
     name == draft.name.trim() &&
         templateId == draft.templateId &&
+        userAgent.orEmpty() == draft.userAgent.trim(' ') &&
         protocol == draft.protocol &&
         apiAddress == draft.apiAddress.trim().trimEnd('/') &&
         selectedModel == draft.selectedModel.trim() &&

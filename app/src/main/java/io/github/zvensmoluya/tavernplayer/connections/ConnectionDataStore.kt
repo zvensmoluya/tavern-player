@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import io.github.zvensmoluya.modelgateway.AuthScheme
 import io.github.zvensmoluya.modelgateway.GatewayException
 import io.github.zvensmoluya.modelgateway.ModelProtocol
+import io.github.zvensmoluya.modelgateway.OpenRouterEndpoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -105,6 +106,7 @@ private fun StoredConnection.toJson(): JsonObject = buildJsonObject {
     put("templateId", templateId)
     put("protocol", protocol.name)
     put("apiAddress", apiAddress)
+    userAgent?.let { put("userAgent", it) }
     put("streamEndpoint", streamEndpoint)
     catalogEndpoint?.let { put("catalogEndpoint", it) }
     put("authScheme", authScheme.name)
@@ -120,12 +122,27 @@ private fun StoredConnection.toJson(): JsonObject = buildJsonObject {
                     model.name?.let { put("name", it) }
                     model.inputTokenLimit?.let { put("inputTokenLimit", it) }
                     model.outputTokenLimit?.let { put("outputTokenLimit", it) }
+                    model.promptUsdPerMillion?.let { put("promptUsdPerMillion", it) }
+                    model.completionUsdPerMillion?.let { put("completionUsdPerMillion", it) }
                     put("supportedOperations", buildJsonArray {
                         model.supportedOperations.sorted().forEach { add(it) }
                     })
                 })
             }
         })
+    })
+    if (openRouterEndpoints.isNotEmpty()) put("openRouterEndpoints", buildJsonObject {
+        openRouterEndpoints.forEach { (model, endpoint) ->
+            put(model, buildJsonObject {
+                put("tag", endpoint.tag)
+                put("name", endpoint.name)
+                endpoint.serviceTier?.let { put("serviceTier", it) }
+                endpoint.promptUsdPerMillion?.let { put("promptUsdPerMillion", it) }
+                endpoint.completionUsdPerMillion?.let { put("completionUsdPerMillion", it) }
+                endpoint.contextLength?.let { put("contextLength", it) }
+                endpoint.maxCompletionTokens?.let { put("maxCompletionTokens", it) }
+            })
+        }
     })
     put("modelTokenLimitOverrides", buildJsonArray {
         modelTokenLimitOverrides.toSortedMap().forEach { (modelId, limits) ->
@@ -155,6 +172,15 @@ private fun JsonObject.toConnection(): StoredConnection {
         templateId = requireString("templateId"),
         protocol = protocol,
         apiAddress = apiAddress,
+        userAgent = string("userAgent"),
+        openRouterEndpoints = obj("openRouterEndpoints").orEmpty().mapNotNull { (model, element) ->
+            val row = element as? JsonObject ?: return@mapNotNull null
+            val tag = row.string("tag")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            model to OpenRouterEndpoint(
+                tag, row.string("name") ?: tag, row.long("contextLength"), row.long("maxCompletionTokens"),
+                row.string("serviceTier"), row.string("promptUsdPerMillion"), row.string("completionUsdPerMillion"),
+            )
+        }.toMap(),
         streamEndpoint = migratedEndpoints?.streamEndpoint ?: storedStreamEndpoint,
         catalogEndpoint = migratedEndpoints?.catalogEndpoint ?: string("catalogEndpoint"),
         authScheme = if (credentialRef == null) {
@@ -175,6 +201,8 @@ private fun JsonObject.toConnection(): StoredConnection {
                     name = model.string("name"),
                     inputTokenLimit = model.long("inputTokenLimit"),
                     outputTokenLimit = model.long("outputTokenLimit"),
+                    promptUsdPerMillion = model.string("promptUsdPerMillion"),
+                    completionUsdPerMillion = model.string("completionUsdPerMillion"),
                     supportedOperations = model.array("supportedOperations")
                         .mapNotNull { it.jsonPrimitive.contentOrNull }.toSet(),
                 )

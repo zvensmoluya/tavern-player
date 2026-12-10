@@ -7,7 +7,6 @@ import io.github.zvensmoluya.tavernplayer.characters.CharacterRepository
 import io.github.zvensmoluya.tavernplayer.connections.AndroidKeystoreCredentialStore
 import io.github.zvensmoluya.tavernplayer.connections.ConnectionRepository
 import io.github.zvensmoluya.tavernplayer.connections.JsonConnectionDataStore
-import io.github.zvensmoluya.tavernplayer.connections.ProbeService
 import io.github.zvensmoluya.tavernplayer.conversation.ConversationRepository
 import io.github.zvensmoluya.tavernplayer.conversation.ModelGatewayConversationGenerator
 import io.github.zvensmoluya.tavernplayer.conversation.PromptCompiler
@@ -28,7 +27,7 @@ class AppGraph(context: Context) {
 
     val credentialStore by lazy { AndroidKeystoreCredentialStore(appContext) }
     val gateway by lazy {
-        ModelGateway(credentialStore, io.github.zvensmoluya.tavernplayer.connections.PlayerModelHttpClient.create())
+        ModelGateway(credentialStore)
     }
     val connectionRepository by lazy {
         ConnectionRepository(
@@ -37,7 +36,6 @@ class AppGraph(context: Context) {
             catalogLoader = { gateway.modelCatalog.list(it) },
         )
     }
-    val probeService by lazy { ProbeService(gateway, connectionRepository) }
     val promptCompiler by lazy { PromptCompiler() }
     val personaRepository by lazy { PersonaRepository(appContext.filesDir, loadOnInit = false) }
     val characterRepository by lazy { CharacterRepository(appContext.filesDir, loadOnInit = false) }

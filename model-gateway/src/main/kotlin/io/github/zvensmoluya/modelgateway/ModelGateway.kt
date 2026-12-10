@@ -21,4 +21,5 @@ class ModelGateway(
     val geminiInteractions = GeminiInteractionsClient(transport)
     val geminiGenerateContent = GeminiGenerateContentClient(transport)
     val modelCatalog = ModelCatalogClient(transport)
+    val openRouter = OpenRouterClient(transport)
 }

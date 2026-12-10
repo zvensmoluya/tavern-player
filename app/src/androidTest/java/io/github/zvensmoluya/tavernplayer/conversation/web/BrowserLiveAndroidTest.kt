@@ -369,7 +369,7 @@ class BrowserLiveAndroidTest {
             val app = AppGraph(context)
             graph = app
             previousPreset = app.presetRepository.library.value.activePresetId
-            val raw = ModelGatewayConversationGenerator(ModelGateway(credentials, PlayerModelHttpClient.create()), connections)
+            val raw = ModelGatewayConversationGenerator(ModelGateway(credentials), connections)
             val generator = object : ConversationGenerator {
                 override suspend fun validateTokens(connection: StoredConnection, plan: GenerationPlan): ProviderTokenValidation? {
                     check(!recovering && !openingOnly) { "BL_REQUEST_FORBIDDEN" }

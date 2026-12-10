@@ -201,6 +201,7 @@ class GatewayTransport(
             .url(authenticatedUrl)
             .header("Accept", if (method == "POST") "text/event-stream" else "application/json")
         headers.forEach(builder::header)
+        builder.header("User-Agent", target.userAgent)
         when (target.authScheme) {
             AuthScheme.BEARER -> builder.header("Authorization", "Bearer ${requireNotNull(credential).reveal}")
             AuthScheme.X_API_KEY -> builder.header("x-api-key", requireNotNull(credential).reveal)

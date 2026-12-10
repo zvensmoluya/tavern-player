@@ -41,8 +41,17 @@ data class ConnectionTarget(
     val authScheme: AuthScheme,
     val credentialRef: String? = null,
     val authorizedOrigins: Set<String> = emptySet(),
+    val userAgent: String = DEFAULT_USER_AGENT,
+    val openRouterEndpoints: Map<String, OpenRouterEndpoint> = emptyMap(),
 ) {
+    companion object {
+        const val DEFAULT_USER_AGENT = "TavernPlayer"
+    }
+
     fun validate(): ConnectionTarget {
+        if (userAgent.isBlank() || userAgent.any { it !in ' '..'~' }) {
+            throw GatewayException.Configuration("User-Agent must contain printable ASCII characters")
+        }
         EndpointRules.validate(streamEndpoint, protocol, isCatalog = false)
         catalogEndpoint?.takeIf(String::isNotBlank)?.let {
             EndpointRules.validate(it, protocol, isCatalog = true)

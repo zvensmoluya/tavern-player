@@ -18,7 +18,7 @@ import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
 class MainActivity : ComponentActivity() {
     private val graph by lazy { AppGraph(this) }
     private val modelConnectionsViewModel by viewModels<ModelConnectionsViewModel> {
-        ModelConnectionsViewModel.Factory(graph.connectionRepository, graph.probeService)
+        ModelConnectionsViewModel.Factory(graph.connectionRepository, graph.gateway)
     }
     private val chatViewModel by viewModels<ChatViewModel> {
         ChatViewModel.Factory(

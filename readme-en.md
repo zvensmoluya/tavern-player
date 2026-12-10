@@ -59,7 +59,7 @@ Download the experimental `.apk` from [GitHub Releases](https://github.com/zvens
 The experimental app uses a separate application ID and a debug signing key. It can coexist with a future release app, but data is not migrated automatically and a different signature prevents an in-place update. The first build passed compilation, lint, and signature checks; installation and chat on a physical device have not yet been verified. See the [experimental build guide](docs/experimental-build.md).
 
 1. **Import a character.** Pick a PNG / JSON card in the character library, or scan Tavern Shelf. You can browse character content before connecting a model.
-2. **Connect a model.** Configure your service connection and choose a model in the model settings. You can start with the built-in default preset.
+2. **Connect a model.** In model settings, add an OpenRouter connection with your API key or choose a custom connection. Select a model and start with the built-in default preset.
 3. **Start a conversation.** Open the character details and start a new conversation with one of the card's greetings.
 
 Your default identity, global world books, and imported presets are optional. To build the app from source, see [Development and verification](#development-and-verification).

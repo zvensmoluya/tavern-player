@@ -3,6 +3,8 @@ package io.github.zvensmoluya.tavernplayer.connections
 import io.github.zvensmoluya.modelgateway.AuthScheme
 import io.github.zvensmoluya.modelgateway.ConnectionTarget
 import io.github.zvensmoluya.modelgateway.GatewayException
+import io.github.zvensmoluya.modelgateway.OpenRouterClient
+import io.github.zvensmoluya.modelgateway.OpenRouterEndpoint
 import io.github.zvensmoluya.modelgateway.catalog.ModelCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -29,12 +31,21 @@ class ConnectionRepository(
         val currentState = stateStore.current()
         val previous = currentState.connections.firstOrNull { it.id == draft.id }
         val apiAddress = draft.apiAddress.trim().trimEnd('/')
-        // Saving a name, model or credential must not discard the route a fallback already learned:
-        // the stored endpoints stay authoritative while the protocol and the address do not change.
-        val endpoints = previous
-            ?.takeIf { it.protocol == draft.protocol && it.apiAddress == apiAddress }
-            ?.let { ResolvedConnectionEndpoints(it.streamEndpoint, it.catalogEndpoint.orEmpty()) }
-            ?: ConnectionEndpointResolver.resolve(draft.protocol, draft.apiAddress)
+        val openRouter = draft.templateId == ConnectionTemplates.openRouter.id
+        val endpoints = if (openRouter) {
+            if (apiAddress != OpenRouterClient.BASE_URL || draft.protocol != ConnectionTemplates.openRouter.protocol) {
+                throw GatewayException.Configuration("Invalid OpenRouter connection address or protocol")
+            }
+            if (newCredential.isBlank() && previous?.credentialRef == null) {
+                throw GatewayException.Authentication("OpenRouter requires an API key")
+            }
+            openRouterEndpoints
+        } else {
+            // Keep the learned endpoint when editing a name, model or credential.
+            previous?.takeIf { it.protocol == draft.protocol && it.apiAddress == apiAddress }
+                ?.let { ResolvedConnectionEndpoints(it.streamEndpoint, it.catalogEndpoint.orEmpty()) }
+                ?: ConnectionEndpointResolver.resolve(draft.protocol, draft.apiAddress)
+        }
         val selectedModel = draft.selectedModel.trim()
         val contextTokenLimitOverride = draft.contextTokenLimitOverride.optionalTokenLimit("context")
         val outputTokenLimitOverride = draft.outputTokenLimitOverride.optionalTokenLimit("output")
@@ -56,12 +67,14 @@ class ConnectionRepository(
         } else {
             AuthScheme.NONE
         }
+        val userAgent = draft.userAgent.trim(' ').ifEmpty { null }
         val validationTarget = ConnectionTarget(
             protocol = draft.protocol,
             streamEndpoint = endpoints.streamEndpoint,
             catalogEndpoint = endpoints.catalogEndpoint,
             authScheme = authScheme,
             credentialRef = if (authScheme == AuthScheme.NONE) null else ref,
+            userAgent = userAgent ?: ConnectionTarget.DEFAULT_USER_AGENT,
         ).validate()
         val candidate = StoredConnection(
             id = draft.id,
@@ -76,9 +89,12 @@ class ConnectionRepository(
             approvedOrigins = previous?.approvedOrigins.orEmpty(),
             selectedModel = selectedModel,
             modelCache = previous?.takeIf {
-                it.apiAddress == apiAddress && it.protocol == draft.protocol
+                it.apiAddress == apiAddress && it.protocol == draft.protocol &&
+                    (!openRouter || newCredential.isBlank())
             }?.modelCache ?: ModelCache(),
             modelTokenLimitOverrides = tokenLimitOverrides,
+            openRouterEndpoints = if (openRouter) previous?.openRouterEndpoints.orEmpty() else emptyMap(),
+            userAgent = userAgent,
         )
         val currentOrigins = candidate.currentOrigins()
         val stored = when {
@@ -126,7 +142,9 @@ class ConnectionRepository(
             return ModelDiscoveryResult.Unavailable(error.toDiscoveryFailure())
         }
         var lastRouteFailure: GatewayException.HttpFailure? = null
-        ConnectionEndpointResolver.candidates(connection.protocol, connection.apiAddress).forEach { endpoints ->
+        val candidates = if (connection.isOpenRouter) listOf(openRouterEndpoints)
+            else ConnectionEndpointResolver.candidates(connection.protocol, connection.apiAddress)
+        candidates.forEach { endpoints ->
             val routed = connection.copy(
                 streamEndpoint = endpoints.streamEndpoint,
                 catalogEndpoint = endpoints.catalogEndpoint,
@@ -145,8 +163,8 @@ class ConnectionRepository(
                 return ModelDiscoveryResult.Unavailable(error.toDiscoveryFailure())
             }
             val cache = ModelCache(
-                models = catalog.models.map { model ->
-                    StoredModel(
+                models = catalog.models.mapNotNull { model ->
+                    if (connection.isOpenRouter) model.toOpenRouterModel() else StoredModel(
                         id = model.id,
                         name = model.name,
                         inputTokenLimit = model.inputTokenLimit,
@@ -160,7 +178,9 @@ class ConnectionRepository(
             stateStore.update { state ->
                 state.copy(
                     connections = state.connections.map {
-                        if (it.id == connectionId && it.matchesAddressOf(connection)) {
+                        if (it.id == connectionId && it.matchesAddressOf(connection) &&
+                            it.credentialRef == connection.credentialRef && it.userAgent == connection.userAgent
+                        ) {
                             recorded = true
                             it.copy(
                                 streamEndpoint = endpoints.streamEndpoint,
@@ -253,6 +273,7 @@ class ConnectionRepository(
     }
 
     private fun routeCandidates(connection: StoredConnection): List<ResolvedConnectionEndpoints> {
+        if (connection.isOpenRouter) return listOf(openRouterEndpoints)
         val remembered = ResolvedConnectionEndpoints(
             streamEndpoint = connection.streamEndpoint,
             catalogEndpoint = connection.catalogEndpoint.orEmpty(),
@@ -275,6 +296,17 @@ class ConnectionRepository(
             throw cancelled
         } catch (_: Exception) {
             // Ignored on purpose.
+        }
+    }
+
+    suspend fun selectOpenRouterEndpoint(connectionId: String, model: String, endpoint: OpenRouterEndpoint?) {
+        stateStore.update { state ->
+            val connection = state.connections.firstOrNull { it.id == connectionId }
+            if (connection == null || !connection.isOpenRouter || model.isBlank() || connection.selectedModel != model) {
+                throw GatewayException.Configuration("Connection changed during save")
+            }
+            val pins = if (endpoint == null) connection.openRouterEndpoints - model else connection.openRouterEndpoints + (model to endpoint)
+            state.copy(connections = state.connections.map { if (it.id == connectionId) it.copy(openRouterEndpoints = pins) else it })
         }
     }
 
@@ -328,6 +360,7 @@ class ConnectionRepository(
             ?: throw GatewayException.Configuration("Connection does not exist")
 
     companion object {
+        private val openRouterEndpoints = ResolvedConnectionEndpoints(OpenRouterClient.RESPONSES_URL, OpenRouterClient.MODELS_URL)
         internal val MODEL_ROUTE_FALLBACK_STATUSES = setOf(404, 405, 501)
 
         fun newConnectionId(): String = UUID.randomUUID().toString()

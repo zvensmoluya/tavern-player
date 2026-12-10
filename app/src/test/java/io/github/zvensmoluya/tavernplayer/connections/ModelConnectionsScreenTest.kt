@@ -1,6 +1,9 @@
 package io.github.zvensmoluya.tavernplayer.connections
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -59,6 +62,7 @@ class ModelConnectionsScreenTest {
 
         compose.onNodeWithText("连接你的第一个模型").assertIsDisplayed()
         compose.onNodeWithTag("addConnection").performClick()
+        compose.onNodeWithText("自定义连接").performClick()
         assertTrue(added)
     }
 
@@ -210,10 +214,11 @@ class ModelConnectionsScreenTest {
         }.build()
         val gateway = ModelGateway(CredentialResolver { credentials.getOrNull(it)?.let(::SecretValue) }, client)
         val repo = ConnectionRepository(store, credentials, { gateway.modelCatalog.list(it) })
-        val vm = ModelConnectionsViewModel(repo, ProbeService(gateway, repo))
+        val vm = ModelConnectionsViewModel(repo, gateway)
         try {
             compose.setContent { TavernPlayerTheme { ModelConnectionsRoute(vm) } }
             compose.onNodeWithTag("addConnection").performClick()
+            compose.onNodeWithText("自定义连接").performClick()
             val list = compose.onNodeWithTag("connectionEditorList")
             val url = "https://relay.example.test/api/v1/responses"
             compose.onNodeWithTag("apiAddress").performTextReplacement(url)
@@ -255,6 +260,124 @@ class ModelConnectionsScreenTest {
         }
     }
 
+    @Test
+    fun `OpenRouter shortcut loads account models and shows key usage on demand`() {
+        val store = FakeConnectionStateStore()
+        val credentials = FakeCredentialStore()
+        val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.url.host == "openrouter.ai" && request.header("Authorization") == "Bearer fixture-key")
+            check(request.header("User-Agent") == "Reader/1.0")
+            requests.add(request.url.encodedPath)
+            val body = when (request.url.encodedPath) {
+                "/api/v1/models/user" -> """{"data":[
+                    {"id":"sample/text","context_length":32768,"top_provider":{"max_completion_tokens":4096},
+                     "pricing":{"prompt":"0.0000002","completion":"0.000001"}},
+                    {"id":"sample/image","architecture":{"output_modalities":["image"]}}
+                ]}"""
+                "/api/v1/models/sample/text/endpoints" -> """{"data":{"endpoints":[
+                    {"provider_name":"Test Provider","tag":"test-provider/flex","service_tier":"flex"},
+                    {"provider_name":"Test Provider","tag":"test-provider/fp8","context_length":16000,"max_completion_tokens":2000,
+                     "pricing":{"prompt":"0.00000035","completion":"0.0000004"}},
+                    ${(1..7).joinToString(",") { """{"provider_name":"Channel $it","tag":"channel-$it"}""" }}
+                ]}}"""
+                "/api/v1/key" -> """{"data":{"usage_monthly":1.25,"limit_remaining":null}}"""
+                "/api/v1/responses" -> {
+                    val payload = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+                    val json = Json.parseToJsonElement(payload).jsonObject
+                    check(json.getValue("model").jsonPrimitive.content == "sample/text")
+                    check("models" !in json)
+                    if (requests.count { it == "/api/v1/responses" } == 1) check("provider" !in json)
+                    else {
+                        check(json["provider"] == Json.parseToJsonElement("""{"only":["test-provider/fp8"],"allow_fallbacks":false}"""))
+                        return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                            .code(503).message("Unavailable").body("""{"error":{"message":"Unavailable"}}""".toResponseBody()).build()
+                    }
+                    """data: {"type":"response.output_text.delta","delta":"OK"}""" + "\n\n" +
+                        """data: {"type":"response.completed","response":{"status":"completed"}}""" + "\n\n"
+                }
+                else -> error("Unexpected endpoint")
+            }
+            val type = if (request.method == "POST") "text/event-stream" else "application/json"
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .header("Content-Type", type).body(body.toResponseBody(type.toMediaType())).build()
+        }.build()
+        val gateway = ModelGateway(CredentialResolver { credentials.getOrNull(it)?.let(::SecretValue) }, client)
+        val repo = ConnectionRepository(store, credentials, { gateway.modelCatalog.list(it) })
+        val vm = ModelConnectionsViewModel(repo, gateway)
+        activeModel = vm
+        compose.setContent { TavernPlayerTheme { ModelConnectionsRoute(vm) } }
+        compose.onNodeWithTag("addConnection").performClick()
+        compose.onNodeWithText("OpenRouter").performClick()
+        compose.onNodeWithTag("apiAddress").assertDoesNotExist()
+        compose.onNodeWithTag("saveConnection").assertIsNotEnabled()
+        compose.onNodeWithTag("credential").performTextInput("fixture-key")
+        compose.onNodeWithText("自定义请求标识").performScrollTo().performClick()
+        compose.onNodeWithTag("userAgent").performTextInput("Reader/1.0")
+        compose.onNodeWithTag("saveConnection").performScrollTo().performClick()
+        compose.waitUntil(10000) { store.value.connections.singleOrNull()?.modelCache?.models?.isNotEmpty() == true }
+        compose.onNodeWithText("输入 $0.2 · 输出 $1 / 百万 tokens").assertIsDisplayed()
+        compose.onNodeWithText("sample/text").performClick()
+        val saved = store.value.connections.single()
+        assertEquals("sample/text", saved.selectedModel)
+        assertEquals(ModelTokenLimits(32768, 4096), saved.effectiveTokenLimits())
+        assertEquals(1, saved.modelCache.models.size)
+        assertEquals(saved, JsonConnectionDataStore.decodeState(JsonConnectionDataStore.encodeState(store.value)).connections.single())
+        compose.onNodeWithTag("testConnection").performClick()
+        compose.waitUntil(10000) { vm.uiState.value.probe.text == "OK" && !vm.uiState.value.probe.running }
+        assertEquals(listOf("/api/v1/models/user", "/api/v1/responses"), requests.toList())
+        compose.onNodeWithText("服务商").performScrollTo().performClick()
+        compose.waitUntil(10000) { compose.onAllNodesWithText("Test Provider").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("搜索服务商").performTextInput("Test")
+        compose.onNodeWithText("Channel 1").assertDoesNotExist()
+        compose.onNodeWithText("标准 · fp8").assertDoesNotExist()
+        compose.onNodeWithText("Test Provider").performClick()
+        compose.onNodeWithText("弹性 · Flex").assertExists()
+        compose.onNodeWithText("输入 $0.35 · 输出 $0.4 / 百万 tokens").assertExists()
+        compose.onNodeWithText("标准 · fp8").performClick()
+        compose.waitUntil { store.value.connections.single().openRouterEndpoints.isNotEmpty() }
+        val pinned = store.value.connections.single()
+        assertEquals(ModelTokenLimits(16000, 2000), pinned.effectiveTokenLimits())
+        assertEquals(pinned, JsonConnectionDataStore.decodeState(JsonConnectionDataStore.encodeState(store.value)).connections.single())
+        compose.onNodeWithTag("testConnection").performScrollTo().performClick()
+        compose.waitUntil(10000) { vm.uiState.value.probe.error != null && !vm.uiState.value.probe.running }
+        assertEquals(2, requests.count { it == "/api/v1/responses" })
+        assertEquals(pinned.openRouterEndpoints, store.value.connections.single().openRouterEndpoints)
+        compose.onNodeWithText("用量与余额").performScrollTo().performClick()
+        compose.waitUntil(10000) { compose.onAllNodesWithText("$1.25").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("此 Key 未设额度上限").assertIsDisplayed()
+        compose.onNodeWithText("在 OpenRouter 查看账户余额").assertIsDisplayed()
+        assertEquals("/api/v1/key", requests.last())
+        runBlocking {
+            repo.selectModel(saved.id, "sample/other")
+            assertEquals(null, repo.requireConnection(saved.id).openRouterEndpoints["sample/other"])
+            repo.selectModel(saved.id, "sample/text")
+            assertEquals("test-provider/fp8", repo.requireConnection(saved.id).openRouterEndpoints["sample/text"]?.tag)
+            repo.selectOpenRouterEndpoint(saved.id, "sample/text", null)
+            assertEquals(ModelTokenLimits(32768, 4096), repo.requireConnection(saved.id).effectiveTokenLimits())
+        }
+    }
+
+    @Test
+    fun `user agent is editable per connection and clearing restores default`() {
+        val store = showStoredModel(includeSecond = true)
+        fun editAgent() {
+            compose.onNodeWithContentDescription("更多操作").performClick()
+            compose.onNodeWithText("请求标识（User-Agent）").performClick()
+        }
+        editAgent()
+        compose.onNodeWithTag("userAgent").performTextReplacement("Reader/2")
+        compose.onNodeWithText("保存").performClick()
+        compose.waitUntil { store.value.connections.first { it.id == "limits" }.userAgent == "Reader/2" }
+        assertEquals("TavernPlayer", store.value.connections.first { it.id == "second" }.target().userAgent)
+        editAgent()
+        compose.onNodeWithTag("userAgent").assertTextContains("Reader/2").performTextReplacement("")
+        compose.onNodeWithText("保存").performClick()
+        compose.waitUntil { store.value.connections.first { it.id == "limits" }.userAgent == null }
+        assertEquals("TavernPlayer", store.value.connections.first { it.id == "limits" }.target().userAgent)
+    }
+
     private val testCredentials = FakeCredentialStore()
     private var activeModel: ModelConnectionsViewModel? = null
 
@@ -280,9 +403,9 @@ class ModelConnectionsScreenTest {
             else listOf(stored)
         val store = FakeConnectionStateStore(GatewayAppState(connections = connections, recentConnectionId = stored.id))
         runBlocking { testCredentials.put("fixture", "fixture-1234") }
-        val repo = ConnectionRepository(store, testCredentials, { error("Unexpected catalog request") })
+        val repo = ConnectionRepository(store, testCredentials, { io.github.zvensmoluya.modelgateway.catalog.ModelCatalog(emptyList(), false) })
         val gateway = ModelGateway(CredentialResolver { null })
-        val vm = ModelConnectionsViewModel(repo, ProbeService(gateway, repo))
+        val vm = ModelConnectionsViewModel(repo, gateway)
         activeModel = vm
         compose.setContent { TavernPlayerTheme { ModelConnectionsRoute(vm) } }
         compose.onNodeWithText("custom-model").performClick()
@@ -290,13 +413,17 @@ class ModelConnectionsScreenTest {
     }
 
     private fun actions(add: () -> Unit = {}) = ConnectionScreenActions(
-        add = add,
+        add = { add() },
+        loadKeyUsage = { error("Unexpected usage request") },
+        loadProviders = { error("Unexpected endpoint request") },
+        selectProvider = { _, _ -> error("Unexpected endpoint selection") },
         edit = {},
         use = {},
         closeEditor = {},
         delete = {},
         chooseProtocol = {},
         updateName = {},
+        updateUserAgent = {},
         updateApiAddress = {},
         updateCredential = {},
         selectModel = {},

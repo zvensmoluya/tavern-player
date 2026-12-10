@@ -64,6 +64,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.zvensmoluya.modelgateway.OpenRouterKeyUsage
+import io.github.zvensmoluya.modelgateway.OpenRouterEndpoint
+import io.github.zvensmoluya.modelgateway.ConnectionTarget
 import java.net.URI
 
 @Composable
@@ -82,6 +85,7 @@ fun ModelConnectionsRoute(
             delete = viewModel::delete,
             chooseProtocol = viewModel::chooseProtocol,
             updateName = viewModel::updateName,
+            updateUserAgent = viewModel::updateUserAgent,
             updateApiAddress = viewModel::updateApiAddress,
             updateCredential = viewModel::updateCredential,
             selectModel = viewModel::selectModel,
@@ -91,6 +95,9 @@ fun ModelConnectionsRoute(
             confirmReuse = viewModel::setConfirmCredentialReuse,
             save = viewModel::save,
             refreshModels = viewModel::refreshModels,
+            loadKeyUsage = viewModel::loadKeyUsage,
+            loadProviders = viewModel::loadProviders,
+            selectProvider = viewModel::selectProvider,
             runTest = viewModel::runProbe,
             cancelTest = viewModel::cancelProbe,
         ),
@@ -99,13 +106,17 @@ fun ModelConnectionsRoute(
 }
 
 data class ConnectionScreenActions(
-    val add: () -> Unit,
+    val add: (ConnectionTemplate) -> Unit,
+    val loadKeyUsage: suspend (String) -> OpenRouterKeyUsage,
+    val loadProviders: suspend (StoredConnection) -> List<OpenRouterEndpoint>,
+    val selectProvider: suspend (StoredConnection, OpenRouterEndpoint?) -> Unit,
     val edit: (String) -> Unit,
     val use: (String) -> Unit,
     val closeEditor: () -> Unit,
     val delete: (String) -> Unit,
     val chooseProtocol: (String) -> Unit,
     val updateName: (String) -> Unit,
+    val updateUserAgent: (String) -> Unit,
     val updateApiAddress: (String) -> Unit,
     val updateCredential: (String) -> Unit,
     val selectModel: (String) -> Unit,
@@ -147,6 +158,7 @@ private fun ConnectionList(
     actions: ConnectionScreenActions,
     onBackToChat: (() -> Unit)?,
 ) {
+    var choosingConnection by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = {
             LibraryHeader("聊天模型") {
@@ -156,7 +168,7 @@ private fun ConnectionList(
                 if (state.connections.isNotEmpty()) {
                     IconButton(
                         modifier = Modifier.testTag("addConnection"),
-                        onClick = actions.add,
+                        onClick = { choosingConnection = true },
                     ) { PlayerIcon(PlayerSymbol.ADD, "添加连接") }
                 }
             }
@@ -171,9 +183,9 @@ private fun ConnectionList(
             state.connections.isEmpty() -> LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding),
             ) {
-                item { LibraryEmptyState(PlayerSymbol.MODEL, "连接你的第一个模型", "填写请求 URL，选择请求格式，然后获取模型。") {
+                item { LibraryEmptyState(PlayerSymbol.MODEL, "连接你的第一个模型", "使用 OpenRouter 快捷连接，或填写自己的 API 地址。") {
                     Button(modifier = Modifier.testTag("addConnection"),
-                        onClick = actions.add) { Text("添加连接") }
+                        onClick = { choosingConnection = true }) { Text("添加连接") }
                 } }
             }
 
@@ -225,6 +237,19 @@ private fun ConnectionList(
             }
         }
     }
+    if (choosingConnection) ScrollableBottomSheet(onDismissRequest = { choosingConnection = false }) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            Text("添加连接", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge)
+            SelectionRow("OpenRouter", "使用 OpenRouter API Key 连接", {
+                choosingConnection = false
+                actions.add(ConnectionTemplates.openRouter)
+            })
+            SelectionRow("自定义连接", "填写请求 URL 和请求格式", {
+                choosingConnection = false
+                actions.add(ConnectionTemplates.openAiResponses)
+            })
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -237,10 +262,12 @@ private fun ConnectionEditor(
     actions: ConnectionScreenActions,
 ) {
     val page = editor.page
+    val openRouter = editor.draft.templateId == ConnectionTemplates.openRouter.id
     val ready = editor.credentialStatus == CredentialStatus.READY || editor.credentialStatus == CredentialStatus.NOT_REQUIRED
     val detail = page == ConnectionPage.DETAIL
     val dirty = editor.hasChanges(stored)
     var more by remember { mutableStateOf(false) }
+    var showUserAgent by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
 
@@ -261,7 +288,9 @@ private fun ConnectionEditor(
             TopAppBar(
                 title = {
                     Text(when (page) {
-                        ConnectionPage.CREATE -> "添加连接"
+                        ConnectionPage.CREATE -> if (openRouter) "连接 OpenRouter" else "添加连接"
+                        ConnectionPage.KEY_USAGE -> "OpenRouter 用量"
+                        ConnectionPage.PROVIDERS -> "选择服务商"
                         ConnectionPage.ADDRESS -> "地址与请求格式"
                         ConnectionPage.MODELS -> "选择模型"
                         else -> stored?.name.orEmpty()
@@ -277,6 +306,10 @@ private fun ConnectionEditor(
                         IconButton(onClick = { more = true }) { PlayerIcon(PlayerSymbol.MORE, "更多操作") }
                         DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
                             DropdownMenuItem(text = { Text("连接名称") }, onClick = { more = false; actions.showPage(ConnectionPage.NAME) })
+                            DropdownMenuItem(text = { Text("请求标识（User-Agent）") }, onClick = {
+                                more = false
+                                actions.showPage(ConnectionPage.USER_AGENT)
+                            })
                             if (stored.selectedModel.isNotBlank()) DropdownMenuItem(text = { Text("模型 Token 上限") },
                                 onClick = { more = false; actions.showPage(ConnectionPage.LIMITS) })
                             DropdownMenuItem(text = { Text("删除连接", color = MaterialTheme.colorScheme.error) },
@@ -289,6 +322,10 @@ private fun ConnectionEditor(
     ) { padding ->
         if (page == ConnectionPage.MODELS) {
             ModelCatalogPage(Modifier.fillMaxSize().padding(padding), stored, editor, ready, active, actions)
+        } else if (page == ConnectionPage.PROVIDERS && stored?.isOpenRouter == true) {
+            OpenRouterProvidersPage(stored, actions, Modifier.fillMaxSize().padding(padding))
+        } else if (page == ConnectionPage.KEY_USAGE && stored?.isOpenRouter == true) {
+            OpenRouterUsagePage(stored, actions.loadKeyUsage, Modifier.fillMaxSize().padding(padding))
         } else key(page == ConnectionPage.ADDRESS || page == ConnectionPage.CREATE) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding).testTag("connectionEditorList"),
@@ -298,10 +335,17 @@ private fun ConnectionEditor(
                 if (page == ConnectionPage.CREATE || page == ConnectionPage.ADDRESS) {
                     item("form") {
                         Column(section) {
-                            ConnectionFields(editor.draft, actions)
+                            if (!openRouter) ConnectionFields(editor.draft, actions)
                             if (page == ConnectionPage.CREATE) {
-                                ConnectionInput(editor.credentialInput, actions.updateCredential, "API Key（可选）",
+                                ConnectionInput(editor.credentialInput, actions.updateCredential,
+                                    if (openRouter) "OpenRouter API Key" else "API Key（可选）",
                                     Modifier.testTag("credential"), KeyboardType.Password)
+                                if (openRouter) OpenRouterWebsiteLink("获取 API Key", "https://openrouter.ai/settings/keys")
+                                if (showUserAgent) {
+                                    UserAgentField(editor, actions, Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+                                } else TextButton(onClick = { showUserAgent = true }, modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    Text("自定义请求标识")
+                                }
                             } else if (stored?.credentialRef != null) {
                                 val origin = remember(stored, editor.draft.apiAddress, editor.draft.protocol) {
                                     unapprovedOrigin(stored, editor.draft)
@@ -314,7 +358,8 @@ private fun ConnectionEditor(
                             editor.message?.let { Box(Modifier.padding(horizontal = 24.dp)) { StatusText(it, error = true) } }
                             Row(Modifier.padding(horizontal = 24.dp, vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = actions.save,
-                                    enabled = !editor.saving && editor.draft.apiAddress.isNotBlank() && (page == ConnectionPage.CREATE || dirty),
+                                    enabled = !editor.saving && editor.draft.apiAddress.isNotBlank() &&
+                                        (!openRouter || editor.credentialInput.isNotBlank()) && (page == ConnectionPage.CREATE || dirty),
                                     modifier = Modifier.testTag("saveConnection")) {
                                     Text(if (page == ConnectionPage.CREATE) "保存并获取模型" else "保存修改")
                                 }
@@ -337,6 +382,11 @@ private fun ConnectionEditor(
                                 Text(if (stored.selectedModel.isBlank()) "选择" else "更换模型", style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary)
                             }
+                            if (stored.isOpenRouter) {
+                                val endpoint = stored.openRouterEndpoints[stored.selectedModel]
+                                SelectionRow("服务商", endpoint?.let { "${it.name} · ${it.optionLabel()}" } ?: if (stored.selectedModel.isBlank()) "请先选择模型" else "未指定",
+                                    { actions.showPage(ConnectionPage.PROVIDERS) }, enabled = detail && stored.selectedModel.isNotBlank())
+                            }
                             Column(Modifier.padding(horizontal = 16.dp)) {
                                 TextButton(onClick = if (probe.running) actions.cancelTest else actions.runTest,
                                     enabled = detail && (probe.running || (ready && stored.selectedModel.isNotBlank())),
@@ -352,7 +402,11 @@ private fun ConnectionEditor(
                             HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 12.dp))
                         }
                     }
-                    item("endpoint") {
+                    if (stored.isOpenRouter) item("openRouter") {
+                        Column(section) {
+                            SelectionRow("用量与余额", "OpenRouter", { actions.showPage(ConnectionPage.KEY_USAGE) }, enabled = detail)
+                        }
+                    } else item("endpoint") {
                         Column(section) {
                             SelectionRow("请求 URL", stored.apiAddress, { actions.showPage(ConnectionPage.ADDRESS) }, enabled = detail)
                             SelectionRow("请求格式", protocolLabel(stored.protocol), { actions.showPage(ConnectionPage.ADDRESS) }, enabled = detail)
@@ -397,6 +451,16 @@ private fun ConnectionEditor(
             }
         }
     }
+    if (page == ConnectionPage.USER_AGENT) AlertDialog(
+        onDismissRequest = { if (!editor.saving) leave() },
+        title = { Text("请求标识") },
+        text = { Column {
+            UserAgentField(editor, actions)
+            editor.message?.let { StatusText(it, error = true) }
+        } },
+        confirmButton = { TextButton(onClick = actions.save, enabled = !editor.saving && dirty) { Text("保存") } },
+        dismissButton = { TextButton(onClick = ::leave, enabled = !editor.saving) { Text("取消") } },
+    )
     if (page == ConnectionPage.NAME) AlertDialog(
         onDismissRequest = { if (!editor.saving) leave() }, title = { Text("连接名称") },
         text = { Column {
@@ -424,6 +488,20 @@ private fun ConnectionEditor(
         onDismissRequest = { confirmLeave = false }, title = { Text("放弃未保存的修改？") },
         confirmButton = { TextButton(onClick = { confirmLeave = false; leave() }) { Text("放弃修改") } },
         dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("继续编辑") } },
+    )
+}
+
+@Composable
+private fun UserAgentField(editor: ConnectionEditorState, actions: ConnectionScreenActions, modifier: Modifier = Modifier) {
+    OutlinedTextField(
+        value = editor.draft.userAgent,
+        onValueChange = actions.updateUserAgent,
+        enabled = !editor.saving,
+        label = { Text("User-Agent") },
+        supportingText = { Text("留空使用默认值 ${ConnectionTarget.DEFAULT_USER_AGENT}") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
+        modifier = modifier.fillMaxWidth().testTag("userAgent"),
     )
 }
 
@@ -582,6 +660,7 @@ private fun ModelCatalogPage(
                         Text(model.name ?: model.id, style = MaterialTheme.typography.bodyLarge)
                         if (model.name != null && model.name != model.id) Text(model.id,
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (stored?.isOpenRouter == true) OpenRouterModelSummary(model)
                     }
                     Text(if (selected && active) "当前使用" else "选用",
                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)

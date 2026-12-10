@@ -3,6 +3,7 @@ package io.github.zvensmoluya.tavernplayer.connections
 import io.github.zvensmoluya.modelgateway.AuthScheme
 import io.github.zvensmoluya.modelgateway.GatewayException
 import io.github.zvensmoluya.modelgateway.ModelProtocol
+import io.github.zvensmoluya.modelgateway.OpenRouterClient
 
 data class ConnectionTemplate(
     val id: String,
@@ -14,6 +15,14 @@ data class ConnectionTemplate(
 )
 
 object ConnectionTemplates {
+    val openRouter = ConnectionTemplate(
+        id = "openrouter",
+        displayName = "OpenRouter",
+        protocol = ModelProtocol.OPENAI_RESPONSES,
+        streamEndpoint = OpenRouterClient.RESPONSES_URL,
+        catalogEndpoint = OpenRouterClient.MODELS_URL,
+        authScheme = AuthScheme.BEARER,
+    )
     val openAiResponses = ConnectionTemplate(
         id = "openai-responses",
         displayName = "OpenAI Responses",
@@ -64,6 +73,7 @@ object ConnectionTemplates {
     )
 
     val all: List<ConnectionTemplate> = listOf(
+        openRouter,
         openAiResponses,
         openAiChat,
         anthropic,

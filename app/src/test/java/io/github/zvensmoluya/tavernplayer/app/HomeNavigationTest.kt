@@ -151,6 +151,7 @@ class HomeNavigationTest {
         compose.onNodeWithTag("tab-MY").assertIsSelected()
         compose.onNodeWithTag("tab-MODELS").performClick()
         compose.onNodeWithTag("addConnection").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("OpenRouter").performClick()
         compose.onNodeWithTag("homeNavigation").assertDoesNotExist()
         compose.runOnIdle { back.onBackPressed() }
         compose.onNodeWithTag("tab-MODELS").assertIsSelected()
@@ -185,7 +186,7 @@ class HomeNavigationTest {
             chat = { keep(ChatViewModel(connections, PromptCompiler(), object : ConversationGenerator {
                 override fun stream(connection: StoredConnection, plan: GenerationPlan): Flow<GenerationEvent> = error("No generation during navigation")
             }, conversations, presets, projectionDispatcher = dispatcher.dispatcher)) },
-            connections = { keep(ModelConnectionsViewModel(connections, ProbeService(ModelGateway({ null }), connections))) },
+            connections = { keep(ModelConnectionsViewModel(connections, ModelGateway({ null }))) },
             presets = { keep(PresetViewModel(presets)) }, persona = { keep(PersonaViewModel(personas)) })
     }
 

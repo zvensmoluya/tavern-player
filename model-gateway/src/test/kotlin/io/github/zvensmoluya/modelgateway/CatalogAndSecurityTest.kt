@@ -49,6 +49,7 @@ class CatalogAndSecurityTest {
                 ),
             )
 
+            assertEquals(listOf("TavernPlayer"), test.server.takeRequest().headers.values("User-Agent"))
             assertEquals(listOf("models/compatible-a"), openAiCatalog.models.map { it.id })
             assertEquals("A", openAiCatalog.models.single().name)
             assertEquals(listOf("tenant/models/claude-compatible"), anthropicCatalog.models.map { it.id })
@@ -142,6 +143,14 @@ class CatalogAndSecurityTest {
     }
 
     @Test
+    fun `invalid user agent fails validation before a request`() {
+        val target = ConnectionTarget(ModelProtocol.OPENAI_RESPONSES, "https://example.com/responses", authScheme = AuthScheme.NONE)
+        listOf("Client\r\nNext: value", "Café", "   ").forEach { invalid ->
+            assertFails<GatewayException.Configuration> { target.copy(userAgent = invalid).validate() }
+        }
+    }
+
+    @Test
     fun `endpoint rules reject insecure or secret bearing urls and enforce placeholder`() {
         assertFails<GatewayException.Configuration> {
             EndpointRules.validate("http://example.com/v1/responses", ModelProtocol.OPENAI_RESPONSES)
@@ -178,11 +187,14 @@ class CatalogAndSecurityTest {
             )
             first.enqueueSse("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n")
             first.gateway().responses.stream(
-                first.target(ModelProtocol.OPENAI_RESPONSES, "/start"),
+                first.target(ModelProtocol.OPENAI_RESPONSES, "/start").copy(userAgent = "Reader/1.0"),
                 ResponsesRequest("model", listOf(ResponsesInputMessage(ResponsesRole.USER, "hi"))),
             ).toList()
-            assertEquals("/start", first.server.takeRequest().target)
-            assertEquals("/next", first.server.takeRequest().target)
+            for (path in listOf("/start", "/next")) {
+                val received = first.server.takeRequest()
+                assertEquals(path, received.target)
+                assertEquals(listOf("Reader/1.0"), received.headers.values("User-Agent"))
+            }
         }
 
         HttpsTestServer().use { first ->

@@ -4,8 +4,15 @@ import io.github.zvensmoluya.modelgateway.AuthScheme
 import io.github.zvensmoluya.modelgateway.ConnectionTarget
 import io.github.zvensmoluya.modelgateway.EndpointRules
 import io.github.zvensmoluya.modelgateway.ModelProtocol
+import io.github.zvensmoluya.modelgateway.OpenRouterClient
+import io.github.zvensmoluya.modelgateway.OpenRouterEndpoint
+import io.github.zvensmoluya.modelgateway.openRouterUsdPerMillion
 import io.github.zvensmoluya.modelgateway.catalog.ModelDescriptor
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 
 data class StoredModel(
     val id: String,
@@ -13,6 +20,8 @@ data class StoredModel(
     val inputTokenLimit: Long? = null,
     val outputTokenLimit: Long? = null,
     val supportedOperations: Set<String> = emptySet(),
+    val promptUsdPerMillion: String? = null,
+    val completionUsdPerMillion: String? = null,
 ) {
     fun asDescriptor(raw: JsonObject = JsonObject(emptyMap())) = ModelDescriptor(
         id = id,
@@ -21,6 +30,29 @@ data class StoredModel(
         outputTokenLimit = outputTokenLimit,
         supportedOperations = supportedOperations,
         raw = raw,
+    )
+}
+
+internal val StoredConnection.isOpenRouter: Boolean
+    get() = templateId == ConnectionTemplates.openRouter.id && streamEndpoint == OpenRouterClient.RESPONSES_URL &&
+        protocol == ModelProtocol.OPENAI_RESPONSES
+
+internal fun ModelDescriptor.toOpenRouterModel(): StoredModel? {
+    val architecture = raw["architecture"] as? JsonObject
+    fun supportsText(field: String): Boolean {
+        val modalities = architecture?.get(field) as? JsonArray ?: return true
+        return modalities.any { (it as? JsonPrimitive)?.contentOrNull == "text" }
+    }
+    if (!supportsText("input_modalities") || !supportsText("output_modalities")) return null
+    val pricing = raw["pricing"] as? JsonObject
+    val topProvider = raw["top_provider"] as? JsonObject
+    return StoredModel(
+        id = id,
+        name = name,
+        inputTokenLimit = (raw["context_length"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 },
+        outputTokenLimit = (topProvider?.get("max_completion_tokens") as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 },
+        promptUsdPerMillion = pricing.openRouterUsdPerMillion("prompt"),
+        completionUsdPerMillion = pricing.openRouterUsdPerMillion("completion"),
     )
 }
 
@@ -48,6 +80,8 @@ data class StoredConnection(
     val selectedModel: String,
     val modelCache: ModelCache = ModelCache(),
     val modelTokenLimitOverrides: Map<String, ModelTokenLimits> = emptyMap(),
+    val userAgent: String? = null,
+    val openRouterEndpoints: Map<String, OpenRouterEndpoint> = emptyMap(),
 ) {
     fun target(): ConnectionTarget = ConnectionTarget(
         protocol = protocol,
@@ -56,6 +90,8 @@ data class StoredConnection(
         authScheme = authScheme,
         credentialRef = credentialRef,
         authorizedOrigins = approvedOrigins,
+        userAgent = userAgent ?: ConnectionTarget.DEFAULT_USER_AGENT,
+        openRouterEndpoints = if (isOpenRouter) openRouterEndpoints else emptyMap(),
     )
 
     fun currentOrigins(): Set<String> = buildSet {
@@ -68,10 +104,11 @@ data class StoredConnection(
     fun effectiveTokenLimits(modelId: String = selectedModel): ModelTokenLimits {
         val normalizedId = modelId.trim()
         val discovered = modelCache.models.firstOrNull { it.id == normalizedId }
+        val endpoint = openRouterEndpoints[normalizedId]
         val override = modelTokenLimitOverrides[normalizedId]
         return ModelTokenLimits(
-            contextTokens = override?.contextTokens ?: discovered?.inputTokenLimit,
-            outputTokens = override?.outputTokens ?: discovered?.outputTokenLimit,
+            contextTokens = override?.contextTokens ?: endpoint?.contextLength ?: discovered?.inputTokenLimit,
+            outputTokens = override?.outputTokens ?: endpoint?.maxCompletionTokens ?: discovered?.outputTokenLimit,
         )
     }
 }
@@ -102,6 +139,7 @@ data class ConnectionDraft(
     val selectedModel: String,
     val contextTokenLimitOverride: String = "",
     val outputTokenLimitOverride: String = "",
+    val userAgent: String = "",
 )
 
 sealed interface ModelDiscoveryResult {

@@ -3,6 +3,7 @@ package io.github.zvensmoluya.modelgateway.responses
 import io.github.zvensmoluya.modelgateway.ConnectionTarget
 import io.github.zvensmoluya.modelgateway.GatewayException
 import io.github.zvensmoluya.modelgateway.ModelProtocol
+import io.github.zvensmoluya.modelgateway.OpenRouterClient
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
 import io.github.zvensmoluya.modelgateway.string
@@ -88,7 +89,11 @@ class OpenAiResponsesClient internal constructor(
     fun stream(target: ConnectionTarget, request: ResponsesRequest): Flow<ResponsesEvent> = flow {
         requireProtocol(target)
         validateRequest(request)
-        val body = request.toJson().toString()
+        val endpoint = target.openRouterEndpoints[request.model]
+        if (endpoint != null && target.streamEndpoint != OpenRouterClient.RESPONSES_URL) {
+            throw GatewayException.Configuration("Pinned provider requires the OpenRouter Responses endpoint")
+        }
+        val body = request.toJson(endpoint?.tag).toString()
         transport.postSse(target, target.resolveStreamUrl(request.model), body).collect { frame ->
             if (frame.data == "[DONE]") return@collect
             parse(frame.data).forEach { emit(it) }
@@ -152,7 +157,13 @@ private fun validateRequest(request: ResponsesRequest) {
     }
 }
 
-private fun ResponsesRequest.toJson(): JsonObject = buildJsonObject {
+private fun ResponsesRequest.toJson(providerTag: String?): JsonObject = buildJsonObject {
+    providerTag?.let {
+        put("provider", buildJsonObject {
+            put("only", JsonArray(listOf(JsonPrimitive(it))))
+            put("allow_fallbacks", false)
+        })
+    }
     put("model", model)
     put("stream", true)
     put("input", buildJsonArray {
