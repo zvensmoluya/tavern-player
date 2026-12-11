@@ -200,7 +200,8 @@ class HomeNavigationTest {
         private val presets by lazy(presets)
         private val persona by lazy(persona)
         @androidx.compose.runtime.Composable fun Content() {
-            TavernPlayerApp({ chat }, { connections }, library, { presets }, { persona })
+            TavernPlayerApp({ chat }, { connections }, library, { presets }, { persona },
+                appearance = io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance(), saveAppearance = {})
         }
     }
 }

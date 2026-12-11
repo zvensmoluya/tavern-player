@@ -16,7 +16,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-enum class PlayerSymbol { CHAT, CHARACTERS, MODEL, PERSON, SEARCH, ADD, GRID, LIST, CHEVRON, BOOK, PRESET, CLOSE, MORE, CHECK, EDIT }
+enum class PlayerSymbol { CHAT, CHARACTERS, MODEL, PERSON, SEARCH, ADD, GRID, LIST, BACK, CHEVRON, BOOK, PRESET, CLOSE, MORE, CHECK, EDIT, THEME }
 
 /** Small shared line icons; no bitmap assets or font dependency. */
 @Composable
@@ -33,6 +33,10 @@ fun PlayerIcon(symbol: PlayerSymbol, description: String? = null, modifier: Modi
             fun box(x: Float, y: Float, w: Float, h: Float, radius: Float = 2f) =
                 drawRoundRect(color, Offset(x, y), Size(w, h), CornerRadius(radius), style = stroke)
             when (symbol) {
+                PlayerSymbol.THEME -> {
+                    circle(12f, 12f, 8f)
+                    drawArc(color, 90f, 180f, true, Offset(4f, 4f), Size(16f, 16f))
+                }
                 PlayerSymbol.CHAT -> drawPath(Path().apply {
                     moveTo(5f, 18f); lineTo(3f, 22f); lineTo(10f, 19f)
                     cubicTo(24f, 21f, 24f, 3f, 13f, 3f)
@@ -69,6 +73,7 @@ fun PlayerIcon(symbol: PlayerSymbol, description: String? = null, modifier: Modi
                     box(3f, y, 3f, 3f, 0.5f); line(10f, y + 1.5f, 21f, y + 1.5f)
                 }
                 PlayerSymbol.CHEVRON -> { line(9f, 5f, 16f, 12f); line(16f, 12f, 9f, 19f) }
+                PlayerSymbol.BACK -> { line(15f, 5f, 8f, 12f); line(8f, 12f, 15f, 19f) }
                 PlayerSymbol.BOOK -> {
                     drawPath(Path().apply {
                         moveTo(12f, 5f); quadraticTo(7f, 2f, 2f, 4f); lineTo(2f, 20f)

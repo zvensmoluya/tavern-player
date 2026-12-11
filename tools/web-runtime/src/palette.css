@@ -1,0 +1,2 @@
+/* BrowserSession appends the resolved native palette. All nested canvases need the same color scheme. */
+html { color-scheme: light dark; }

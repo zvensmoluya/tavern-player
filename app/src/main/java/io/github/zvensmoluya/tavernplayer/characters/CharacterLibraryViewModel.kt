@@ -24,6 +24,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 
+data class ConversationEntry(val id: String, val startAtOpening: Boolean)
+
 data class CharacterLibraryUiState(
     val layout: CharacterLibraryLayout = CharacterLibraryLayout.GRID,
     val covers: Map<String, CharacterCover> = emptyMap(),
@@ -38,7 +40,7 @@ data class CharacterLibraryUiState(
     val importing: Boolean = false,
     val importDiagnostics: List<CompatibilityDiagnostic> = emptyList(),
     val message: String? = null,
-    val openConversationId: String? = null,
+    val conversationEntry: ConversationEntry? = null,
     val imageStates: Map<String, CharacterImageState> = emptyMap(),
     val imageWorkingIds: Set<String> = emptySet(),
     val imageErrors: Map<String, String> = emptyMap(),
@@ -321,7 +323,7 @@ class CharacterLibraryViewModel(
                 }
                 dependencies.first.create(character, persona, dependencies.second)
             }
-                .onSuccess { record -> _uiState.update { it.copy(openConversationId = record.id, openingConversation = false, message = null) } }
+                .onSuccess { record -> _uiState.update { it.copy(conversationEntry = ConversationEntry(record.id, startAtOpening = true), openingConversation = false, message = null) } }
                 .onFailure { error -> _uiState.update { it.copy(openingConversation = false, message = error.message ?: "无法创建对话") } }
         }
     }
@@ -333,7 +335,7 @@ class CharacterLibraryViewModel(
             try {
                 val repository = withContext(kotlinx.coroutines.Dispatchers.IO) { conversationRepository() }
                 check(repository.contains(conversationId)) { "这场对话已不存在" }
-                _uiState.update { it.copy(openConversationId = conversationId, openingConversation = false) }
+                _uiState.update { it.copy(conversationEntry = ConversationEntry(conversationId, startAtOpening = false), openingConversation = false) }
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (error: Exception) {
                 _uiState.update { it.copy(openingConversation = false, message = error.message ?: "无法打开对话") }
@@ -342,7 +344,7 @@ class CharacterLibraryViewModel(
     }
 
     fun consumeOpenConversation() {
-        _uiState.update { it.copy(openConversationId = null) }
+        _uiState.update { it.copy(conversationEntry = null) }
     }
 
     suspend fun replaceCover(characterId: String, openImage: () -> java.io.InputStream?) =

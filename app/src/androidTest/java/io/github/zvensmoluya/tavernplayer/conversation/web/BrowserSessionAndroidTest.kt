@@ -20,6 +20,9 @@ import io.github.zvensmoluya.tavernplayer.characters.CharacterCover
 import io.github.zvensmoluya.tavernplayer.conversation.*
 import io.github.zvensmoluya.tavernplayer.content.BrowserProgram
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
+import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance
+import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingTheme
+import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.*
@@ -268,16 +271,16 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val graph = AppGraph(context)
         val root = File(context.cacheDir, "chat-avatars-${UUID.randomUUID()}").apply { mkdirs() }
-        fun portrait(name: String, color: Int): File {
-            val bitmap = android.graphics.Bitmap.createBitmap(140, 120, android.graphics.Bitmap.Config.ARGB_8888)
+        fun portrait(name: String, color: Int, width: Int, height: Int): File {
+            val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(color)
             return File(root, name).also { file ->
                 file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
                 bitmap.recycle()
             }
         }
-        val characterImage = portrait("character.png", android.graphics.Color.RED)
-        val userImage = portrait("user.png", android.graphics.Color.BLUE)
+        val characterImage = portrait("character.png", android.graphics.Color.RED, 200, 100)
+        val userImage = portrait("user.png", android.graphics.Color.BLUE, 80, 180)
         val covers = MutableStateFlow(emptyMap<String, CharacterCover>())
         val environment = BrowserEnvironment(context, graph.browserEnvironment.images, graph.browserEnvironment.resources,
             assetFile = { _, _ -> null }, avatarFile = { characterImage }, characterCovers = covers)
@@ -289,14 +292,17 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
                 ConversationTurn(id, role, listOf(MessageVariant(id, ConversationMessage(id, role, text, id))))
             }, createdAtEpochMillis = 1, updatedAtEpochMillis = 1, executionMode = ConversationExecutionMode.BROWSER)
         val show = androidx.compose.runtime.mutableStateOf(false)
+        val appearance = androidx.compose.runtime.mutableStateOf(ReadingAppearance(ReadingTheme.NIGHT))
         val persona = androidx.compose.runtime.mutableStateOf(record.persona)
         val state = ChatUiState(conversationId = record.id, character = record.character,
             browserSnapshot = BrowserConversation.snapshot(record), executionMode = record.executionMode)
         try {
             compose.setContent {
-                WebMessageView(state.copy(persona = persona.value), environment,
-                    invoke = { _, _, _, _ -> error("Unexpected author operation") },
-                    onAction = { _, _ -> }, showChatAvatars = show.value)
+                TavernPlayerTheme(appearance.value) {
+                    WebMessageView(state.copy(persona = persona.value), environment,
+                        invoke = { _, _, _, _ -> error("Unexpected author operation") },
+                        onAction = { _, _ -> }, showChatAvatars = show.value)
+                }
             }
             val web = compose.runOnIdle { compose.activity.window.decorView.allViews.filterIsInstance<WebView>().single() }
             fun evaluate(script: String): String {
@@ -307,9 +313,18 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
                 return result.get()
             }
             compose.waitUntil(20_000) { evaluate("document.querySelectorAll('article').length") == "3" }
+            val pageColor = "getComputedStyle(document.documentElement).backgroundColor"
+            assertEquals("true", evaluate("$pageColor === 'rgb(64, 58, 55)'"))
+            evaluate("window.sameReadingPage = true")
+            compose.runOnIdle { appearance.value = ReadingAppearance(ReadingTheme.SEPIA) }
+            compose.waitUntil(10_000) { evaluate("$pageColor === 'rgb(244, 236, 216)'") == "true" }
+            assertEquals("true", evaluate("window.sameReadingPage && getComputedStyle(document.body).color === 'rgb(91, 70, 54)'"))
             val widthScript = "document.querySelector('article[data-role=user] .message-segment').getBoundingClientRect().width"
             val width = evaluate(widthScript)
             assertEquals("0", evaluate("document.querySelectorAll('header img').length"))
+            val opening = "document.querySelector('#opening-cover img')"
+            compose.waitUntil(10_000) { evaluate("$opening?.naturalWidth === 200 && $opening.classList.contains('landscape')") == "true" }
+            assertEquals("true", evaluate("$opening.getBoundingClientRect().height >= 90"))
             compose.runOnIdle { show.value = true }
             compose.waitUntil(10_000) { evaluate("Array.from(document.querySelectorAll('header img')).filter(i => i.naturalWidth > 0).length") == "2" }
             val avatar = "role => document.querySelector('article[data-role=' + role + '] header img')"
@@ -318,6 +333,8 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
             val original = evaluate("($avatar)('assistant').src")
             val cover = CharacterCover(characterImage.path, userImage.path, true)
             covers.value = mapOf("card" to cover)
+            compose.waitUntil(10_000) { evaluate("$opening?.naturalWidth === 80 && $opening.naturalHeight === 180") == "true" }
+            assertEquals("true", evaluate("$opening.getBoundingClientRect().height >= 90 && !$opening.classList.contains('landscape')"))
             compose.waitUntil(10_000) { evaluate("((img) => img('assistant')?.naturalWidth > 0 && img('assistant').src === img('user')?.src)($avatar)") == "true" }
             assertEquals(characterImage, environment.avatarFile("card"))
             covers.value = mapOf("card" to cover.copy(useCustom = false))
@@ -327,6 +344,7 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
             assertEquals("true", evaluate("document.querySelector('article[data-role=user] header').textContent.includes('USER')"))
             compose.runOnIdle { show.value = false }
             compose.waitUntil(10_000) { evaluate("document.querySelectorAll('header img').length") == "0" }
+            assertEquals("200", evaluate("$opening.naturalWidth"))
         } finally { root.deleteRecursively() }
     }
 

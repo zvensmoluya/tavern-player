@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -19,6 +20,8 @@ import io.github.zvensmoluya.tavernplayer.characters.CharacterLibraryUiState
 import io.github.zvensmoluya.tavernplayer.conversation.Persona
 import io.github.zvensmoluya.tavernplayer.conversation.sanitizeCardText
 import io.github.zvensmoluya.tavernplayer.ui.*
+import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance
+import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingThemeSheet
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -125,7 +128,9 @@ internal fun ConversationLibraryScreen(
 
 @Composable
 internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets: () -> Unit, onOpenWorldBooks: () -> Unit,
-    showChatAvatars: Boolean, onShowChatAvatars: (Boolean) -> Unit) {
+    showChatAvatars: Boolean, onShowChatAvatars: (Boolean) -> Unit,
+    appearance: ReadingAppearance, saveAppearance: suspend (ReadingAppearance) -> Unit) {
+    var showTheme by rememberSaveable { mutableStateOf(false) }
     Scaffold(topBar = { LibraryHeader("我的", "你的身份与故事偏好") }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
@@ -151,6 +156,9 @@ internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets
                 SettingsEntry("世界书库", "管理可以跨角色使用的世界书", PlayerSymbol.BOOK, "openGlobalWorldBooks", onOpenWorldBooks)
             }
             item {
+                SettingsEntry("主题配色", appearance.theme.title, PlayerSymbol.THEME, "openReadingTheme") { showTheme = true }
+            }
+            item {
                 Row(Modifier.fillMaxWidth().toggleable(value = showChatAvatars, role = Role.Switch,
                     onValueChange = onShowChatAvatars).padding(horizontal = 18.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -163,12 +171,13 @@ internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
+    if (showTheme) ReadingThemeSheet(appearance, saveAppearance, onDismiss = { showTheme = false })
 }
 
 @Composable
 private fun SettingsEntry(title: String, subtitle: String, symbol: PlayerSymbol, tag: String, onClick: () -> Unit) {
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().testTag(tag), shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface) {
+        color = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface) {
         Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             PlayerIcon(symbol)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

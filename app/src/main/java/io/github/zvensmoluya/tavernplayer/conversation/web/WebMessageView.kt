@@ -2,8 +2,8 @@ package io.github.zvensmoluya.tavernplayer.conversation.web
 
 import io.github.zvensmoluya.tavernplayer.ui.PlayerIcon
 import io.github.zvensmoluya.tavernplayer.ui.PlayerSymbol
-import android.graphics.Color
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +16,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.webkit.WebView
@@ -53,17 +55,21 @@ fun WebMessageView(
     modifier: Modifier = Modifier,
     showChatAvatars: Boolean = false,
     links: BranchLinks = BranchLinks(),
+    startAtOpening: Boolean = false,
     preparingResources: Boolean = false,
     onPreparationFinished: () -> Unit = {},
 ) {
     val resolver = LocalContext.current.contentResolver
-    val cover = if (showChatAvatars) environment?.characterCovers?.collectAsState()?.value?.get(state.character.assetId) else null
-    val avatars = key(showChatAvatars, state.conversationId, state.character.assetId, cover?.displayPath, state.persona.avatar, environment) {
+    val colors = MaterialTheme.colorScheme
+    val selectedCover = environment?.characterCovers?.collectAsState()?.value?.get(state.character.assetId)?.displayPath
+    val coverPath = remember(environment, state.character.assetId, selectedCover) {
+        selectedCover ?: environment?.avatarFile(state.character.assetId)?.path
+    }
+    val avatars = key(showChatAvatars, state.conversationId, coverPath, state.persona.avatar, environment) {
         val loaded by produceState(ChatAvatars.Empty) {
             if (showChatAvatars) value = withContext(Dispatchers.IO) {
                 ChatAvatars(buildMap {
-                    val path = cover?.displayPath ?: environment?.avatarFile(state.character.assetId)?.path
-                    resolver.chatThumbnail(path)?.let { put(MessageRole.ASSISTANT, it) }
+                    resolver.chatThumbnail(coverPath)?.let { put(MessageRole.ASSISTANT, it) }
                     resolver.chatThumbnail(state.persona.avatar)?.let { put(MessageRole.USER, it) }
                 })
             }
@@ -71,7 +77,7 @@ fun WebMessageView(
         loaded
     }
     if (state.readOnlyReason != null || environment == null) {
-        SavedMessages(state, avatars, modifier, links, onAction)
+        SavedMessages(state, avatars, modifier, links, startAtOpening, onAction)
         return
     }
 
@@ -122,15 +128,17 @@ fun WebMessageView(
                 TextButton(onClick = { restart++ }) { Text("重试加载网页") }
                 if (!showSavedText) TextButton(onClick = { showSavedText = true }) { Text("阅读已保存的文字") }
             }
-            if (showSavedText) SavedMessages(state, avatars, Modifier.fillMaxSize(), links, onAction)
+            if (showSavedText) SavedMessages(state, avatars, Modifier.fillMaxSize(), links, startAtOpening, onAction)
             else AndroidView(
                 modifier = Modifier.fillMaxSize().testTag("webChatContent"),
                 factory = { context ->
                     WebView(context).also { web ->
-                        view = web; web.setBackgroundColor(Color.TRANSPARENT)
+                        view = web
+                        web.setBackgroundColor(colors.background.toArgb())
                         val runtime = BrowserSession(web, environment, state,
                             invoke = { actor, revision, method, args -> currentInvoke(actor, revision, method, args) },
-                            uiAction = { action, id -> currentAction(action, id) }, onFailure = { failure = it })
+                            uiAction = { action, id -> currentAction(action, id) }, onFailure = { failure = it },
+                            startAtOpening = startAtOpening && restart == 0, colors = colors)
                         session = runtime
                         runCatching { runtime.start() }.onFailure {
                             failure = it.message ?: "无法启动网页消息区"
@@ -138,7 +146,10 @@ fun WebMessageView(
                         }
                     }
                 },
-                update = { session?.update(state, avatars.webSources, links) },
+                update = { web ->
+                    web.setBackgroundColor(colors.background.toArgb())
+                    session?.update(state, avatars.webSources, links, coverPath, colors)
+                },
                 onRelease = { web -> session?.release(); session = null; view = null; web.destroy() },
             )
         }
@@ -147,11 +158,16 @@ fun WebMessageView(
 
 @Composable
 private fun SavedMessages(state: ChatUiState, avatars: ChatAvatars, modifier: Modifier, links: BranchLinks,
-    onAction: (String, String?) -> Unit) {
+    startAtOpening: Boolean, onAction: (String, String?) -> Unit) {
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(state.conversationId, links.anchor) {
         val index = state.messages.indexOfFirst { it.turnId == links.anchor }
         if (index >= 0) list.scrollToItem(index)
+        else if (startAtOpening) list.scrollToItem(0)
+        else if (state.messages.isNotEmpty()) {
+            list.scrollToItem(state.messages.lastIndex)
+            list.layoutInfo.visibleItemsInfo.lastOrNull()?.let { list.scrollBy(it.size.toFloat()) }
+        }
     }
     LazyColumn(modifier, state = list, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -175,14 +191,16 @@ private fun SavedMessages(state: ChatUiState, avatars: ChatAvatars, modifier: Mo
                             Image(it.asImageBitmap(), contentDescription = null, Modifier.size(24.dp).clip(CircleShape))
                         }
                         Text(item.message.authorName, style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            color = if (item.message.role == MessageRole.ASSISTANT) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant)
                         if (state.readOnlyReason == null && item.message.role != MessageRole.SYSTEM) {
                             IconButton(enabled = !state.busy, onClick = { onAction("edit", item.message.id) }) {
                                 PlayerIcon(PlayerSymbol.EDIT, "编辑消息", Modifier.size(16.dp))
                             }
                         }
                     }
-                    Text(item.message.content, style = MaterialTheme.typography.bodyLarge)
+                    Text(item.message.content, style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Serif,
+                        color = MaterialTheme.colorScheme.onBackground)
                 }
             }
             if (origin?.rewritten == false) Origin()

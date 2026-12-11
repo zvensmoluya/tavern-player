@@ -13,6 +13,13 @@ function main() {
   let sequence = 0, disposed = false, viewportHeight = Number(config.viewportHeight) || 800;
   let staticReady = false, staticHead = null, staticHtml = config.html, renderedStaticHtml = null;
   let stopSizeObserver = null, lastReportedHeight = null;
+  function refreshPalette(version) {
+    // Streaming patches clone staticHead. Keep its palette URL in step with the live document.
+    for (const head of [document.head, staticHead, page.contentDocument?.head]) {
+      const link = head?.querySelector('link[data-player-palette]');
+      if (link) link.href = location.origin + '/web/palette.css?v=' + version;
+    }
+  }
   const send = data => window.parent.postMessage({ ...data, channel: 'player-frame', epoch: config.epoch }, config.rootOrigin);
   function notify(level, message) {
     if (level === 'error') { document.getElementById('error').textContent = String(message); measure(); }
@@ -25,7 +32,8 @@ function main() {
     window.addEventListener('message', async event => {
       if (event.source !== window.parent || event.origin !== config.rootOrigin || event.data?.epoch !== config.epoch) return;
       const data = event.data;
-      if (data.type === 'snapshot') session.receive(data.snapshot);
+      if (data.type === 'appearance') refreshPalette(data.version);
+      else if (data.type === 'snapshot') session.receive(data.snapshot);
       else if (data.type === 'delta') session.receiveDelta(data);
       else if (data.type === 'command-result') session.completeRequest(data);
       else if (data.type === 'dispose-owner') session.disposeFrame(data.token, data.accepted);
@@ -153,6 +161,8 @@ function main() {
       host.dispose();
     } else if (data.type === 'viewport') {
       applyViewport(Number(data.height));
+    } else if (data.type === 'appearance') {
+      refreshPalette(data.version);
     } else if (data.type === 'static-update' && config.kind === 'static' && !disposed) {
       if (typeof data.html !== 'string' || data.html.length > 2 * 1024 * 1024) return;
       staticHtml = data.html; renderStatic();
@@ -168,6 +178,7 @@ function main() {
   const origin = location.origin;
   const libraries = config.kind === 'static' ? '' : ['jquery', 'lodash', 'vue', 'vue-router', 'libraries'].map(name => `<script src="${origin}/web/${name}.js"></script>`).join('');
   // 正文排版基线由主壳与 static 帧共用；作者文档里更靠后的样式仍然覆盖它。
+  const palette = `<link data-player-palette rel="stylesheet" href="${origin}/web/palette.css">`;
   const baseline = config.kind === 'static' ? `<link rel="stylesheet" href="${origin}/web/message.css">` : '';
   // A growing document briefly overflows before measure() runs. Android WebView may
   // take its viewport scrollbar style from body. Leave component scrollbars alone,
@@ -176,9 +187,9 @@ function main() {
     :root{scrollbar-width:none!important}
     :root::-webkit-scrollbar,:root body::-webkit-scrollbar{width:0!important}
   }`;
-  const prefix = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">' + libraries + baseline +
+  const prefix = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">' + palette + libraries + baseline +
     '<script>parent.PlayerFrame.install(window);</script>' +
-    `<style>html{color-scheme:light dark}:root{--player-frame-vh:${viewportHeight / 100}px}body{margin:0;overflow-wrap:anywhere}img{max-width:100%;height:auto}${autoHeightStyle}</style>`;
+    `<style>:root{--player-frame-vh:${viewportHeight / 100}px}body{margin:0;overflow-wrap:anywhere}img{max-width:100%;height:auto}${autoHeightStyle}</style>`;
   if (config.kind === 'script') {
     // Module strings can contain entire HTML documents. Never search the JS for a head or rewrite its CSS.
     const stopSurface = observeScriptSurface(rects => send({ type: 'script-surface', rects }));
@@ -190,7 +201,7 @@ function main() {
   }
   let html = config.html;
   // Static content enters through the same sanitized patch path at startup and during streaming.
-  if (config.kind === 'static') html = '<body></body>';
+  if (config.kind === 'static') html = '<html data-player-reading><head></head><body></body></html>';
   // Match the source renderer's viewport-height correction without touching JavaScript strings.
   // 折算结果引用变量而不是固定 px，键盘改变可见高度后作者布局随之伸缩。
   html = correctViewport(html);

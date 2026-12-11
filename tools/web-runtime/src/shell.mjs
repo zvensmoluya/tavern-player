@@ -6,10 +6,13 @@ import { applyDisplayChanges } from './displayed-message.mjs';
 import { MAX_FRAME_HEIGHT } from './resize-observer.mjs';
 
 const messagesNode = document.getElementById('messages'), actionsNode = document.getElementById('actions');
+const cover = document.getElementById('opening-cover');
 const pending = new Map(), frames = new Map(), rows = new Map(), scriptFrames = new Map(), eventAcks = new Map();
 let sequence = 0, epoch = null, snapshot = null, flags = {}, shown = 50, programKey = '', following = true, previousBottom = 0;
 let measuredViewportHeight = window.innerHeight;
 let observedScrollY = window.scrollY;
+let readingOpening = false;
+let readingStyleVersion = 0;
 let renderQueue = Promise.resolve(), coordinator = null, factSnapshot = null;
 let historyPending = false;
 const receivedDuringGeneration = new Set();
@@ -83,15 +86,22 @@ function followBottom() {
   requestAnimationFrame(() => { if (following && !focusInFrame()) bottom(); });
 }
 // 视口变化时 scroll 可能晚于 resize 到达，贴底判定只能对比变化前记录的几何。
-function recordBottom() { previousBottom = document.documentElement.scrollHeight - measuredViewportHeight; }
+function updateBottomButton() {
+  const onlyGreeting = readingOpening && snapshot?.messages.length === 1;
+  document.getElementById('bottom').hidden = onlyGreeting || following || (historyEnd === null && previousBottom <= window.scrollY + 1);
+}
+function recordBottom() {
+  previousBottom = document.documentElement.scrollHeight - measuredViewportHeight;
+  updateBottomButton();
+}
 const focusInFrame = () => document.activeElement?.tagName === 'IFRAME';
 window.addEventListener('resize', () => {
   // 键盘弹出会改变视口而不产生滚动，读者原本是否在底部要用变化前的偏移判断。
   const wasFollowing = following && window.scrollY >= previousBottom - 80;
-  following = historyEnd === null && (wasFollowing || document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 80);
+  if (following) following = historyEnd === null && (wasFollowing || document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 80);
   measuredViewportHeight = window.innerHeight;
+  sizeOpeningCover();
   recordBottom();
-  document.getElementById('bottom').hidden = following;
   for (const frame of frames.values()) if (frame.kind !== 'script') post(frame, { type: 'viewport', height: window.innerHeight });
   if (following && !focusInFrame()) followBottom();
 }, { passive: true });
@@ -105,10 +115,12 @@ window.addEventListener('scroll', () => {
   // Even a small upward movement leaves follow mode before the next streaming update.
   if (window.scrollY < observedScrollY) following = false;
   else if (window.scrollY > observedScrollY) following = historyEnd === null && atBottom;
+  if (following) readingOpening = false;
   observedScrollY = window.scrollY;
-  document.getElementById('bottom').hidden = following;
+  updateBottomButton();
 }, { passive: true });
 document.getElementById('bottom').onclick = () => {
+  readingOpening = false;
   following = true;
   if (historyEnd === null) bottom();
   else {
@@ -116,6 +128,27 @@ document.getElementById('bottom').onclick = () => {
     renderQueue = renderQueue.then(() => render()).then(bottom);
   }
 };
+
+function sizeOpeningCover() {
+  // In an embedded Android WebView, CSS vh can be zero even after the native view is measured.
+  if (window.innerHeight > 0) cover.style.setProperty('--cover-height-limit', `${Math.round(window.innerHeight * .3)}px`);
+}
+function renderOpeningCover(source) {
+  if (source === (cover.dataset.source ?? null)) return;
+  cover.replaceChildren();
+  cover.style.removeProperty('--cover-art');
+  cover.hidden = !source;
+  if (!source) { delete cover.dataset.source; return; }
+  sizeOpeningCover();
+  cover.dataset.source = source;
+  const image = document.createElement('img');
+  image.alt = '角色卡面';
+  image.onload = () => { image.classList.toggle('landscape', image.naturalWidth >= image.naturalHeight * 1.5); };
+  image.onerror = () => { if (cover.firstChild === image) { cover.hidden = true; recordBottom(); } };
+  cover.append(image);
+  image.src = source;
+  cover.style.setProperty('--cover-art', 'url("' + image.src + '")');
+}
 document.getElementById('later').onclick = () => {
   const end = endOfWindow(), next = Math.min(end + 50, snapshot.messages.length);
   shown += next - end;
@@ -402,6 +435,7 @@ async function render() {
     shown = 50; following = false;
   }
   const end = endOfWindow();
+  renderOpeningCover(end <= shown ? flags.openingCover ?? null : null);
   const visible = snapshot.messages.slice(Math.max(0, end - shown), end), ids = new Set(visible.map(m => m.turnId));
   for (const [id, row] of rows) if (!ids.has(id)) { row.frames.forEach(dispose); row.element.remove(); rows.delete(id); }
   for (const [position, message] of visible.entries()) {
@@ -430,7 +464,10 @@ async function render() {
   }
   if (flags.regenerateAvailable) actionsNode.append(button('重新生成', () => ui('regenerate'), turnBusy));
   if (anchor) {
-    if (target >= 0) rows.get(anchor)?.element.scrollIntoView({ block: 'start' });
+    if (target >= 0) {
+      rows.get(anchor)?.element.scrollIntoView({ block: 'start' });
+      observedScrollY = window.scrollY;
+    }
     else notice('原消息已移除');
     document.getElementById('bottom').hidden = following;
     lastAnchor = anchor;
@@ -503,6 +540,7 @@ window.addEventListener('message', async event => {
     }
   } else if (data.type === 'loaded') {
     frame.loaded = true;
+    if (readingStyleVersion) post(frame, { type: 'appearance', version: readingStyleVersion });
     if (frame.kind === 'session') { post(frame, { type: 'snapshot', snapshot }); frame.onLoaded?.(); return; }
     if (frame.kind === 'static') post(frame, { type: 'static-update', html: frame.staticHtml, version: frame.staticVersion });
     else frame.onLoaded?.();
@@ -553,8 +591,12 @@ window.addEventListener('message', async event => {
 
 async function apply(packet) {
   const previous = snapshot, oldFlags = flags;
-  if (packet.epoch !== epoch) {
+  const entered = packet.epoch !== epoch;
+  if (entered) {
     epoch = packet.epoch; shown = 50; historyEnd = null; lastAnchor = null; programKey = '';
+    readingOpening = !!packet.flags.startAtOpening && !packet.flags.anchor;
+    following = !readingOpening;
+    if (readingOpening) { window.scrollTo(0, 0); observedScrollY = window.scrollY; }
     // 换 epoch 后旧行不再属于当前会话，整行移除，不能只留下悬挂的帧与节点。
     for (const row of rows.values()) { row.frames.forEach(dispose); row.element.remove(); }
     rows.clear();
@@ -569,7 +611,12 @@ async function apply(packet) {
     }
     snapshot = { ...snapshot, ...packet.changes, messages: ordered };
   } else snapshot = packet.snapshot;
-  if (historyEnd === null && previous && snapshot.messages.length > previous.messages.length)
+  if (entered && readingOpening && snapshot.messages.length > shown) historyEnd = shown;
+  if (!entered && previous && readingOpening && snapshot.messages.length > previous.messages.length &&
+      snapshot.messages.slice(previous.messages.length).some(message => message.role === 'user')) {
+    readingOpening = false; following = true; historyEnd = null;
+  }
+  if (!entered && historyEnd === null && previous && snapshot.messages.length > previous.messages.length)
     shown += snapshot.messages.length - previous.messages.length;
   const avatarsChanged = packet.avatars !== undefined;
   if (avatarsChanged || packet.type === 'snapshot') chatAvatars = packet.avatars ?? {};
@@ -598,6 +645,13 @@ async function apply(packet) {
 }
 globalThis.Player = {
   receive(packet) {
+    if (packet.type === 'appearance') {
+      if (packet.version === readingStyleVersion) return;
+      readingStyleVersion = packet.version;
+      document.getElementById('reading-style').href = '/web/palette.css?v=' + readingStyleVersion;
+      for (const frame of frames.values()) if (frame.loaded) post(frame, packet);
+      return;
+    }
     if (packet.type === 'fatal') {
       notice(packet.message);
       if (coordinator) post(coordinator, { type: 'fatal', message: packet.message });

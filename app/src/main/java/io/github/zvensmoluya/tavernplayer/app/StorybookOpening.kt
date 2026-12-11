@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,8 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.random.Random
 
-private val Paper = Color(0xFFF8F7F3)
-private val Ink = Color(0xFF655E58)
 private val Sage = Color(0xFF8B9E8B)
 private val Rose = Color(0xFFD5ACB1)
 private val Blue = Color(0xFF9EAFBF)
@@ -61,15 +60,17 @@ private fun StorybookOpening() {
 
 @Composable
 private fun StorybookPage(reveal: Float, star: Float) {
+    val paper = MaterialTheme.colorScheme.background
+    val ink = MaterialTheme.colorScheme.onSurfaceVariant
     BoxWithConstraints(
         Modifier.fillMaxSize().testTag("storybookOpening").drawWithCache {
             // Fixed seed and bounded geometry: no bitmap decode, per-frame noise or blur passes.
             val random = Random(24)
             val fibers = List(650) { Offset(random.nextFloat() * size.width, random.nextFloat() * size.height) }
             onDrawBehind {
-                drawRect(Paper)
+                drawRect(paper)
                 fibers.forEachIndexed { index, point ->
-                    drawLine(Ink.copy(alpha = 0.045f), point,
+                    drawLine(ink.copy(alpha = 0.045f), point,
                         point + Offset((1 + index % 4) * density, density * 0.3f), density * 0.5f)
                 }
                 drawCircle(Rose.copy(alpha = 0.045f), size.minDimension * 0.46f,
@@ -140,17 +141,17 @@ private fun StorybookPage(reveal: Float, star: Float) {
             Spacer(Modifier.height(if (compact) 10.dp else 22.dp))
             Text(
                 "Tavern Player", fontFamily = FontFamily.Serif, fontSize = 32.sp,
-                letterSpacing = 1.sp, color = Ink, textAlign = TextAlign.Center,
+                letterSpacing = 1.sp, color = ink, textAlign = TextAlign.Center,
                 modifier = Modifier.drawWithCache {
                     onDrawWithContent { clipRect(right = size.width * reveal) { this@onDrawWithContent.drawContent() } }
                 },
             )
             Spacer(Modifier.height(14.dp))
-            Text("每一次相遇，都是故事的第一页", color = Ink.copy(alpha = 0.75f),
+            Text("每一次相遇，都是故事的第一页", color = ink.copy(alpha = 0.75f),
                 fontSize = 13.sp, letterSpacing = 1.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.graphicsLayer { alpha = reveal })
             Spacer(Modifier.height(if (compact) 20.dp else 40.dp))
-            Text("正在翻开故事…", color = Ink, fontSize = 12.sp,
+            Text("正在翻开故事…", color = ink, fontSize = 12.sp,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
     }

@@ -3,6 +3,7 @@ package io.github.zvensmoluya.tavernplayer.conversation
 import androidx.activity.compose.BackHandler
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
@@ -46,6 +50,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import io.github.zvensmoluya.tavernplayer.ui.ScrollableBottomSheet
@@ -65,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -98,6 +104,7 @@ fun ChatRoute(
     conversationTitle: String? = null,
     links: BranchLinks = BranchLinks(),
     onVisit: (String, String, String) -> Unit = { _, _, _ -> },
+    startAtOpening: Boolean = false,
     focusInput: Boolean = false,
     onFocused: () -> Unit = {},
 ) {
@@ -106,7 +113,7 @@ fun ChatRoute(
     ChatScreen(
         state = state,
         conversationTitle = conversationTitle ?: state.character.name,
-        links = links, focusInput = focusInput, onFocused = onFocused,
+        links = links, focusInput = focusInput, onFocused = onFocused, startAtOpening = startAtOpening,
         presets = presetState.presets,
         showChatAvatars = showChatAvatars,
         browserEnvironment = viewModel.browserEnvironment,
@@ -182,6 +189,7 @@ fun ChatScreen(
     showChatAvatars: Boolean = false,
     conversationTitle: String = state.character.name,
     links: BranchLinks = BranchLinks(),
+    startAtOpening: Boolean = false,
     focusInput: Boolean = false,
     onFocused: () -> Unit = {},
 ) {
@@ -204,22 +212,36 @@ fun ChatScreen(
             requestedConnection = null
         }
     }
+    val colors = MaterialTheme.colorScheme
     Scaffold(
         snackbarHost = { SnackbarHost(modelFeedback) },
         topBar = {
             TopAppBar(
+                expandedHeight = 52.dp,
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface,
+                    actionIconContentColor = colors.onSurfaceVariant),
+                modifier = Modifier.drawWithContent {
+                    drawContent()
+                    val y = size.height - 0.5f
+                    drawLine(colors.outlineVariant, Offset(0f, y), Offset(size.width, y))
+                },
                 title = {
-                    Text(state.character.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(state.character.name, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 navigationIcon = {
-                    TextButton(
+                    IconButton(
                         modifier = Modifier.testTag("backToCharacter"),
                         enabled = !state.busy,
                         onClick = actions.back,
-                    ) { Text("返回") }
+                    ) { PlayerIcon(PlayerSymbol.BACK, "返回") }
                 },
                 actions = {
-                    TextButton(modifier = Modifier.testTag("openWorldBook"), onClick = { worldBookVisible = true }) { Text("世界书", maxLines = 1) }
+                    TextButton(modifier = Modifier.testTag("openWorldBook"), onClick = { worldBookVisible = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        PlayerIcon(PlayerSymbol.BOOK, modifier = Modifier.size(17.dp))
+                        Text("世界书", modifier = Modifier.padding(start = 5.dp), maxLines = 1)
+                    }
                     Box {
                         IconButton(onClick = { moreMenu = true }, modifier = Modifier.testTag("chatMore")) {
                             PlayerIcon(PlayerSymbol.MORE, description = "更多")
@@ -264,7 +286,8 @@ fun ChatScreen(
         },
         bottomBar = {
             // 输入栏在这里自己让开底部系统栏与键盘：底部条被抬高，Scaffold 随之把消息区（WebView）压缩到键盘之上。
-            Column(modifier = Modifier.windowInsetsPadding(bottomBarInsets)) {
+            Column(modifier = Modifier.background(colors.surface).windowInsetsPadding(bottomBarInsets)) {
+                HorizontalDivider(color = colors.outlineVariant)
                 if (state.storageFailed) {
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("对话尚未保存", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
@@ -279,6 +302,7 @@ fun ChatScreen(
     ) { padding ->
         io.github.zvensmoluya.tavernplayer.conversation.web.WebMessageView(state, browserEnvironment, browserInvoke,
             showChatAvatars = showChatAvatars,
+            startAtOpening = startAtOpening,
             links = links,
             preparingResources = preparingResources,
             onPreparationFinished = { preparingResources = false },
@@ -491,13 +515,20 @@ private fun ChatComposer(state: ChatUiState, actions: ChatScreenActions, focusIn
                 onValueChange = actions.updateInput,
                 modifier = Modifier.weight(1f).focusRequester(focus).testTag("chatInput"),
                 enabled = !state.busy,
-                label = { Text("说点什么") },
+                placeholder = { Text("说点什么") },
+                shape = MaterialTheme.shapes.medium,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
                 minLines = 1,
                 maxLines = 5,
             )
             if (state.generationPhase != GenerationPhase.IDLE) {
                 OutlinedButton(
                     modifier = Modifier.testTag("cancelGeneration"),
+                    shape = MaterialTheme.shapes.medium,
                     onClick = actions.cancel,
                     enabled = state.generationPhase == GenerationPhase.ACTIVE,
                 ) {
@@ -510,6 +541,7 @@ private fun ChatComposer(state: ChatUiState, actions: ChatScreenActions, focusIn
             } else {
                 Button(
                     modifier = Modifier.testTag("sendMessage"),
+                    shape = MaterialTheme.shapes.medium,
                     enabled = state.input.isNotBlank() && state.canRequestTurn,
                     onClick = actions.send,
                 ) { Text("发送") }

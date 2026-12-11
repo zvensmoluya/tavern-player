@@ -9,12 +9,12 @@ const message = (display, index) => ({ id: 'm' + index, turnId: 't' + index, var
   role: 'assistant', status: 'COMPLETE', message: display, display, data: {}, extra: {}, swipes: [display], swipes_data: [{}], swipes_info: [{}], swipe_id: 0, is_hidden: false, reasoning: [] });
 
 // Host stand-in: the shell only reaches native through PlayerBridge, answered here by a binding.
-async function open(browser, viewport, displays, presetScripts = []) {
+async function open(browser, viewport, displays, presetScripts = [], entryFlags = {}) {
   const page = await browser.newPage({ viewport });
   const frames = new Map(); let serial = 0;
   let snapshot = { conversationId: 'c', revision: 'r0', chatVariables: {}, scriptVariables: {}, draft: '', mvu: null, worldbooks: [],
     program: { sources: [] }, presetProgram: { sources: presetScripts }, presetHash: 'preset', messages: displays.map(message) };
-  const flags = { busy: false, running: false };
+  const flags = { busy: false, running: false, ...entryFlags };
   await page.exposeBinding('_testPost', async (_, raw) => {
     const req = JSON.parse(raw); let result = null;
     if (req.method === 'ready') await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags });
@@ -59,6 +59,42 @@ async function authorFrame(page, selector) {
   }
   throw new Error('Author frame with ' + selector + ' not found');
 }
+
+test('a new chat holds the opening through delayed layout until the player speaks', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const portrait = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="180" height="360"/>').toString('base64');
+    const { page, push } = await open(browser, { width: 390, height: 660 },
+      [card('<body><div id="opening-panel" style="height:24px">Opening line</div></body>')], [], { startAtOpening: true, openingCover: portrait });
+    const author = await authorFrame(page, '#opening-panel');
+    await page.waitForFunction(() => document.querySelector('#opening-cover img')?.naturalHeight === 360);
+    const cover = page.locator('#opening-cover');
+    assert.equal(await cover.evaluate(node => node.offsetHeight), 180);
+    assert.equal(await cover.evaluate(node => node.offsetWidth), 390);
+    assert.equal(await cover.locator('img').evaluate(image => getComputedStyle(image).objectFit), 'contain');
+    assert.ok(await page.locator('article header').evaluate(node => node.getBoundingClientRect().bottom < innerHeight));
+    await page.setViewportSize({ width: 390, height: 430 });
+    const grow = async height => {
+      await author.evaluate(h => { document.getElementById('opening-panel').style.height = h + 'px'; }, height);
+      await page.waitForFunction(h => document.querySelector('article iframe')?.offsetHeight >= h, height);
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    };
+    await grow(1200);
+    assert.equal(await page.evaluate(() => scrollY), 0);
+    assert.equal(await page.locator('#bottom').isVisible(), false);
+    await page.evaluate(() => window.scrollBy(0, 160));
+    await grow(1600);
+    assert.equal(await page.evaluate(() => scrollY), 160);
+    await push({ ...message('My reply', 1), role: 'user' });
+    await page.waitForFunction(() => document.querySelector('article[data-role=user]') &&
+      document.documentElement.scrollHeight - scrollY - innerHeight < 2);
+    assert.ok(await cover.evaluate(node => node.getBoundingClientRect().bottom < 0));
+
+    const { page: resumed } = await open(browser, { width: 390, height: 430 }, ['Earlier paragraph.\n\n'.repeat(90)]);
+    await resumed.waitForFunction(() => scrollY > 0 && document.documentElement.scrollHeight - scrollY - innerHeight < 2);
+    assert.equal(await resumed.locator('#opening-cover').isVisible(), false);
+  } finally { await browser.close(); }
+});
 
 test('collapsed streaming reasoning lets the reader leave the bottom in small steps', async () => {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
@@ -243,6 +279,54 @@ test('keyboard-sized viewports keep the reader anchored and defer to focused aut
     await page.waitForFunction(() => document.activeElement?.tagName !== 'IFRAME');
     await push(message(tall(5), 4));
     await page.waitForFunction(() => document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 80);
+  } finally { await browser.close(); }
+});
+
+test('a background script leaves chat text visible in both color schemes', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const { page } = await open(browser, { width: 360, height: 615 }, ['The opening paragraph.'],
+      [{ id: 'background', enabled: true, sha256: 'one', content: 'void 0', buttons: [] }]);
+    await page.frameLocator('.script-surface').locator('#page[hidden]').waitFor({ state: 'attached' });
+    const paragraph = page.getByText('The opening paragraph.', { exact: true });
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      const displayed = await paragraph.screenshot();
+      const unobstructed = await paragraph.screenshot({ style: 'iframe.script-surface { opacity: 0 !important; }' });
+      assert.ok(displayed.equals(unobstructed), `The script frame covered the ${colorScheme} paragraph`);
+    }
+  } finally { await browser.close(); }
+});
+
+test('a fixed reading palette reaches static text without restarting frames or obscuring the shell', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const { page } = await open(browser, { width: 420, height: 660 }, ['Opening paragraph.',
+      '<style>#author-ink {color:rgb(12,34,56)}</style><p id="baseline-ink">Static text</p><p id="author-ink">Author ink</p>'],
+      [{ id: 'background', enabled: true, sha256: 'one', content: 'void 0', buttons: [] }]);
+    const staticFrame = await authorFrame(page, '#baseline-ink');
+    await staticFrame.evaluate(() => { window.frameMarker = 'original'; });
+    await page.frameLocator('.script-surface').locator('#page[hidden]').waitFor({ state: 'attached' });
+    const css = await readFile('build/app-assets/web/palette.css', 'utf8');
+    const palettes = [
+      { mode: 'dark', os: 'light', paper: 'rgb(64, 58, 55)', ink: 'rgb(221, 210, 196)' },
+      { mode: 'light', os: 'dark', paper: 'rgb(244, 236, 216)', ink: 'rgb(91, 70, 54)' },
+    ];
+    await page.route(/\/web\/palette\.css\?v=/, route => {
+      const { mode, paper, ink } = palettes[Number(new URL(route.request().url()).searchParams.get('v')) - 1];
+      return route.fulfill({ contentType: 'text/css', body: css + `\nhtml{color-scheme:${mode}}:root[data-player-reading]{--paper:${paper};--ink:${ink}}` });
+    });
+    const paragraph = page.getByText('Opening paragraph.', { exact: true });
+    for (const [index, palette] of palettes.entries()) {
+      await page.emulateMedia({ colorScheme: palette.os });
+      await page.evaluate(version => Player.receive({ type: 'appearance', version }), index + 1);
+      await page.waitForFunction(paper => getComputedStyle(document.documentElement).backgroundColor === paper, palette.paper);
+      await staticFrame.waitForFunction(ink => getComputedStyle(document.querySelector('#baseline-ink')).color === ink, palette.ink);
+      assert.equal(await staticFrame.evaluate(() => window.frameMarker), 'original');
+      assert.equal(await staticFrame.locator('#author-ink').evaluate(node => getComputedStyle(node).color), 'rgb(12, 34, 56)');
+      const visible = await paragraph.screenshot();
+      assert.ok(visible.equals(await paragraph.screenshot({ style: 'iframe.script-surface { opacity: 0 !important; }' })));
+    }
   } finally { await browser.close(); }
 });
 

@@ -36,31 +36,31 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import io.github.zvensmoluya.tavernplayer.conversation.WorldBookEntryMode
+import io.github.zvensmoluya.tavernplayer.ui.theme.darkReadingSurface
 
-/** 本模块的纸面、墨色与操作色，不改变其他页面的主题。 */
 internal object ReaderColors {
-    val Paper = Color(0xFFFAF9F6)
-    val Sheet = Color(0xFFFFFFFF)
-    val Ink = Color(0xFF263A32)
-    val Muted = Color(0xFF6F786F)
-    val Line = Color(0xFFE4E7DF)
-    val Accent = Color(0xFF326451)
-    val Soft = Color(0xFFEBF0E9)
-    val Amber = Color(0xFF815C24)
-    val AmberSoft = Color(0xFFF5EEDC)
+    val Paper @Composable get() = MaterialTheme.colorScheme.background
+    val Sheet @Composable get() = MaterialTheme.colorScheme.surface
+    val Ink @Composable get() = MaterialTheme.colorScheme.onSurface
+    val Muted @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+    val Line @Composable get() = MaterialTheme.colorScheme.outlineVariant
+    val Accent @Composable get() = MaterialTheme.colorScheme.primary
+    val Soft @Composable get() = MaterialTheme.colorScheme.primaryContainer
+    val Amber @Composable get() = MaterialTheme.colorScheme.tertiary
+    val AmberSoft @Composable get() = MaterialTheme.colorScheme.tertiaryContainer
 }
 
 @Composable
 internal fun ReaderSystemBars() {
     val view = LocalView.current
-    DisposableEffect(view) {
-        // 全屏 Dialog 有独立窗口，不继承 Activity 的浅色系统栏配置。
+    val light = !MaterialTheme.colorScheme.darkReadingSurface
+    DisposableEffect(view, light) {
         val window = (view.parent as? DialogWindowProvider)?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         val previousStatus = controller?.isAppearanceLightStatusBars
         val previousNavigation = controller?.isAppearanceLightNavigationBars
-        controller?.isAppearanceLightStatusBars = true
-        controller?.isAppearanceLightNavigationBars = true
+        controller?.isAppearanceLightStatusBars = light
+        controller?.isAppearanceLightNavigationBars = light
         onDispose {
             controller?.let {
                 if (previousStatus != null) it.isAppearanceLightStatusBars = previousStatus

@@ -12,6 +12,8 @@ import io.github.zvensmoluya.tavernplayer.characters.*
 import io.github.zvensmoluya.tavernplayer.content.CharacterAsset
 import io.github.zvensmoluya.tavernplayer.conversation.storage.ConversationSummary
 import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
+import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance
+import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingTheme
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Rule
@@ -94,10 +96,12 @@ class HomeScreensTest {
     @Test fun `my screen exposes persona presets and world books`() {
         var persona = 0; var presets = 0; var books = 0
         var showAvatars by mutableStateOf(false)
+        var appearance by mutableStateOf(ReadingAppearance())
         compose.setContent { TavernPlayerTheme {
             rootView = LocalView.current
             HomeScaffold(AppSurface.MY, onNavigate = {}) {
-                MyScreen(CharacterLibraryUiState().persona, { persona++ }, { presets++ }, { books++ }, showAvatars) { showAvatars = it }
+                MyScreen(CharacterLibraryUiState().persona, { persona++ }, { presets++ }, { books++ }, showAvatars,
+                    { showAvatars = it }, appearance) { appearance = it }
             }
         } }
         compose.onNodeWithTag("openPersona").performClick()
@@ -106,6 +110,15 @@ class HomeScreensTest {
         assertEquals(listOf(1, 1, 1), listOf(persona, presets, books))
         compose.onNodeWithText("显示聊天头像").assertIsOff().performClick()
         compose.onNodeWithText("显示聊天头像").assertIsOn()
+        compose.onNodeWithTag("openReadingTheme").performClick()
+        compose.onNodeWithText("纸色").performClick()
+        compose.onNodeWithText("自定义").performClick()
+        compose.onNodeWithTag("themeHex").assertTextContains("#F4ECD8").performTextReplacement("#123")
+        compose.onNodeWithTag("applyTheme").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("底色 #DFE9E1").performClick()
+        compose.onNodeWithTag("applyTheme").performClick()
+        compose.runOnIdle { assertEquals(ReadingTheme.CUSTOM, appearance.theme) }
+        compose.onNodeWithText("自定义").assertIsDisplayed()
         capture("my")
     }
 

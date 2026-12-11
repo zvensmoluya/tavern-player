@@ -142,6 +142,10 @@ class CharacterLibraryViewModelTest {
 
         assertEquals("小舟", conversation.persona.name)
         assertEquals("喜欢雨夜。", conversation.persona.description)
+        assertEquals(ConversationEntry(summary.id, true), harness.viewModel.uiState.first { it.conversationEntry != null }.conversationEntry)
+        harness.viewModel.consumeOpenConversation()
+        harness.viewModel.openConversation(summary.id)
+        assertEquals(ConversationEntry(summary.id, false), harness.viewModel.uiState.first { it.conversationEntry != null }.conversationEntry)
     }
 
     @Test

@@ -1,7 +1,15 @@
 package io.github.zvensmoluya.tavernplayer.characters
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.PreferencesSerializer
+import androidx.datastore.core.okio.OkioStorage
+import androidx.compose.ui.graphics.Color
+import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance
+import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingColors
+import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingTheme
 import java.io.File
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
@@ -30,10 +38,27 @@ class CharacterLibraryPreferencesTest {
         withStore(file) { assertEquals(true, showChatAvatars.first()) }
     }
 
+    @Test fun `appearance defaults to system and keeps custom colors across presets and restarts`() = runBlocking {
+        val file = File(temporary.newFolder(), "ui.preferences_pb")
+        val custom = ReadingColors(Color(0xFF303A38), Color(0xFFD5E3DC), Color(0xFFC9A8BD))
+        withStore(file) {
+            assertEquals(ReadingAppearance(), appearance.first())
+            setAppearance(ReadingAppearance(ReadingTheme.CUSTOM, custom))
+        }
+        withStore(file) {
+            val saved = appearance.first()
+            assertEquals(ReadingAppearance(ReadingTheme.CUSTOM, custom), saved)
+            setAppearance(saved.copy(theme = ReadingTheme.NIGHT))
+        }
+        withStore(file) { assertEquals(ReadingAppearance(ReadingTheme.NIGHT, custom), appearance.first()) }
+    }
+
     private suspend fun withStore(file: File, check: suspend CharacterLibraryPreferences.() -> Unit) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            CharacterLibraryPreferences(PreferenceDataStoreFactory.create(scope = scope) { file }).check()
+            // JVM tests run on Windows too, where File.renameTo cannot replace an existing preferences file.
+            val storage = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer) { file.toOkioPath() }
+            CharacterLibraryPreferences(PreferenceDataStoreFactory.create(storage = storage, scope = scope)).check()
         } finally { scope.coroutineContext.job.cancelAndJoin() }
     }
 }

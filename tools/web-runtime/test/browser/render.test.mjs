@@ -71,7 +71,7 @@ async function rebuilt(page, created) {
   for (let i = 0; i < 200; i++) {
     const parent = page.frames().find(candidate => candidate.url() === origin + '/frame/' + token);
     for (const child of parent?.childFrames() ?? []) {
-      try { if (await child.locator('body').count()) return child; } catch {}
+      try { if (child.url() === 'about:srcdoc' && await child.locator('#slot').count()) return child; } catch {}
     }
     await new Promise(resolve => setTimeout(resolve, 20));
   }
@@ -316,9 +316,9 @@ test('a static frame keeps the shell prose baseline while author styles still wi
     const proseFrame = await authorFrame(page, 'td');
     for (let i = 0; i < 100 && !(await sampled(proseFrame)).border?.startsWith('1px'); i++) await wait(20);
     const frame = await sampled(proseFrame);
-    const shell = await page.evaluate(() => { const body = getComputedStyle(document.body);
+    const shell = await page.evaluate(() => { const body = getComputedStyle(document.querySelector('article .message-segment'));
       return { fontFamily: body.fontFamily, lineHeight: body.lineHeight, fontSize: body.fontSize }; });
-    assert.match(frame.fontFamily, /system-ui/);
+    assert.match(frame.fontFamily, /\bserif\b/);
     assert.equal(frame.fontFamily, shell.fontFamily);
     assert.equal(frame.lineHeight, shell.lineHeight);
     assert.equal(frame.fontSize, shell.fontSize);

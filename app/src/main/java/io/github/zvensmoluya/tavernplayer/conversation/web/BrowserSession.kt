@@ -1,17 +1,22 @@
 package io.github.zvensmoluya.tavernplayer.conversation.web
 
 import android.annotation.SuppressLint
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.*
+import androidx.compose.material3.ColorScheme
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import io.github.zvensmoluya.tavernplayer.conversation.*
 import io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader
+import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance
+import io.github.zvensmoluya.tavernplayer.ui.theme.readingCss
 import kotlinx.coroutines.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -23,6 +28,9 @@ class BrowserSession(
     private val invoke: suspend (BrowserActor, String, String, JsonObject) -> JsonObject,
     private val uiAction: (String, String?) -> Unit,
     private val onFailure: (String) -> Unit,
+    private val startAtOpening: Boolean = false,
+    private var colors: ColorScheme = ReadingAppearance().scheme(
+        webView.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES),
 ) {
     val epoch: String = UUID.randomUUID().toString()
     private val conversationId = requireNotNull(initial.conversationId)
@@ -37,8 +45,12 @@ class BrowserSession(
     private var failed = false
     private var updateJob: Job? = null
     private var lastSend = 0L
+    @Volatile private var readingStyle = colors.readingCss().toByteArray()
+    private var styleVersion = 0
     private var avatars = JsonObject(emptyMap())
     private var links = BranchLinks()
+    private data class OpeningCover(val file: File, val path: String = "/opening-cover/${UUID.randomUUID()}")
+    @Volatile private var openingCover: OpeningCover? = null
     private var sentAvatars: JsonObject? = null
     private var sentSnapshot: JsonObject? = null
     private var preparedPresetHash: String? = null
@@ -119,11 +131,19 @@ class BrowserSession(
         preparePreset()
     }
 
-    fun update(next: ChatUiState, chatAvatars: JsonObject = avatars, branchLinks: BranchLinks = links) {
+    fun update(next: ChatUiState, chatAvatars: JsonObject = avatars, branchLinks: BranchLinks = links,
+               coverPath: String? = openingCover?.file?.path, nextColors: ColorScheme = colors) {
         if (released || next.conversationId != conversationId) return
+        if (nextColors !== colors) {
+            colors = nextColors
+            readingStyle = colors.readingCss().toByteArray()
+            styleVersion++
+            if (ready) sendReadingStyle()
+        }
         state = next
         avatars = chatAvatars
         links = branchLinks
+        if (coverPath != openingCover?.file?.path) openingCover = coverPath?.let { OpeningCover(File(it)) }
         if (!next.running && !next.browserGenerating) preparePreset()
         updateJob?.cancel()
         val elapsed = android.os.SystemClock.uptimeMillis() - lastSend
@@ -192,6 +212,8 @@ class BrowserSession(
                 put("busy", state.busy); put("running", state.running); put("browserGenerating", state.browserGenerating)
                 put("canRequestTurn", state.canRequestTurn)
                 put("anchor", links.anchor)
+                put("startAtOpening", startAtOpening)
+                put("openingCover", openingCover?.path)
                 links.current?.branch?.let { origin ->
                     put("originTurn", origin.localTurnId)
                     put("originBefore", origin.rewritten)
@@ -220,7 +242,11 @@ class BrowserSession(
             val args = request["args"] as? JsonObject ?: JsonObject(emptyMap())
             if (method != "ready") require(request["epoch"]?.jsonPrimitive?.content == epoch) { "网页运行实例已失效" }
             val value: JsonElement = when {
-                method == "ready" -> { ready = true; sentSnapshot = null; sendSnapshot(); JsonNull }
+                method == "ready" -> {
+                    ready = true; sentSnapshot = null; sendSnapshot()
+                    if (styleVersion > 0) sendReadingStyle()
+                    JsonNull
+                }
                 method == "frame.create" -> createFrame(args)
                 method == "frame.dispose" -> {
                     val token = args["token"]?.jsonPrimitive?.content
@@ -295,12 +321,22 @@ class BrowserSession(
         require(request.method == "GET") { "网页资源仅允许 GET" }
         val uri = request.url; val origin = "${uri.scheme}://${uri.authority}"
         if (origin == ROOT_ORIGIN || origin == authorOrigin) {
+            if (origin == ROOT_ORIGIN && uri.path?.startsWith("/opening-cover/") == true) {
+                val cover = openingCover?.takeIf { it.path == uri.path }
+                val stream = try { cover?.file?.inputStream() } catch (_: java.io.FileNotFoundException) { null }
+                // Host-selected artwork is only for the player shell. The author's /avatar keeps its own source.
+                return WebResourceResponse("image/png", null, 200, "OK",
+                    mapOf("Cache-Control" to "no-store", "Cross-Origin-Resource-Policy" to "same-origin"),
+                    stream ?: ByteArrayInputStream(byteArrayOf()))
+            }
             if (uri.path == "/favicon.ico") return result("image/x-icon", ByteArray(0))
             if (uri.path?.startsWith("/web/") == true) {
                 val name = uri.path!!.removePrefix("/web/")
                 require(name in BrowserEnvironment.ASSETS && name != "parent.html")
                 val mime = when { name.endsWith(".html") -> "text/html"; name.endsWith(".css") -> "text/css"; name.endsWith(".json") -> "application/json"; else -> "application/javascript" }
-                return result(mime, environment.asset(name), csp = if (origin == ROOT_ORIGIN) shellCsp() else authorCsp())
+                val asset = environment.asset(name)
+                val bytes = if (name == "palette.css") asset + readingStyle else asset
+                return result(mime, bytes, csp = if (origin == ROOT_ORIGIN) shellCsp() else authorCsp())
             }
             if (origin == authorOrigin && uri.path?.startsWith("/frame/") == true) {
                 val frame = frames[uri.lastPathSegment] ?: error("网页实例已失效")
@@ -343,6 +379,10 @@ class BrowserSession(
             }
         }
     }
+
+    private fun sendReadingStyle() = send(buildJsonObject {
+        put("type", "appearance"); put("version", styleVersion)
+    })
 
     private fun isImageRequest(request: WebResourceRequest): Boolean {
         val destination = request.requestHeaders.entries.find { it.key.equals("Sec-Fetch-Dest", true) }?.value

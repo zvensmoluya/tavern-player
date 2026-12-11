@@ -325,7 +325,7 @@ private fun ReaderEditor(
     }
 }
 
-internal val ReaderBodyStyle = TextStyle(fontSize = 17.sp, lineHeight = 30.sp, letterSpacing = 0.2.sp, color = ReaderColors.Ink)
+internal val ReaderBodyStyle @Composable get() = TextStyle(fontSize = 17.sp, lineHeight = 30.sp, letterSpacing = 0.2.sp, color = ReaderColors.Ink)
 private sealed class ReaderTarget(val key: String) {
     class Setting(val field: CharacterSetting) : ReaderTarget("setting-${field.name}")
     class BookEntry(val bookId: String, val entryId: String, val sourceIndex: Int) : ReaderTarget("book-${bookId.length}-$bookId-$sourceIndex-$entryId")

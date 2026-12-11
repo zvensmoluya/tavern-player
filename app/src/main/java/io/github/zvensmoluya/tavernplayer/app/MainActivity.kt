@@ -1,6 +1,7 @@
 package io.github.zvensmoluya.tavernplayer.app
 
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -8,12 +9,18 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.WindowCompat
 import io.github.zvensmoluya.tavernplayer.characters.CharacterLibraryViewModel
 import io.github.zvensmoluya.tavernplayer.connections.ModelConnectionsViewModel
 import io.github.zvensmoluya.tavernplayer.conversation.ChatViewModel
 import io.github.zvensmoluya.tavernplayer.personas.PersonaViewModel
 import io.github.zvensmoluya.tavernplayer.presets.PresetViewModel
 import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
+import io.github.zvensmoluya.tavernplayer.ui.theme.darkReadingSurface
 
 class MainActivity : ComponentActivity() {
     private val graph by lazy { AppGraph(this) }
@@ -55,13 +62,27 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 键盘避让统一交给 Compose 的 WindowInsets：只有 API 30 起系统才会在关闭 decor 适配后
         // 继续派发 IME inset；更低版本保留系统的 adjustResize 收缩窗口路径，否则输入栏会被键盘盖住。
-        // 应用只有浅色配色，系统栏图标固定用深色；默认样式会按系统深色模式切白图标，在浅色背景上不可读。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         setContent {
-            TavernPlayerTheme {
+            val appearance = graph.libraryPreferences.appearance.collectAsState(initial = null).value ?: return@setContent
+            TavernPlayerTheme(appearance) {
+                val scheme = MaterialTheme.colorScheme
+                LaunchedEffect(scheme) {
+                    val paper = scheme.background.toArgb()
+                    window.setBackgroundDrawable(ColorDrawable(paper))
+                    @Suppress("DEPRECATION")
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        window.statusBarColor = paper
+                        window.navigationBarColor = paper
+                    }
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !scheme.darkReadingSurface
+                        isAppearanceLightNavigationBars = !scheme.darkReadingSurface
+                    }
+                }
                 TavernPlayerApp(
                     { chatViewModel },
                     { modelConnectionsViewModel },
@@ -69,6 +90,7 @@ class MainActivity : ComponentActivity() {
                     { presetViewModel },
                     { personaViewModel },
                     { graph.worldBookRepository },
+                    appearance, graph.libraryPreferences::setAppearance,
                 )
             }
         }
