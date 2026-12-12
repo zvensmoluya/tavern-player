@@ -77,7 +77,10 @@ sealed interface ResponsesEvent {
     data class TextDelta(val text: String, override val raw: JsonObject) : ResponsesEvent
     data class ReasoningDelta(val text: String, override val raw: JsonObject) : ResponsesEvent
     data class Usage(val usage: ResponsesUsage, override val raw: JsonObject) : ResponsesEvent
-    data class Finished(val status: String?, val responseId: String?, override val raw: JsonObject) : ResponsesEvent
+    data class Finished(val status: String?, val responseId: String?, override val raw: JsonObject) : ResponsesEvent {
+        val reason: String? get() = if (status == "incomplete")
+            raw.obj("response")?.obj("incomplete_details")?.string("reason") ?: status else status
+    }
     data class Failed(val message: String?, override val raw: JsonObject) : ResponsesEvent
     data class Lifecycle(val name: String, override val raw: JsonObject) : ResponsesEvent
     data class Unknown(override val raw: JsonObject) : ResponsesEvent
@@ -216,7 +219,9 @@ private fun parse(data: String): List<ResponsesEvent> {
             val response = raw.obj("response")
             buildList {
                 response?.obj("usage")?.let { add(ResponsesEvent.Usage(it.toUsage(), raw)) }
-                add(ResponsesEvent.Finished(response?.string("status"), response?.string("id"), raw))
+                val status = if (raw.string("type") == "response.incomplete") "incomplete"
+                    else response?.string("status") ?: "completed"
+                add(ResponsesEvent.Finished(status, response?.string("id"), raw))
             }
         }
         "response.failed", "error" -> listOf(

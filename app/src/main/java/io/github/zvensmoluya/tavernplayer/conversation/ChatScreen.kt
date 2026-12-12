@@ -89,6 +89,7 @@ data class BranchLinks(
     val parentTitle: String? = null,
     val children: List<ConversationSummary> = emptyList(),
     val anchor: String? = null,
+    val replyEntry: Int? = null,
 )
 
 @Composable
@@ -194,7 +195,7 @@ fun ChatScreen(
     onFocused: () -> Unit = {},
 ) {
     var modelPickerVisible by remember { mutableStateOf(false) }
-    BackHandler { if (!state.busy) actions.back() }
+    BackHandler { if (state.canLeave) actions.back() }
     var presetPickerVisible by remember { mutableStateOf(false) }
     var traceVisible by remember(state.conversationId) { mutableStateOf(false) }
     var moreMenu by remember(state.conversationId) { mutableStateOf(false) }
@@ -232,7 +233,7 @@ fun ChatScreen(
                 navigationIcon = {
                     IconButton(
                         modifier = Modifier.testTag("backToCharacter"),
-                        enabled = !state.busy,
+                        enabled = state.canLeave,
                         onClick = actions.back,
                     ) { PlayerIcon(PlayerSymbol.BACK, "返回") }
                 },
@@ -332,7 +333,7 @@ fun ChatScreen(
     }
     editingMessageId?.let { id ->
         state.messages.firstOrNull { it.message.id == id }?.let { target ->
-            MessageEditor(target.message, enabled = !state.busy, onDismiss = { editingMessageId = null },
+            MessageEditor(target.message, enabled = !state.busy && !state.anotherGenerating, onDismiss = { editingMessageId = null },
                 laterCount = state.messages.lastIndex - state.messages.indexOf(target),
                 otherVariants = target.variantCount - 1,
                 onRestart = { text ->
@@ -490,8 +491,8 @@ private fun ChatMenuLabel(label: String, value: String) {
 @Composable
 private fun ChatComposer(state: ChatUiState, actions: ChatScreenActions, focusInput: Boolean, onFocused: () -> Unit) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(focusInput, state.busy) {
-        if (focusInput && !state.busy) { focus.requestFocus(); onFocused() }
+    LaunchedEffect(focusInput, state.canDraft) {
+        if (focusInput && state.canDraft) { focus.requestFocus(); onFocused() }
     }
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -504,6 +505,10 @@ private fun ChatComposer(state: ChatUiState, actions: ChatScreenActions, focusIn
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        if (state.anotherGenerating) {
+            Text("另一场对话正在生成回复，可以先写草稿", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         // 发送/停止与输入框同一行：输入区最多长到 5 行，键盘占去高度时按钮也不会被挤出可见区。
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -514,8 +519,8 @@ private fun ChatComposer(state: ChatUiState, actions: ChatScreenActions, focusIn
                 value = state.input,
                 onValueChange = actions.updateInput,
                 modifier = Modifier.weight(1f).focusRequester(focus).testTag("chatInput"),
-                enabled = !state.busy,
-                placeholder = { Text("说点什么") },
+                enabled = state.canDraft,
+                placeholder = { Text(if (state.running) "写下一条消息" else "说点什么") },
                 shape = MaterialTheme.shapes.medium,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,

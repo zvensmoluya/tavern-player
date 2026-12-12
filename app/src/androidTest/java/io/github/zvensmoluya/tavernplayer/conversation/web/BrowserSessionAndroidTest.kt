@@ -419,6 +419,42 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
             compose.waitUntil(10_000) { evaluate("document.querySelectorAll('article').length").toInt() > 50 }
             evaluate("document.getElementById('bottom').click()")
             compose.waitUntil(10_000) { evaluate("document.querySelector('article:last-child').textContent.includes('Streaming 9')") == "true" }
+            val atEnd = "document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 2"
+            val atStart = "Math.abs(document.querySelector('article:last-child').getBoundingClientRect().top - 12) < 2"
+            compose.waitUntil(10_000) { evaluate(atEnd) == "true" }
+            val text = "Long answer. ".repeat(500)
+            val reply = MessageVariant("v-long", ConversationMessage("m-long", MessageRole.ASSISTANT, text, "Actor"),
+                status = PersistedMessageStatus.STREAMING)
+            val next = ConversationTurn("turn-long", MessageRole.ASSISTANT, listOf(reply))
+            record = record.copy(turns = record.turns + next)
+            val live = state(true).copy(messages = listOf(ChatMessageState(reply.message, ChatMessageStatus.STREAMING)))
+            compose.runOnUiThread { session.update(live, branchLinks = BranchLinks()) }
+            compose.waitUntil(10_000) { evaluate("document.body.innerText.includes('Long answer') && $atStart") == "true" }
+            assertEquals("false", evaluate("document.getElementById('bottom').hidden"))
+            val reading = evaluate("window.scrollBy(0, 180); window.dispatchEvent(new Event('scroll')); Math.round(scrollY)")
+            val done = reply.copy(message = reply.message.copy(content = text + "End of reply"), status = PersistedMessageStatus.COMPLETE)
+            record = record.copy(turns = record.turns.dropLast(1) + next.copy(variants = listOf(done)))
+            compose.runOnUiThread { session.update(state()) }
+            compose.waitUntil(10_000) { evaluate("document.body.innerText.includes('End of reply')") == "true" }
+            assertEquals(reading, evaluate("Math.round(scrollY)"))
+            compose.runOnUiThread { session.update(state(), branchLinks = BranchLinks(replyEntry = 1)) }
+            compose.waitUntil(10_000) { evaluate(atStart) == "true" }
+            evaluate("document.getElementById('bottom').click()")
+            compose.waitUntil(10_000) { evaluate(atEnd) == "true" }
+            assertTrue(errors.toString(), errors.isEmpty())
+            // Reopen the live reply, then finish it before the shell can send ready.
+            compose.runOnUiThread {
+                session.release()
+                web.destroy()
+                web = WebView(compose.activity)
+                compose.activity.setContentView(web)
+                session = BrowserSession(web, graph.browserEnvironment, live, { _, _, _, _ -> error("No script mutations") },
+                    { _, _ -> }, errors::add)
+                session.start()
+                session.update(state().copy(messages = listOf(ChatMessageState(done.message))))
+            }
+            compose.waitUntil(20_000) { evaluate("document.body?.innerText.includes('End of reply') && $atStart") == "true" }
+            assertTrue(errors.toString(), errors.isEmpty())
             val metrics = File(context.filesDir, "web-scroll-audit.json")
             metrics.writeText(buildJsonObject { put("initialVisible", 50); put("loadedVisible", 100); put("firstPaintMillis", firstPaintMillis);
                 put("appPssKiB", android.os.Debug.getPss()); put("readingPositionRetained", true) }.toString())

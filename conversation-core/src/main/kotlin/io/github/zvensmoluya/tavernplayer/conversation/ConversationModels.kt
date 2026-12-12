@@ -322,7 +322,10 @@ sealed interface TextExpansionResult {
 }
 
 @Serializable
-enum class PersistedMessageStatus { COMPLETE, STREAMING, INTERRUPTED, CANCELLED, ERROR }
+enum class PersistedMessageStatus { COMPLETE, STREAMING, PARTIAL, INTERRUPTED, CANCELLED, ERROR }
+
+@Serializable
+enum class ReplyIssue { OUTPUT_LIMIT, FILTERED, EARLY_END, MISSING_END, TIMEOUT, DISCONNECTED, SIZE_LIMIT, PROTOCOL, PROCESSING }
 
 @Serializable
 data class MessageVariant(
@@ -355,6 +358,7 @@ data class MessageVariant(
     val browserExtra: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
     val browserHead: ConversationRuntimeState? = null,
     val browserDisplayChanges: Map<String, String> = emptyMap(),
+    val replyIssue: ReplyIssue? = null,
 )
 
 @Serializable

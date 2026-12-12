@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,8 +45,10 @@ fun TavernPlayerApp(
     worldBookRepository: (() -> io.github.zvensmoluya.tavernplayer.worldbooks.WorldBookRepository)? = null,
     appearance: ReadingAppearance,
     saveAppearance: suspend (ReadingAppearance) -> Unit,
+    notifications: ReplyNotifications? = null,
 ) {
     val libraryState by characterLibraryViewModel.uiState.collectAsState()
+    val generatingId = notifications?.tracker?.generatingId?.collectAsState()?.value
     var surface by rememberSaveable { mutableStateOf(AppSurface.CONVERSATIONS) }
     var returnFromChat by rememberSaveable { mutableStateOf(AppSurface.CONVERSATIONS) }
     var activeConversationId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -85,6 +88,20 @@ fun TavernPlayerApp(
         surface = AppSurface.PERSONA
     }
 
+    LaunchedEffect(notifications?.pendingId, libraryState.initialLoading, libraryState.busy) {
+        val id = notifications?.pendingId ?: return@LaunchedEffect
+        if (libraryState.initialLoading || libraryState.busy) return@LaunchedEffect
+        notifications.consumed()
+        notifications.tracker.openReply(id)
+        renameId = null
+        returnFromChat = AppSurface.CONVERSATIONS
+        chatTrail = arrayListOf()
+        chatAnchor = null
+        focusInput = false
+        pendingOpeningId = null
+        activeConversationId = id
+        surface = AppSurface.CHAT
+    }
     LaunchedEffect(libraryState.conversationEntry) {
         libraryState.conversationEntry?.let { entry ->
             returnFromChat = if (surface == AppSurface.CHARACTER_DETAIL) AppSurface.CHARACTER_DETAIL else AppSurface.CONVERSATIONS
@@ -133,9 +150,10 @@ fun TavernPlayerApp(
                         libraryState, libraryState::avatarPath, characterLibraryViewModel::openConversation,
                         onOpenCharacters = { navigateHome(AppSurface.CHARACTER_LIBRARY) },
                         onRename = { renameId = it },
+                        generatingId = generatingId,
                     )
                     AppSurface.MY -> MyScreen(libraryState.persona, ::openPersona, ::openPresets, ::openWorldBooks,
-                        libraryState.showChatAvatars, characterLibraryViewModel::setShowChatAvatars, appearance, saveAppearance)
+                        libraryState.showChatAvatars, characterLibraryViewModel::setShowChatAvatars, appearance, saveAppearance, notifications)
                     AppSurface.MODELS -> ModelConnectionsRoute(viewModel = connectionsViewModel())
                     AppSurface.CHARACTER_LIBRARY -> CharacterLibraryRoute(
                         state = libraryState,
@@ -152,6 +170,7 @@ fun TavernPlayerApp(
                             CharacterDetailScreen(
                                 character = character,
                                 conversations = libraryState.conversationsFor(character.id),
+                                generatingId = generatingId,
                                 avatarPath = libraryState.avatarPath(character.id),
                                 coverMenu = {
                                     CharacterCoverMenu(character.id, character.name, libraryState.covers[character.id] ?: CharacterCover(),
@@ -308,10 +327,16 @@ private fun OpenedConversation(
         // Consume the entry once. Returning from settings or recreating the Activity resumes this chat.
         val opening = remember(conversationId) { startAtOpening }
         LaunchedEffect(conversationId) { if (opening) onOpeningShown() }
-        val links = remember(summaries, conversationId, anchor, state.character.name) {
+        val entries by viewModel.replies.replyEntries.collectAsState()
+        val replyEntry = entries[conversationId]
+        DisposableEffect(viewModel, conversationId) {
+            viewModel.replies.showConversation(conversationId)
+            onDispose { viewModel.replies.leaveConversation(conversationId) }
+        }
+        val links = remember(summaries, conversationId, anchor, state.character.name, replyEntry) {
             val current = summaries.find { it.id == conversationId }
             val parent = current?.branch?.parentId?.let { id -> summaries.find { it.id == id } }
-            BranchLinks(current, parent?.displayTitle(state.character.name), summaries.filter { it.branch?.parentId == conversationId }, anchor)
+            BranchLinks(current, parent?.displayTitle(state.character.name), summaries.filter { it.branch?.parentId == conversationId }, anchor, replyEntry)
         }
         ChatRoute(viewModel, presetViewModel(), links = links, onVisit = onVisit,
             focusInput = focusInput, onFocused = onFocused, startAtOpening = opening,

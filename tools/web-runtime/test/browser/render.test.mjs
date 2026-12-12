@@ -238,10 +238,11 @@ test('status text and the page placeholder follow the message status independent
         frames: row.querySelectorAll('iframe').length }; }),
       { status: '正在生成…', waiting: '回复完成后显示交互界面', frames: 0 });
     const expected = { CANCELLED: ['已停止', '已停止生成，交互界面未装载'], INTERRUPTED: ['生成已中断', '生成已中断，交互界面未装载'],
-      ERROR: ['生成失败', '生成失败，交互界面未装载'] };
+      ERROR: ['生成失败', '生成失败，交互界面未装载'],
+      PARTIAL: ['已达到模型输出上限', '回复不完整，交互界面未装载'] };
     for (const [status, [label, waiting]] of Object.entries(expected)) {
       const list = messages();
-      await set([{ ...list[0], status }]);
+      await set([{ ...list[0], status, replyNotice: status === 'PARTIAL' ? '已达到模型输出上限' : undefined }]);
       await wait(200);
       assert.deepEqual(await page.evaluate(() => { const row = document.querySelector('article');
         return { status: row.querySelector('.status').textContent, waiting: row.querySelector('.runtime-loading').textContent,

@@ -2,6 +2,7 @@ package io.github.zvensmoluya.tavernplayer.conversation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import io.github.zvensmoluya.tavernplayer.connections.ConnectionRepository
 import io.github.zvensmoluya.tavernplayer.content.CharacterAsset
 import io.github.zvensmoluya.tavernplayer.presets.ActivePresetSource
@@ -9,6 +10,9 @@ import io.github.zvensmoluya.tavernplayer.conversation.mvu.MvuConversationRuntim
 import io.github.zvensmoluya.tavernplayer.conversation.ejs.QuickJsEjsRuntime
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
@@ -30,11 +34,22 @@ class ChatViewModel(
     ejsRuntime: QuickJsEjsRuntime = QuickJsEjsRuntime(),
     val browserEnvironment: io.github.zvensmoluya.tavernplayer.conversation.web.BrowserEnvironment? = null,
     globalWorldBooks: suspend () -> GlobalWorldBookSnapshot = { GlobalWorldBookSnapshot() },
+    val replies: ReplyTracker = ReplyTracker(),
 ) : ViewModel() {
-    private val session = ConversationSession(repository, compiler, generator, conversationRepository, presetSource,
-        characterAsset, persona, idGenerator, now, projectionDispatcher, mvuRuntime, ejsRuntime,
-        browserEnvironment, globalWorldBooks)
-    val uiState = session.uiState
+    private val newSession = {
+        ConversationSession(repository, compiler, generator, conversationRepository, presetSource,
+            characterAsset, persona, idGenerator, now, projectionDispatcher, mvuRuntime, ejsRuntime,
+            browserEnvironment, globalWorldBooks, replies)
+    }
+    private var session = newSession()
+    private var retained: ConversationSession? = null
+    private val visible = MutableStateFlow(session.uiState.value)
+    val uiState = visible.asStateFlow()
+    private var observation = observe(session)
+
+    private fun observe(source: ConversationSession) = viewModelScope.launch {
+        source.uiState.collect { visible.value = it }
+    }
     private val pendingBranch = kotlinx.coroutines.flow.MutableStateFlow<CreatedBranch?>(null)
     internal val createdBranch: kotlinx.coroutines.flow.StateFlow<CreatedBranch?> = pendingBranch
     internal fun consumeBranch(branch: CreatedBranch) { pendingBranch.compareAndSet(branch, null) }
@@ -47,7 +62,20 @@ class ChatViewModel(
             if (parent != null && turn != null) pendingBranch.value = CreatedBranch(parent, turn, child, focusInput)
         }
     }
-    fun loadConversation(conversationId: String) = session.loadConversation(conversationId)
+    fun loadConversation(conversationId: String) {
+        val current = session.uiState.value
+        if (current.conversationId == conversationId || !current.canLeave) return
+        // Keep at most two sessions. Never reopen a live journal as a crashed stream.
+        val other = retained
+        if (current.running || other?.uiState?.value?.conversationId == conversationId) {
+            val next = other ?: newSession()
+            observation.cancel()
+            retained = session
+            session = next
+            observation = observe(next)
+        }
+        if (session.uiState.value.conversationId != conversationId) session.loadConversation(conversationId)
+    }
     suspend fun readSavedPlan(variantId: String) = session.readSavedPlan(variantId)
     fun updateInput(value: String) = session.updateInput(value)
     fun setWorldBookEntryMode(bookId: String, entryId: String, mode: WorldBookEntryMode?) = session.setWorldBookEntryMode(bookId, entryId, mode)
@@ -70,7 +98,10 @@ class ChatViewModel(
     fun selectConnection(connectionId: String) = session.selectConnection(connectionId)
     fun resetConversation() = session.resetConversation()
     fun retrySave() = session.retrySave()
-    override fun onCleared() { session.close() }
+    override fun onCleared() {
+        session.close()
+        retained?.close()
+    }
     class Factory(
         private val repository: ConnectionRepository,
         private val compiler: PromptCompiler,
@@ -81,10 +112,11 @@ class ChatViewModel(
         private val ejsRuntime: QuickJsEjsRuntime = QuickJsEjsRuntime(),
         private val browserEnvironment: io.github.zvensmoluya.tavernplayer.conversation.web.BrowserEnvironment? = null,
         private val globalWorldBooks: suspend () -> GlobalWorldBookSnapshot = { GlobalWorldBookSnapshot() },
+        private val replies: ReplyTracker = ReplyTracker(),
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            ChatViewModel(repository, compiler, generator, conversationRepository, presetSource, mvuRuntime = mvuRuntime, ejsRuntime = ejsRuntime, browserEnvironment = browserEnvironment, globalWorldBooks = globalWorldBooks) as T
+            ChatViewModel(repository, compiler, generator, conversationRepository, presetSource, mvuRuntime = mvuRuntime, ejsRuntime = ejsRuntime, browserEnvironment = browserEnvironment, globalWorldBooks = globalWorldBooks, replies = replies) as T
     }
 
 }

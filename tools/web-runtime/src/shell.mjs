@@ -8,7 +8,9 @@ import { MAX_FRAME_HEIGHT } from './resize-observer.mjs';
 const messagesNode = document.getElementById('messages'), actionsNode = document.getElementById('actions');
 const cover = document.getElementById('opening-cover');
 const pending = new Map(), frames = new Map(), rows = new Map(), scriptFrames = new Map(), eventAcks = new Map();
-let sequence = 0, epoch = null, snapshot = null, flags = {}, shown = 50, programKey = '', following = true, previousBottom = 0;
+let sequence = 0, epoch = null, snapshot = null, flags = {}, shown = 50, programKey = '';
+// 'latest' follows the tail, 'reply' stops at the new byline, null leaves scrolling to the reader.
+let follow = null, followFrame = null;
 let measuredViewportHeight = window.innerHeight;
 let observedScrollY = window.scrollY;
 let readingOpening = false;
@@ -78,56 +80,89 @@ const ui = (action, id) => rpc('ui.' + action, id ? { id } : { variant: snapshot
 // An origin can be thousands of messages from the tail. Open a bounded window around it.
 let historyEnd = null;
 function endOfWindow() { return Math.min(historyEnd ?? snapshot.messages.length, snapshot.messages.length); }
-function bottom() {
-  window.scrollTo({ top: document.documentElement.scrollHeight });
+function setFollow(mode) {
+  if (mode === follow) return;
+  follow = mode;
+  // Chromium can restore the old offset after a tall candidate shrinks and the
+  // next reply grows. Let only one of the shell and browser anchor the viewport.
+  document.documentElement.style.overflowAnchor = mode ? 'none' : '';
+}
+function scrollToPosition(top) {
+  window.scrollTo({ top });
   observedScrollY = window.scrollY;
+  updateBottomButton();
 }
-function followBottom() {
-  requestAnimationFrame(() => { if (following && !focusInFrame()) bottom(); });
+function followLayout() {
+  if (!follow) return updateBottomButton();
+  if (followFrame !== null) return;
+  followFrame = requestAnimationFrame(() => {
+    followFrame = null;
+    if (!follow || historyEnd !== null || focusInFrame() || !window.getSelection().isCollapsed) return updateBottomButton();
+    const last = snapshot?.messages.at(-1);
+    const reply = follow === 'reply' && rows.get(last?.turnId)?.element;
+    if (follow === 'reply' && !reply) return;
+    // Follow short replies to the end, then leave 12 CSS pixels above the byline.
+    const end = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    const top = reply ? Math.max(0, Math.min(end, window.scrollY + reply.getBoundingClientRect().top - 12)) : end;
+    if (Math.abs(top - window.scrollY) > 0.5) scrollToPosition(top);
+    else updateBottomButton();
+  });
 }
-// 视口变化时 scroll 可能晚于 resize 到达，贴底判定只能对比变化前记录的几何。
+function atBottom() {
+  return document.documentElement.scrollHeight - measuredViewportHeight <= window.scrollY + 1;
+}
 function updateBottomButton() {
   const onlyGreeting = readingOpening && snapshot?.messages.length === 1;
-  document.getElementById('bottom').hidden = onlyGreeting || following || (historyEnd === null && previousBottom <= window.scrollY + 1);
+  document.getElementById('bottom').hidden = onlyGreeting || (historyEnd === null && atBottom());
 }
-function recordBottom() {
-  previousBottom = document.documentElement.scrollHeight - measuredViewportHeight;
+function pauseFollow() {
+  setFollow(null);
   updateBottomButton();
 }
 const focusInFrame = () => document.activeElement?.tagName === 'IFRAME';
+// Late images, font changes and expanding frames can change the layout without a host packet.
+new ResizeObserver(followLayout).observe(document.body);
+// A gesture can start after a render queues its frame but before scroll is delivered.
+window.addEventListener('wheel', event => {
+  if (follow && (event.deltaY < 0 || (event.deltaY > 0 && !atBottom()))) pauseFollow();
+}, { passive: true });
+window.addEventListener('touchmove', () => {
+  if (follow && !atBottom()) pauseFollow();
+}, { passive: true });
+document.addEventListener('selectionchange', () => {
+  if (!window.getSelection().isCollapsed) pauseFollow();
+});
 window.addEventListener('resize', () => {
-  // 键盘弹出会改变视口而不产生滚动，读者原本是否在底部要用变化前的偏移判断。
-  const wasFollowing = following && window.scrollY >= previousBottom - 80;
-  if (following) following = historyEnd === null && (wasFollowing || document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 80);
+  // A keyboard resize may clamp scrollY before this event. Keep the existing reading intent.
   measuredViewportHeight = window.innerHeight;
+  observedScrollY = window.scrollY;
   sizeOpeningCover();
-  recordBottom();
   for (const frame of frames.values()) if (frame.kind !== 'script') post(frame, { type: 'viewport', height: window.innerHeight });
-  if (following && !focusInFrame()) followBottom();
+  followLayout();
 }, { passive: true });
 window.addEventListener('scroll', () => {
-  // The viewport can change before its resize event, including while a frame reports its size.
-  // Preserve the old reading intent until resize has compared it with the old viewport.
-  if (window.innerHeight !== measuredViewportHeight) return;
-  const atBottom = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 80;
-  // A queued scroll notification at the same position is not a reader scrolling away.
-  // In particular, it must not cancel the bottom adjustment queued by a keyboard resize.
-  // Even a small upward movement leaves follow mode before the next streaming update.
-  if (window.scrollY < observedScrollY) following = false;
-  else if (window.scrollY > observedScrollY) following = historyEnd === null && atBottom;
-  if (following) readingOpening = false;
+  if (window.innerHeight !== measuredViewportHeight || window.scrollY === observedScrollY) return;
+  // Shrinking content can clamp the viewport upwards to its new end. Only a downward
+  // movement all the way to the end counts as the reader asking to follow again.
+  if (!atBottom() || historyEnd !== null) setFollow(null);
+  else if (window.scrollY > observedScrollY) { setFollow('latest'); readingOpening = false; }
   observedScrollY = window.scrollY;
   updateBottomButton();
 }, { passive: true });
 document.getElementById('bottom').onclick = () => {
   readingOpening = false;
-  following = true;
-  if (historyEnd === null) bottom();
+  setFollow('latest');
+  if (historyEnd === null) scrollToPosition(document.documentElement.scrollHeight);
   else {
     historyEnd = null; shown = 50;
-    renderQueue = renderQueue.then(() => render()).then(bottom);
+    renderQueue = renderQueue.then(() => render());
   }
 };
+// The tail controls can be tapped before the last few pixels have been scrolled.
+// A subsequent gesture during the request can still cancel this follow intent.
+actionsNode.addEventListener('click', event => {
+  if (event.target.tagName === 'BUTTON' && !readingOpening) setFollow('latest');
+});
 
 function sizeOpeningCover() {
   // In an embedded Android WebView, CSS vh can be zero even after the native view is measured.
@@ -144,18 +179,20 @@ function renderOpeningCover(source) {
   const image = document.createElement('img');
   image.alt = '角色卡面';
   image.onload = () => { image.classList.toggle('landscape', image.naturalWidth >= image.naturalHeight * 1.5); };
-  image.onerror = () => { if (cover.firstChild === image) { cover.hidden = true; recordBottom(); } };
+  image.onerror = () => { if (cover.firstChild === image) cover.hidden = true; };
   cover.append(image);
   image.src = source;
   cover.style.setProperty('--cover-art', 'url("' + image.src + '")');
 }
 document.getElementById('later').onclick = () => {
+  pauseFollow();
   const end = endOfWindow(), next = Math.min(end + 50, snapshot.messages.length);
   shown += next - end;
   historyEnd = next === snapshot.messages.length ? null : next;
   renderQueue = renderQueue.then(() => render());
 };
 document.getElementById('earlier').onclick = () => {
+  pauseFollow();
   const top = rows.get(snapshot.messages[Math.max(0, endOfWindow() - shown)]?.turnId)?.element;
   const offset = top?.getBoundingClientRect().top;
   shown += 50;
@@ -199,7 +236,7 @@ async function ensureCoordinator() {
 }
 const statusLabels = { STREAMING: '正在生成…', CANCELLED: '已停止', INTERRUPTED: '生成已中断', ERROR: '生成失败' };
 // 占位文案随状态分流，非 COMPLETE 的页面不再无限等待“回复完成后显示交互界面”。
-const waitingLabels = { CANCELLED: '已停止生成，交互界面未装载', INTERRUPTED: '生成已中断，交互界面未装载', ERROR: '生成失败，交互界面未装载' };
+const waitingLabels = { PARTIAL: '回复不完整，交互界面未装载', CANCELLED: '已停止生成，交互界面未装载', INTERRUPTED: '生成已中断，交互界面未装载', ERROR: '生成失败，交互界面未装载' };
 const WAITING = '回复完成后显示交互界面';
 function richText(html) {
   if (/<(?:style|table|div|span|form|input|img|details|section|html|body)\b/i.test(html)) return true;
@@ -286,7 +323,7 @@ function revealSegment(row, segment) {
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
     frame.element.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 });
   }
-  if (following && !focusInFrame()) followBottom(); recordBottom();
+  followLayout();
   if (frame.kind === 'page') lifecycle(iframeEvents.MESSAGE_IFRAME_RENDER_ENDED, [frame.token]);
   row.rendered = true;
   lifecycle(row.message.role === 'user' ? tavernEvents.USER_MESSAGE_RENDERED : tavernEvents.CHARACTER_MESSAGE_RENDERED, [frame.messageId]);
@@ -357,6 +394,7 @@ async function renderRow(row, message) {
       summary.textContent = '思考过程'; text.textContent = reasoning.join('\n\n');
       // 流式期间每次刷新都会原地改写内容；展开状态记在行上，读者打开后不会被折回去。
       details.open = row.reasoningOpen;
+      summary.addEventListener('click', pauseFollow);
       details.addEventListener('toggle', () => { row.reasoningOpen = details.open; });
       details.append(summary, text); row.reasoning = details; row.reasoningText = text;
     }
@@ -396,7 +434,8 @@ async function renderRow(row, message) {
     segment.node.remove();
   }
   row.segments = next;
-  const statusText = message.status === 'COMPLETE' ? null : statusLabels[message.status] ?? '';
+  const statusText = message.status === 'COMPLETE' ? null :
+    message.status === 'PARTIAL' ? message.replyNotice || '回复可能不完整' : statusLabels[message.status] ?? '';
   if (statusText === null) { if (row.status) row.status.remove(); row.status = null; row.statusText = null; }
   else if (row.status) { if (row.statusText !== statusText) { row.status.textContent = statusText; row.statusText = statusText; } }
   else { row.status = document.createElement('p'); row.status.className = 'status'; row.status.textContent = statusText; row.statusText = statusText; }
@@ -432,7 +471,7 @@ async function render() {
   if (target >= 0) {
     const end = Math.min(snapshot.messages.length, target + 40);
     historyEnd = end < snapshot.messages.length ? end : null;
-    shown = 50; following = false;
+    shown = 50; setFollow(null);
   }
   const end = endOfWindow();
   renderOpeningCover(end <= shown ? flags.openingCover ?? null : null);
@@ -469,11 +508,9 @@ async function render() {
       observedScrollY = window.scrollY;
     }
     else notice('原消息已移除');
-    document.getElementById('bottom').hidden = following;
     lastAnchor = anchor;
   }
-  if (following && !focusInFrame()) followBottom();
-  recordBottom();
+  followLayout();
   await updateScripts();
 }
 
@@ -536,7 +573,7 @@ window.addEventListener('message', async event => {
       frame.height = Math.min(height, MAX_FRAME_HEIGHT);
       if (frame.element.style.height === frame.height + 'px') return;
       frame.element.style.height = frame.height + 'px';
-      if (frame.revealed !== false) { if (following && !focusInFrame()) followBottom(); recordBottom(); }
+      if (frame.revealed !== false) followLayout();
     }
   } else if (data.type === 'loaded') {
     frame.loaded = true;
@@ -595,8 +632,8 @@ async function apply(packet) {
   if (entered) {
     epoch = packet.epoch; shown = 50; historyEnd = null; lastAnchor = null; programKey = '';
     readingOpening = !!packet.flags.startAtOpening && !packet.flags.anchor;
-    following = !readingOpening;
-    if (readingOpening) { window.scrollTo(0, 0); observedScrollY = window.scrollY; }
+    setFollow(readingOpening ? null : 'latest');
+    if (readingOpening) scrollToPosition(0);
     // 换 epoch 后旧行不再属于当前会话，整行移除，不能只留下悬挂的帧与节点。
     for (const row of rows.values()) { row.frames.forEach(dispose); row.element.remove(); }
     rows.clear();
@@ -614,7 +651,18 @@ async function apply(packet) {
   if (entered && readingOpening && snapshot.messages.length > shown) historyEnd = shown;
   if (!entered && previous && readingOpening && snapshot.messages.length > previous.messages.length &&
       snapshot.messages.slice(previous.messages.length).some(message => message.role === 'user')) {
-    readingOpening = false; following = true; historyEnd = null;
+    readingOpening = false; setFollow('latest'); historyEnd = null;
+  }
+  const last = snapshot.messages.at(-1), priorLast = previous?.messages.at(-1);
+  const replyEntry = packet.flags.replyEntry && (entered || packet.flags.replyEntry !== oldFlags.replyEntry);
+  if (replyEntry && !packet.flags.anchor) {
+    readingOpening = false; historyEnd = null; setFollow('latest');
+  }
+  // Only a new identity starts a fresh reading position. Completion, metadata and
+  // late layout changes must preserve a manual scroll or explicit jump to the end.
+  const changedTail = !entered && (last?.turnId !== priorLast?.turnId || last?.variantId !== priorLast?.variantId);
+  if (follow && (changedTail || replyEntry || (entered && last?.status === 'STREAMING'))) {
+    setFollow(last?.role === 'assistant' ? 'reply' : 'latest');
   }
   if (!entered && historyEnd === null && previous && snapshot.messages.length > previous.messages.length)
     shown += snapshot.messages.length - previous.messages.length;

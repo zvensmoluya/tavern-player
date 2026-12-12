@@ -13,11 +13,13 @@ async function open(browser, viewport, displays, presetScripts = [], entryFlags 
   const page = await browser.newPage({ viewport });
   const frames = new Map(); let serial = 0;
   let snapshot = { conversationId: 'c', revision: 'r0', chatVariables: {}, scriptVariables: {}, draft: '', mvu: null, worldbooks: [],
-    program: { sources: [] }, presetProgram: { sources: presetScripts }, presetHash: 'preset', messages: displays.map(message) };
+    program: { sources: [] }, presetProgram: { sources: presetScripts }, presetHash: 'preset',
+    messages: displays.map((item, i) => typeof item === 'string' ? message(item, i) : item) };
   const flags = { busy: false, running: false, ...entryFlags };
   await page.exposeBinding('_testPost', async (_, raw) => {
     const req = JSON.parse(raw); let result = null;
     if (req.method === 'ready') await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags });
+    else if (req.method === 'ui.previous') result = true;
     else if (req.method === 'frame.create') {
       const token = String(++serial);
       const message = snapshot.messages.find(value => value.id === req.args.messageId);
@@ -43,7 +45,11 @@ async function open(browser, viewport, displays, presetScripts = [], entryFlags 
     await route.fulfill({ status: 200, contentType: type, body });
   });
   await page.goto(root + '/web/index.html');
-  return { page, frames, push: async (...extra) => {
+  return { page, frames, update: async (last, changes = {}) => {
+    snapshot = { ...snapshot, revision: 'r' + (++serial), messages: [...snapshot.messages.slice(0, -1), last] };
+    Object.assign(flags, changes);
+    await page.evaluate(data => Player.receive(data), { type: 'delta', epoch, messages: [last], changes: {}, flags });
+  }, push: async (...extra) => {
     snapshot = { ...snapshot, revision: 'r' + (++serial), messages: [...snapshot.messages, ...extra] };
     await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags });
   } };
@@ -93,6 +99,188 @@ test('a new chat holds the opening through delayed layout until the player speak
     const { page: resumed } = await open(browser, { width: 390, height: 430 }, ['Earlier paragraph.\n\n'.repeat(90)]);
     await resumed.waitForFunction(() => scrollY > 0 && document.documentElement.scrollHeight - scrollY - innerHeight < 2);
     assert.equal(await resumed.locator('#opening-cover').isVisible(), false);
+  } finally { await browser.close(); }
+});
+
+const phone = { width: 390, height: 660 };
+const history = Array.from({ length: 12 }, (_, i) => 'Previous turn ' + i);
+const long = 'A paragraph with a few lines of text. '.repeat(100);
+const stream = (text, extra = {}) => ({ ...message(text, history.length), status: 'STREAMING', ...extra });
+const settle = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+const atEnd = () => !!document.querySelector('article') && Math.abs(document.documentElement.scrollHeight - scrollY - innerHeight) <= 1;
+const atStart = () => Math.abs(document.querySelector('article:last-child').getBoundingClientRect().top - 12) <= 1;
+const position = page => page.evaluate(() => scrollY);
+async function waitForReply(page, word) {
+  await page.waitForFunction(word => document.querySelector('article:last-child')?.textContent.includes(word), word);
+  await settle(page);
+}
+
+test('new replies follow until the byline reaches the top and yield to reading in either direction', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const { page, push, update } = await open(browser, phone, history);
+    await page.waitForFunction(atEnd);
+    await push(stream('Short reply'));
+    await waitForReply(page, 'Short reply');
+    assert.ok(await page.evaluate(atEnd));
+    await update(stream('First chunk ' + long));
+    await waitForReply(page, 'First chunk');
+    assert.ok(await page.evaluate(atStart));
+    assert.ok(await page.locator('#bottom').isVisible());
+    for (const height of [360, 660]) {
+      await page.setViewportSize({ ...phone, height });
+      await settle(page);
+      assert.ok(await page.evaluate(atStart));
+    }
+    for (const distance of [180, -40]) {
+      await page.evaluate(dy => scrollBy(0, dy), distance);
+      const reading = await position(page);
+      await update(stream('First chunk ' + long + ' Continued ' + distance));
+      await waitForReply(page, 'Continued ' + distance);
+      assert.equal(await position(page), reading);
+    }
+    const reading = await position(page);
+    await update(stream('First chunk ' + long + ' Interrupted', { status: 'PARTIAL', replyNotice: 'Incomplete' }));
+    await waitForReply(page, 'Incomplete');
+    assert.equal(await position(page), reading);
+  } finally { await browser.close(); }
+});
+
+test('one large reply, explicit bottom follow and changing candidates each have a distinct start', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const { page, push, update } = await open(browser, phone, history);
+    await page.waitForFunction(atEnd);
+    await push(stream('Instant ' + long, { status: 'COMPLETE' }));
+    await waitForReply(page, 'Instant');
+    assert.ok(await page.evaluate(atStart));
+    await page.locator('#bottom').click();
+    await update(stream('Regenerated ' + long, { variantId: 'second' }));
+    await waitForReply(page, 'Regenerated');
+    assert.ok(await page.evaluate(atStart));
+    await page.locator('#bottom').click();
+    await update(stream('Regenerated ' + long.repeat(2) + ' Ending', { variantId: 'second', status: 'COMPLETE' }));
+    await waitForReply(page, 'Ending');
+    assert.ok(await page.evaluate(atEnd));
+    await update(stream('Alternate ' + long, { variantId: 'third', status: 'COMPLETE' }));
+    await waitForReply(page, 'Alternate');
+    assert.ok(await page.evaluate(atStart));
+    await update(stream('Brief', { variantId: 'fourth', status: 'COMPLETE' }));
+    await waitForReply(page, 'Brief');
+    assert.ok(await page.evaluate(atEnd));
+    await push({ ...message('Question', 13), role: 'user' }, message('Batched ' + long, 14));
+    await waitForReply(page, 'Batched');
+    assert.ok(await page.evaluate(atStart));
+  } finally { await browser.close(); }
+});
+
+test('opening a fresh result is different from resuming history or visiting a branch', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    for (const [flags, check] of [
+      [{}, atEnd],
+      [{ replyEntry: 1 }, atStart],
+      [{ replyEntry: 1, anchor: 't4' }, () => Math.abs(document.querySelectorAll('article')[4].getBoundingClientRect().top) <= 1],
+    ]) {
+      const { page } = await open(browser, phone, [...history, 'Result ' + long], [], flags);
+      await waitForReply(page, 'Result');
+      assert.ok(await page.evaluate(check), JSON.stringify(flags));
+      await page.close();
+    }
+    const { page, push, update } = await open(browser, phone, history);
+    await page.waitForFunction(atEnd);
+    await page.evaluate(() => scrollBy(0, -150));
+    await settle(page);
+    const reading = await position(page);
+    await push(stream('While reading ' + long));
+    await waitForReply(page, 'While reading');
+    assert.equal(await position(page), reading);
+    await update(stream('From notification ' + long, { status: 'COMPLETE' }), { replyEntry: 2 });
+    await waitForReply(page, 'From notification');
+    assert.ok(await page.evaluate(atStart));
+    await page.evaluate(() => scrollBy(0, 80));
+    await settle(page);
+    const resumed = await position(page);
+    await update(stream('From notification ' + long + ' Refreshed', { status: 'COMPLETE' }));
+    await waitForReply(page, 'Refreshed');
+    assert.equal(await position(page), resumed);
+  } finally { await browser.close(); }
+});
+
+test('rejoining a live reply holds its start through cancellation and late page layout', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const { page, push, update } = await open(browser, phone, [...history, stream('Live ' + long)]);
+    await waitForReply(page, 'Live');
+    assert.ok(await page.evaluate(atStart));
+    await update(stream('Live ' + long + ' Stopped', { status: 'CANCELLED' }));
+    await waitForReply(page, 'Stopped');
+    assert.ok(await page.evaluate(atStart));
+    const html = card('<body><div id="late" style="height:20px">Panel</div></body>');
+    await push({ ...message(html, 13), status: 'STREAMING' });
+    await page.waitForFunction(atEnd);
+    await update(message(html, 13));
+    const panel = await authorFrame(page, '#late');
+    const grow = async height => {
+      await panel.evaluate(h => { document.getElementById('late').style.height = h + 'px'; }, height);
+      await page.waitForFunction(h => document.querySelector('article:last-child iframe:not(.frame-pending)')?.offsetHeight >= h, height);
+      await settle(page);
+    };
+    await grow(1200);
+    assert.ok(await page.evaluate(atStart));
+    await page.evaluate(() => scrollBy(0, 200));
+    await settle(page);
+    const reading = await position(page);
+    await grow(1900);
+    assert.equal(await position(page), reading);
+  } finally { await browser.close(); }
+});
+
+test('expanded reasoning and selection hold position, even near the bottom', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const { page, push, update } = await open(browser, phone, history);
+    await page.waitForFunction(atEnd);
+    await push(stream('', { reasoning: ['Thinking'] }));
+    await waitForReply(page, 'Thinking');
+    await page.locator('article details summary').click();
+    const reading = await position(page);
+    await update(stream('Answer', { reasoning: ['Thinking ' + long] }));
+    await waitForReply(page, 'Answer');
+    assert.equal(await position(page), reading);
+    await page.locator('article details summary').click();
+    await page.evaluate(() => scrollBy(0, -100));
+    await page.locator('#bottom').click();
+    await page.evaluate(() => window.getSelection().selectAllChildren(document.querySelector('article:last-child p')));
+    const selected = await position(page);
+    await update(stream('Answer continued ' + long, { reasoning: ['Thinking ' + long] }));
+    await waitForReply(page, 'Answer continued');
+    assert.equal(await position(page), selected);
+    await page.evaluate(() => {
+      getSelection().removeAllRanges();
+      scrollTo(0, document.documentElement.scrollHeight - innerHeight - 25);
+    });
+    await settle(page);
+    const near = await position(page);
+    await update(stream('Answer continued ' + long + ' Last', { reasoning: ['Thinking ' + long] }));
+    await waitForReply(page, 'Last');
+    assert.equal(await position(page), near);
+    assert.ok(await page.locator('#bottom').isVisible());
+  } finally { await browser.close(); }
+});
+
+test('choosing another candidate near the end starts it at the byline', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const { page, update } = await open(browser, phone, [...history, stream('Current ' + long,
+      { status: 'COMPLETE', swipe_id: 1, swipes: ['Previous', 'Current'] })], [], { variantNavigationAvailable: true });
+    await page.waitForFunction(atEnd);
+    await page.evaluate(() => scrollBy(0, -12));
+    await settle(page);
+    await page.getByRole('button', { name: '上一条' }).click();
+    await update(stream('Other ' + long, { status: 'COMPLETE', variantId: 'other' }));
+    await waitForReply(page, 'Other');
+    assert.ok(await page.evaluate(atStart));
   } finally { await browser.close(); }
 });
 

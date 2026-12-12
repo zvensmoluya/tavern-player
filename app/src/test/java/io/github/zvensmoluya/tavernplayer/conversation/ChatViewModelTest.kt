@@ -75,6 +75,50 @@ class ChatViewModelTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun `partial replies retain reason and body across reopen and regenerate independently`() = runTest {
+        val directory = Files.createTempDirectory("partial-replies").toFile()
+        ConversationRepository(directory, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher).use { repo ->
+            val saved = repo.create(DemoConversationContent.character, DemoConversationContent.persona, DemoConversationContent.preset)
+            val outcomes = mutableListOf<ReplyResult>()
+            var attempt = 0
+            val vm = ChatViewModel(repository(), PromptCompiler(), FakeGenerator { _, _ -> flow {
+                emit(GenerationEvent.TextDelta("段落 ${++attempt}"))
+                when (attempt) {
+                    1 -> emit(GenerationEvent.Finished("max_output_tokens"))
+                    2 -> Unit
+                    3 -> throw GatewayException.Network(java.net.SocketTimeoutException())
+                    4 -> throw GatewayException.Network(IOException("reset"))
+                    5 -> emit(GenerationEvent.Finished("content_filter"))
+                    else -> emit(GenerationEvent.Finished("stop"))
+                }
+            } }, repo, FixedPresetSource(), projectionDispatcher = mainDispatcherRule.dispatcher,
+                replies = ReplyTracker { _, result -> outcomes.add(result) })
+            vm.loadConversation(saved.id)
+            vm.updateInput("开始")
+            vm.send()
+            assertEquals("max_output_tokens", vm.uiState.value.lastTrace?.finishReason)
+            val issues = listOf(ReplyIssue.OUTPUT_LIMIT, ReplyIssue.MISSING_END, ReplyIssue.TIMEOUT,
+                ReplyIssue.DISCONNECTED, ReplyIssue.FILTERED)
+            issues.forEachIndexed { index, issue ->
+                assertEquals(ReplyResult.PARTIAL, outcomes.last())
+                assertEquals(ChatMessageStatus.PARTIAL, vm.uiState.value.messages.last().status)
+                assertEquals(issue.label(), vm.uiState.value.messages.last().replyNotice)
+                assertEquals("段落 ${index + 1}", vm.uiState.value.messages.last().displayContent)
+                assertNull(vm.uiState.value.message)
+                vm.regenerate()
+            }
+            assertEquals(6, outcomes.size)
+            assertEquals(ReplyResult.COMPLETE, outcomes.last())
+            val variants = repo.open(saved.id)!!.turns.last().variants
+            assertEquals(issues, variants.dropLast(1).map { it.replyIssue })
+            assertEquals("max_output_tokens", variants.first().finishReason)
+            assertEquals(PersistedMessageStatus.COMPLETE, variants.last().status)
+            assertEquals("段落 1", variants.first().message.content)
+            androidx.lifecycle.ViewModelStore().apply { put("test", vm); clear() }
+        }
+        directory.deleteRecursively()
+    }
+
     @Test fun `finish waits for trailing usage and atomic persistence before publishing complete`() = runTest {
         val directory = Files.createTempDirectory("stream-terminal-transaction").toFile()
         ConversationRepository(directory, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher).use { conversations ->
@@ -96,11 +140,14 @@ class ChatViewModelTest {
                     }
                 }
             } }
-            vm = ChatViewModel(repository(), PromptCompiler(), generator, conversations, FixedPresetSource(), projectionDispatcher = mainDispatcherRule.dispatcher)
+            val outcomes = mutableListOf<ReplyResult>()
+            vm = ChatViewModel(repository(), PromptCompiler(), generator, conversations, FixedPresetSource(),
+                projectionDispatcher = mainDispatcherRule.dispatcher, replies = ReplyTracker { _, result -> outcomes.add(result) })
             vm.loadConversation(saved.id)
             vm.updateInput("Question")
             vm.send()
             assertTrue(vm.uiState.value.storageFailed)
+            assertEquals(listOf(ReplyResult.FAILED), outcomes)
             assertEquals(ChatMessageStatus.STREAMING, vm.uiState.value.messages.last().status)
             assertEquals(PersistedMessageStatus.STREAMING, conversations.get(saved.id)!!.turns.last().selected.status)
             assertEquals(1, conversations.store.dao.streams(saved.id).size)
@@ -409,11 +456,12 @@ class ChatViewModelTest {
             assertFalse(vm.uiState.value.messages.last().message.content.contains("<StatusPlaceHolderImpl/>"))
             mode = "truncated"; vm.regenerate(); awaitMvuIdle(vm)
             assertEquals(checkpoint, conversations.get(saved.id)!!.runtimeState.mvuState)
-            assertEquals(ChatMessageStatus.ERROR, vm.uiState.value.messages.last().status)
+            assertEquals(ChatMessageStatus.PARTIAL, vm.uiState.value.messages.last().status)
+            assertEquals("已达到模型输出上限", vm.uiState.value.messages.last().replyNotice)
             assertFalse(vm.uiState.value.messages.last().message.content.contains("<StatusPlaceHolderImpl/>"))
             mode = "no-finish"; vm.regenerate(); awaitMvuIdle(vm)
             assertEquals(checkpoint, conversations.get(saved.id)!!.runtimeState.mvuState)
-            assertEquals(ChatMessageStatus.ERROR, vm.uiState.value.messages.last().status)
+            assertEquals(ChatMessageStatus.PARTIAL, vm.uiState.value.messages.last().status)
             assertFalse(vm.uiState.value.messages.last().message.content.contains("<StatusPlaceHolderImpl/>"))
         } finally { directory.deleteRecursively() }
     }
@@ -448,27 +496,83 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun `switching during generation saves cancelled output before loading another record`() = runTest {
+    fun `reply entry is requested only for offscreen results and explicit notification taps`() {
+        val tracker = ReplyTracker()
+        fun finish(result: ReplyResult?) {
+            tracker.begin("chat")
+            tracker.end(result)
+        }
+        finish(null)
+        finish(ReplyResult.FAILED)
+        assertTrue(tracker.replyEntries.value.isEmpty())
+        finish(ReplyResult.PARTIAL)
+        val entry = checkNotNull(tracker.replyEntries.value["chat"])
+        tracker.showConversation("chat")
+        finish(ReplyResult.COMPLETE)
+        assertEquals(entry, tracker.replyEntries.value["chat"])
+        tracker.openReply("chat")
+        assertTrue(checkNotNull(tracker.replyEntries.value["chat"]) > entry)
+        tracker.leaveConversation("chat")
+        assertTrue(tracker.replyEntries.value.isEmpty())
+    }
+
+    @Test
+    fun `switching while streaming retains live generation and independent drafts without a second call`() = runTest {
         val directory = Files.createTempDirectory("conversation-stream-switch").toFile()
         try {
             val conversations = ConversationRepository(directory, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher)
             val first = conversations.create(DemoConversationContent.character, DemoConversationContent.persona, DemoConversationContent.preset)
             val second = conversations.create(DemoConversationContent.character, DemoConversationContent.persona, DemoConversationContent.preset)
+            val third = conversations.create(DemoConversationContent.character, DemoConversationContent.persona, DemoConversationContent.preset)
+            val resume = CompletableDeferred<Unit>()
+            val results = mutableListOf<Pair<String, ReplyResult>>()
+            var calls = 0
             val vm = ChatViewModel(repository(), PromptCompiler(), FakeGenerator { _, _ -> flow {
-                emit(GenerationEvent.TextDelta("停笔前已经写下的正文。"))
-                awaitCancellation()
-            } }, conversations, FixedPresetSource(), projectionDispatcher = mainDispatcherRule.dispatcher)
+                calls++
+                emit(GenerationEvent.TextDelta("上半句"))
+                resume.await()
+                emit(GenerationEvent.TextDelta("下半句"))
+                emit(GenerationEvent.Finished("stop"))
+            } }, conversations, FixedPresetSource(), projectionDispatcher = mainDispatcherRule.dispatcher,
+                replies = ReplyTracker { id, result -> results.add(id to result) })
             vm.loadConversation(first.id)
             vm.updateInput("继续")
             vm.send()
             assertTrue(vm.uiState.value.running)
+            vm.updateInput("下一句")
+            assertEquals(first.id, vm.replies.generatingId.value)
             vm.loadConversation(second.id)
             assertEquals(second.id, vm.uiState.value.conversationId)
             assertFalse(vm.uiState.value.busy)
             assertEquals(second.turns.size, vm.uiState.value.messages.size)
+            assertFalse(vm.uiState.value.canRequestTurn)
+            vm.updateInput("独立草稿")
+            vm.send()
+            assertEquals(1, calls)
+            vm.loadConversation(third.id)
+            assertEquals(third.id, vm.uiState.value.conversationId)
+            assertEquals("独立草稿", conversations.get(second.id)!!.draft)
+            assertFalse(vm.uiState.value.canRequestTurn)
+            assertEquals(1, conversations.store.dao.streams(first.id).size)
+            vm.loadConversation(first.id)
+            assertTrue(vm.uiState.value.running)
+            assertEquals("下一句", vm.uiState.value.input)
+            vm.loadConversation(second.id)
+            assertTrue(results.isEmpty())
+            resume.complete(Unit)
+            assertEquals(listOf(first.id to ReplyResult.COMPLETE), results)
+            assertEquals("独立草稿", vm.uiState.value.input)
+            assertTrue(vm.uiState.value.canRequestTurn)
+            assertEquals(null, vm.replies.generatingId.value)
             val saved = ConversationRepository(directory, PromptCompiler()).get(first.id)!!.turns.last().selected
-            assertEquals(PersistedMessageStatus.CANCELLED, saved.status)
-            assertEquals("停笔前已经写下的正文。", saved.message.sourceText)
+            assertEquals(PersistedMessageStatus.COMPLETE, saved.status)
+            assertEquals("上半句下半句", saved.message.sourceText)
+            assertEquals("下一句", conversations.get(first.id)!!.draft)
+            vm.loadConversation(first.id)
+            assertEquals("上半句下半句", vm.uiState.value.messages.last().message.content)
+            assertEquals(setOf(first.id), vm.replies.replyEntries.value.keys)
+            androidx.lifecycle.ViewModelStore().apply { put("test", vm); clear() }
+            conversations.close()
         } finally {
             directory.deleteRecursively()
         }
@@ -1327,6 +1431,7 @@ class ChatViewModelTest {
 
     @Test
     fun `failure before text keeps user and retry does not duplicate it`() = runTest {
+        val outcomes = mutableListOf<ReplyResult>()
         var fail = true
         val generator = FakeGenerator { connection, _ ->
             flow {
@@ -1336,17 +1441,21 @@ class ChatViewModelTest {
                 emit(GenerationEvent.Finished("stop"))
             }
         }
-        val viewModel = viewModel(generator)
+        val viewModel = viewModel(generator, replies = ReplyTracker { _, result -> outcomes.add(result) })
 
         viewModel.updateInput("你好")
         viewModel.send()
 
+        assertEquals(listOf(ReplyResult.FAILED), outcomes)
+        assertEquals("与模型服务的连接中断", viewModel.uiState.value.message)
+        assertTrue(viewModel.uiState.value.lastTrace?.error.orEmpty().contains("IOException"))
         assertEquals(listOf(MessageRole.ASSISTANT, MessageRole.USER), viewModel.uiState.value.messages.map { it.message.role })
         assertTrue(viewModel.uiState.value.retryAvailable)
         assertTrue(viewModel.uiState.value.lastTrace?.plan?.sentPassages.orEmpty().isEmpty())
 
         fail = false
         viewModel.retry()
+        assertEquals(listOf(ReplyResult.FAILED, ReplyResult.COMPLETE), outcomes)
 
         val state = viewModel.uiState.value
         assertEquals(1, state.messages.count { it.message.role == MessageRole.USER })
@@ -1356,6 +1465,7 @@ class ChatViewModelTest {
 
     @Test
     fun `cancellation keeps partial assistant and reset clears trace`() = runTest {
+        val outcomes = mutableListOf<ReplyResult>()
         val generator = FakeGenerator { connection, _ ->
             flow {
                 emit(GenerationEvent.RequestPrepared(preview(connection)))
@@ -1363,13 +1473,15 @@ class ChatViewModelTest {
                 awaitCancellation()
             }
         }
-        val viewModel = viewModel(generator)
+        val viewModel = viewModel(generator, replies = ReplyTracker { _, result -> outcomes.add(result) })
 
         viewModel.updateInput("开始")
         viewModel.send()
         assertTrue(viewModel.uiState.value.running)
-
+        viewModel.updateInput("下一句草稿")
         viewModel.cancel()
+        assertTrue(outcomes.isEmpty())
+        assertEquals("下一句草稿", viewModel.uiState.value.input)
 
         assertFalse(viewModel.uiState.value.running)
         assertEquals(ChatMessageStatus.CANCELLED, viewModel.uiState.value.messages.last().status)
@@ -1569,6 +1681,7 @@ class ChatViewModelTest {
     private fun viewModel(
         generator: ConversationGenerator,
         character: CharacterAsset = DemoConversationContent.character,
+        replies: ReplyTracker = ReplyTracker(),
     ): ChatViewModel {
         var id = 0
         return ChatViewModel(
@@ -1578,6 +1691,7 @@ class ChatViewModelTest {
             presetSource = FixedPresetSource(),
             characterAsset = character,
             idGenerator = { "message-${id++}" },
+            replies = replies,
             projectionDispatcher = mainDispatcherRule.dispatcher,
         )
     }

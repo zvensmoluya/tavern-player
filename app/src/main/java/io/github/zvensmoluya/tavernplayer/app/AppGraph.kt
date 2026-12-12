@@ -18,7 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
 private val Context.gatewayDataStore by preferencesDataStore(name = "model_gateway_connections")
-private val Context.playerUiDataStore by preferencesDataStore(name = "player_ui")
+internal val Context.playerUiDataStore by preferencesDataStore(name = "player_ui")
 
 class AppGraph(context: Context) {
     private val appContext = context.applicationContext

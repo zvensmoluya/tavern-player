@@ -1,5 +1,16 @@
 package io.github.zvensmoluya.tavernplayer.app
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
@@ -66,6 +77,7 @@ internal fun ConversationLibraryScreen(
     onOpenConversation: (String) -> Unit,
     onOpenCharacters: () -> Unit,
     onRename: (String) -> Unit = {},
+    generatingId: String? = null,
 ) {
     val characters = remember(state.characters) { state.characters.associateBy { it.id } }
     // Do not group by character: one row is one independently saved story.
@@ -104,7 +116,9 @@ internal fun ConversationLibraryScreen(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(conversation.displayTitle(name), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(preview, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        val generating = generatingId == conversation.id
+                        Text(if (generating) "正在生成回复…" else preview, style = MaterialTheme.typography.bodyMedium,
+                            color = if (generating) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                         val count = "${conversation.turnCount} 条消息"
                         val root = conversation.branch?.rootId?.let(byId::get)
@@ -129,7 +143,8 @@ internal fun ConversationLibraryScreen(
 @Composable
 internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets: () -> Unit, onOpenWorldBooks: () -> Unit,
     showChatAvatars: Boolean, onShowChatAvatars: (Boolean) -> Unit,
-    appearance: ReadingAppearance, saveAppearance: suspend (ReadingAppearance) -> Unit) {
+    appearance: ReadingAppearance, saveAppearance: suspend (ReadingAppearance) -> Unit,
+    notifications: ReplyNotifications? = null) {
     var showTheme by rememberSaveable { mutableStateOf(false) }
     Scaffold(topBar = { LibraryHeader("我的", "你的身份与故事偏好") }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
@@ -166,12 +181,54 @@ internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets
                     Switch(checked = showChatAvatars, onCheckedChange = null)
                 }
             }
+            if (notifications != null) item { ReplyNotificationSetting(notifications) }
             item { Text("Tavern Player", Modifier.fillMaxWidth().padding(top = 24.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
     if (showTheme) ReadingThemeSheet(appearance, saveAppearance, onDismiss = { showTheme = false })
+}
+
+@Composable
+private fun ReplyNotificationSetting(notifications: ReplyNotifications) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var allowed by remember { mutableStateOf(notifications.allowed()) }
+    var denied by rememberSaveable { mutableStateOf(false) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) allowed = notifications.allowed()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        allowed = notifications.allowed()
+        denied = !granted
+        if (granted) notifications.enable(true)
+    }
+    val checked = notifications.enabled && allowed
+    Row(Modifier.fillMaxWidth().testTag("backgroundReplyNotifications")
+        .toggleable(value = checked, role = Role.Switch, onValueChange = { enable ->
+            when {
+                !enable -> notifications.enable(false)
+                Build.VERSION.SDK_INT >= 33 && !denied &&
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
+                    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                !allowed -> context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                else -> notifications.enable(true)
+            }
+        }).padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("后台回复通知", style = MaterialTheme.typography.titleMedium)
+            Text(if (!allowed && (denied || notifications.enabled)) "通知已被系统关闭，点此打开设置"
+                else "仅在后台提醒，不显示角色名和对话内容", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = null)
+    }
 }
 
 @Composable

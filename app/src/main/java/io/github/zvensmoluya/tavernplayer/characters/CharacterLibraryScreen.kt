@@ -141,6 +141,7 @@ fun CharacterDetailScreen(
     onReadWorldBooks: () -> Unit = {},
     onOpenResources: () -> Unit = {},
     coverMenu: @Composable () -> Unit = {},
+    generatingId: String? = null,
 ) {
     BackHandler(onBack = onBack)
     Scaffold(
@@ -284,7 +285,8 @@ fun CharacterDetailScreen(
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(conversation.displayTitle(character.name), style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(conversation.preview, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(if (generatingId == conversation.id) "正在生成回复…" else conversation.preview,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val root = conversation.branch?.rootId?.let { id -> conversations.find { it.id == id } }
                             val activity = "${conversation.turnCount} 条消息 · ${formatTimestamp(conversation.updatedAtEpochMillis)}"
                             Text(

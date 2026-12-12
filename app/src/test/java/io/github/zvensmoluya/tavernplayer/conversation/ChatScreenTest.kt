@@ -64,6 +64,19 @@ class ChatScreenTest {
         assertEquals(listOf(MessageEditMode.RESTART to "换一句"), edits)
     }
 
+    @Test fun `streaming permits drafting and leaving but not editing or sending`() {
+        var draft = ""
+        var left = false
+        compose.setContent { TavernPlayerTheme { ChatScreen(state(running = true),
+            actions().copy(updateInput = { draft = it }, back = { left = true })) } }
+        compose.onNodeWithTag("chatInput").performTextReplacement("下一句")
+        assertEquals("下一句", draft)
+        compose.onAllNodesWithTag("sendMessage").assertCountEquals(0)
+        compose.onAllNodesWithContentDescription("编辑消息")[0].assertIsNotEnabled()
+        compose.onNodeWithTag("backToCharacter").performClick()
+        assertTrue(left)
+    }
+
     @Test fun `composer shows stop throughout generation and reports finalization`() {
         var screen by mutableStateOf(state().copy(browserOperationRunning = true))
         var stops = 0

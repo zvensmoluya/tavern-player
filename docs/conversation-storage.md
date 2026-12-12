@@ -1,12 +1,12 @@
 # 会话存储与事务实现
 
-更新：2026-11-28。对应[性能设计](performance-design.md)中的 Room、统一会话协调与流式事务。
+更新于 2026-12-12。对应[性能设计](performance-design.md)中的 Room、统一会话协调与流式事务。
 
 ## 生产路径
 
 `ChatViewModel → ConversationSession → ConversationRepository → RoomConversationStore`。
 
-ViewModel 仅暴露 UI 状态、转发输入与处理销毁。Session 持有唯一可写 record、已提交基线、草稿、生成缓冲、待提交结果和业务版本；原生与网页操作共用提交锁。数据库只保存和读取数据，不执行模型、规则或作者代码。
+ViewModel 选择当前 Session、转发输入与处理销毁。切换期间可同时持有正在生成的会话与正在浏览的会话。同一对话只对应一个 Session，持有唯一可写 record、已提交基线、草稿、生成缓冲、待提交结果和业务版本。原生与网页操作共用提交锁。数据库只保存和读取数据，不执行模型、规则或作者代码。
 
 Room 2.8.4 使用 KSP 生成 DAO，开启 WAL。schema 1、2 保存在 `app/schemas`。1 → 2 在原库的会话摘要上新增标题与编号，按角色、创建时间、ID 为已有网页会话编号，从开局已选中的玩家发言回填标题。消息、候选与活动时间保留。选型来源：[Room 发布说明](https://developer.android.com/jetpack/androidx/releases/room)、[KSP 发布记录](https://github.com/google/ksp/releases/tag/2.3.6)。
 
@@ -39,8 +39,8 @@ Room 2.8.4 使用 KSP 生成 DAO，开启 WAL。schema 1、2 保存在 `app/sche
 1. 保存 STREAMING 候选及编排计划，建立生成日志，随后开始 Provider 请求。
 2. 接收的 text、reasoning、signature、独立状态确认、结束原因、usage 和诊断保持原顺序进入原始队列。正文与推理使用可增长缓冲。
 3. 预览任务最多约每 50 ms 投影一次；停止到来时取消并等待预览任务。原始批次每 500 ms 保存，或在待保存载荷达到 64 Ki 字符 / 256 事件时提前保存；单个 Provider 事件不被截断。
-4. Finished 只记录原因，继续消费尾随 usage；Flow 结束后再做最终投影与一次 MVU 更新。
-5. 最终候选、canonical/source/reasoning、用量、运行状态和日志删除在一个 SQLite 事务内完成。事务成功才发布 COMPLETE，作者完成页面此时才可装载。
+4. 记录第一个非空结束原因，继续消费尾随 usage。Responses 提前结束时优先读取 `incomplete_details.reason`。正常结束原因包括 `completed`、`stop`、`end_turn` 和 `stop_sequence`，忽略大小写。流结束后才做最终投影，完整回复才更新 MVU。
+5. 最终候选、canonical/source/reasoning、用量、运行状态和日志删除在一个 SQLite 事务内完成。完整回复成功提交才发布 COMPLETE 并装载作者完成页面。未正常结束且有正文的候选保存为 PARTIAL，候选元数据保存原始 `finishReason` 与分类 `replyIssue`。缺失新字段的旧候选继续按原状态读取，Room 表结构不变。
 6. 保存失败保留待提交结果，进入 storageFailed，阻止后续业务操作并提供“重试保存”。最终事务重试复用已计算结果，不重复调用模型或 MVU。
 
 落盘临界区不可被协程取消截断：取消先等数据库结果交回 Session，之后再完成任务清理。普通草稿可独立保存，不让每次按键使业务 revision 失效；网页草稿发布直接替换 draft/revision，复用已有历史数组。

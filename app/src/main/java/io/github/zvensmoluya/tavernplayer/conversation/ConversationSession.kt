@@ -42,7 +42,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
-enum class ChatMessageStatus { COMPLETE, STREAMING, CANCELLED, ERROR, INTERRUPTED }
+enum class ChatMessageStatus { COMPLETE, STREAMING, PARTIAL, CANCELLED, ERROR, INTERRUPTED }
 
 enum class GenerationPhase { IDLE, ACTIVE, STOPPING, FINISHING }
 
@@ -61,6 +61,7 @@ data class AssistantGenerationMetadata(
 data class ChatMessageState(
     val message: ConversationMessage,
     val status: ChatMessageStatus = ChatMessageStatus.COMPLETE,
+    val replyNotice: String? = null,
     val metadata: AssistantGenerationMetadata? = null,
     val variantIndex: Int = 0,
     val variantCount: Int = 1,
@@ -92,6 +93,8 @@ data class ChatUiState(
     val browserSnapshot: JsonObject = JsonObject(emptyMap()),
     val browserOperationRunning: Boolean = false,
     val generationPhase: GenerationPhase = GenerationPhase.IDLE,
+    val preparingTurn: Boolean = false,
+    val anotherGenerating: Boolean = false,
     val browserGeneration: JsonObject = JsonObject(emptyMap()),
     val conversationId: String? = null,
     val character: CharacterSnapshot = EMPTY_CHARACTER,
@@ -119,8 +122,10 @@ data class ChatUiState(
     val browserGenerating: Boolean get() = browserOperationRunning && generationPhase != GenerationPhase.IDLE
     val busy: Boolean get() = generationPhase != GenerationPhase.IDLE || storageFailed || editingMessage || worldBookSaving || loadingConversation || browserOperationRunning
     internal val eraScriptId: String? get() = browserSnapshot["era146ScriptId"]?.jsonPrimitive?.contentOrNull
-    val canRequestTurn: Boolean get() = !busy || (browserOperationRunning && generationPhase == GenerationPhase.IDLE &&
-        !storageFailed && !editingMessage && !worldBookSaving && !loadingConversation && eraScriptId != null)
+    val canLeave: Boolean get() = !storageFailed && !editingMessage && !worldBookSaving && !loadingConversation && !browserOperationRunning
+    val canDraft: Boolean get() = canLeave && !preparingTurn
+    val canRequestTurn: Boolean get() = !anotherGenerating && (!busy || (browserOperationRunning && generationPhase == GenerationPhase.IDLE &&
+        !storageFailed && !editingMessage && !worldBookSaving && !loadingConversation && eraScriptId != null))
     val selectedConnection: StoredConnection?
         get() = readyConnections.firstOrNull { it.id == selectedConnectionId }
 }
@@ -140,6 +145,7 @@ class ConversationSession(
     private val ejsRuntime: QuickJsEjsRuntime = QuickJsEjsRuntime(),
     val browserEnvironment: io.github.zvensmoluya.tavernplayer.conversation.web.BrowserEnvironment? = null,
     private val globalWorldBooks: suspend () -> GlobalWorldBookSnapshot = { GlobalWorldBookSnapshot() },
+    private val replies: ReplyTracker = ReplyTracker(),
 ) {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
     private var currentPreset = presetSource.captureActive()
@@ -182,7 +188,7 @@ class ConversationSession(
     private var deferPublication = false
     private var previewJob: Job? = null
     private var lastPreviewAt = 0L
-    private var streamFinishSeen = false
+    private var replyResult = ReplyResult.FAILED
     private var streamFinishReason: String? = null
     private var rawStateConfirmation: String? = null
     private class BufferedReasoning(val text: StringBuilder = StringBuilder(), var signature: String? = null)
@@ -191,6 +197,11 @@ class ConversationSession(
     private var pendingAssistantRuntime: ConversationRuntimeState? = null
 
     init {
+        scope.launch {
+            replies.generatingId.collect { id ->
+                _uiState.update { it.copy(anotherGenerating = id != null && id != record.id) }
+            }
+        }
         if (record.character.mvuProgram != null) {
             _uiState.update { it.copy(loadingConversation = true) }
             scope.launch {
@@ -229,11 +240,10 @@ class ConversationSession(
 
     fun loadConversation(conversationId: String) {
         val state = _uiState.value
-        if (state.loadingConversation || state.browserOperationRunning || (state.busy && generationJob == null)) return
+        if (state.busy || state.conversationId == conversationId) return
         _uiState.update { it.copy(loadingConversation = true) }
         scope.launch {
             try {
-                stopGenerationAndJoin()
                 if (persistedRecord != null) persistNow()
                 val opened = conversationRepository?.openForPlay(conversationId, currentPreset, browserEnvironment?.fingerprint) ?: return@launch
                 epoch++
@@ -262,7 +272,7 @@ class ConversationSession(
             _uiState.update { it.copy(input = value) }
             return
         }
-        if (_uiState.value.loadingConversation) return
+        if (_uiState.value.loadingConversation || _uiState.value.preparingTurn) return
         record = record.withDraft(value)
         _uiState.update { state ->
             state.copy(input = value, message = null, browserSnapshot = JsonObject(state.browserSnapshot + mapOf(
@@ -321,10 +331,12 @@ class ConversationSession(
 
     private suspend fun <T> withGeneration(browserId: String? = null, stream: Boolean = false, block: suspend () -> T): T = coroutineScope {
         check(generationJob == null)
+        replies.begin(record.id)
+        replyResult = ReplyResult.FAILED
         generationJob = currentCoroutineContext().job
         browserGenerationId = browserId
         _uiState.update { state ->
-            if (browserId == null) state.copy(generationPhase = GenerationPhase.ACTIVE, message = null)
+            if (browserId == null) state.copy(generationPhase = GenerationPhase.ACTIVE, preparingTurn = true, message = null)
             else state.copy(generationPhase = GenerationPhase.ACTIVE, browserOperationRunning = true,
                 browserGeneration = buildJsonObject {
                     put("id", browserId); put("text", ""); put("stream", stream); put("status", "running")
@@ -334,9 +346,15 @@ class ConversationSession(
             currentCoroutineContext().ensureActive()
             block()
         } finally {
+            val stopped = _uiState.value.generationPhase == GenerationPhase.STOPPING
             generationJob = null
             browserGenerationId = null
-            _uiState.update { it.copy(generationPhase = GenerationPhase.IDLE, browserOperationRunning = false) }
+            replies.end(when {
+                browserId != null || closing || stopped -> null
+                storageFailure != null -> ReplyResult.FAILED
+                else -> replyResult
+            })
+            _uiState.update { it.copy(generationPhase = GenerationPhase.IDLE, preparingTurn = false, browserOperationRunning = false) }
         }
     }
 
@@ -370,7 +388,7 @@ class ConversationSession(
     /** Accept a player's tap while ERA is finishing. Leave the bridge writable until it acknowledges. */
     private fun waitForEra(draft: String? = null, action: () -> Unit): Boolean {
         val state = _uiState.value
-        if (!state.canRequestTurn || state.readOnlyReason != null) return true
+        if (!state.canRequestTurn || state.readOnlyReason != null || replies.generatingId.value != null) return true
         val selection = eraSelection(state) ?: return state.busy
         if (pendingEraAction?.isActive == true) return true
         if (!state.busy && savedEraSelection.value == selection) return false
@@ -518,6 +536,7 @@ class ConversationSession(
             val excerpt = replacement?.message?.content ?: displayCache[parent.turns[index].selected.message.id]
                 ?: turns.last().selected.message.content
             record = conversationRepository?.fork(parent, child, index, replacement != null, excerpt) ?: child
+            if (generationJob != null) replies.movedToBranch(childId)
             persistedRecord = record
             epoch++
             savedEraSelection.value = null
@@ -579,6 +598,7 @@ class ConversationSession(
                             adapterId = null,
                             model = null,
                             finishReason = null,
+                            replyIssue = null,
                             inputTokens = null,
                             outputTokens = null,
                             totalTokens = null,
@@ -646,6 +666,7 @@ class ConversationSession(
                             adapterId = null,
                             model = null,
                             finishReason = null,
+                            replyIssue = null,
                             inputTokens = null,
                             outputTokens = null,
                             totalTokens = null,
@@ -720,12 +741,6 @@ class ConversationSession(
         job.cancel()
     }
 
-    private suspend fun stopGenerationAndJoin() {
-        val job = generationJob ?: return
-        cancel()
-        job.join()
-    }
-
     private var browserRegexRefreshJob: Job? = null
 
     private fun scheduleBrowserRegexRefresh() {
@@ -765,6 +780,7 @@ class ConversationSession(
                 savedEraSelection.value = null
             }
             if (method == "chat.send") {
+                require(replies.generatingId.value == null) { "另一场对话正在生成回复" }
                 require(args.isEmpty() && record.draft.isNotBlank()) { "发送需要非空草稿" }
                 require(_uiState.value.selectedConnection != null) { "请先配置模型" }
                 send()
@@ -951,7 +967,7 @@ class ConversationSession(
         currentCoroutineContext().ensureActive()
         generator.stream(connection, plan).collect { event -> when (event) {
             is GenerationEvent.TextDelta -> { require(text.length + event.text.length <= 2 * 1024 * 1024) { "生成正文超过限制" }; text.append(event.text); _uiState.update { it.copy(browserGeneration = JsonObject(it.browserGeneration + ("text" to JsonPrimitive(text.toString())))) } }
-            is GenerationEvent.Finished -> finished = event.reason in setOf("completed", "stop", "end_turn", "STOP", "stop_sequence")
+            is GenerationEvent.Finished -> if (event.reason != null) finished = replyIssue(event.reason) == null
             else -> Unit
         } }
         currentCoroutineContext().ensureActive()
@@ -970,13 +986,10 @@ class ConversationSession(
     }
 
     fun resetConversation() {
-        if (_uiState.value.readOnlyReason != null) return
-        if (_uiState.value.editingMessage || _uiState.value.worldBookSaving) return
-        if (_uiState.value.browserOperationRunning || _uiState.value.loadingConversation) return
+        if (_uiState.value.readOnlyReason != null || _uiState.value.busy) return
         _uiState.update { it.copy(loadingConversation = true) }
         scope.launch {
             try {
-                stopGenerationAndJoin()
                 persistenceJob?.cancelAndJoin()
                 val previous = record
                 val reset = fallbackRecord(
@@ -1035,6 +1048,7 @@ class ConversationSession(
         currentCoroutineContext().ensureActive()
         val globalBooks = globalWorldBooks()
         record = mvuRuntime.initialize(record, preset, compiler)
+        _uiState.update { it.copy(preparingTurn = false) }
         val evaluationInstant = Instant.ofEpochMilli(now())
         val evaluationZoneId = ZoneId.systemDefault()
         val history = if (appendAssistantTurn) record.promptMessages() else record.copy(turns = record.turns.dropLast(1)).promptMessages()
@@ -1214,7 +1228,6 @@ class ConversationSession(
             reportStorageFailure(error)
             throw error
         }
-        streamFinishSeen = false
         streamFinishReason = null
         lastPreviewAt = 0
         val priorSelection = if (appendAssistantTurn) null else lastVisibleTurn?.selectedVariantIndex
@@ -1225,22 +1238,23 @@ class ConversationSession(
             deferPublication = true
             completedMvuResult = null
             reprojectAssistantOutput(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId)
-            if (cancelled == null) {
-                if (record.character.mvuProgram != null) {
-                    check(streamFinishSeen && streamFinishReason in setOf("completed", "stop", "end_turn", "STOP", "stop_sequence")) {
-                        "回复未完整结束，MVU 变量未更新"
-                    }
-                }
+            val issue = replyIssue(streamFinishReason, error)
+            if (cancelled == null && issue == null) {
                 completedMvuResult = applyMvuUpdate(rawAssistant, pendingAssistantRuntime ?: record.runtimeState)
                 if (completedMvuResult != null) reprojectAssistantOutput(variant.id, generationId, connection, preset,
                     evaluationInstant, evaluationZoneId)
                 finishIfStreamEnded(variant.id, priorSelection)
                 updateVariant(variant.id) { it.copy(finishReason = streamFinishReason) }
-            } else finishFailure(variant.id, cancelled, error, priorSelection)
+            } else finishFailure(variant.id, cancelled == true, issue, error, priorSelection)
             if (priorSelection != null && record.findVariant(variant.id) == null) {
                 record = record.copy(runtimeState = priorRuntime)
             }
             record = commit(record, finishStream = generationId)
+            replyResult = when (record.findVariant(variant.id)?.status) {
+                PersistedMessageStatus.COMPLETE -> ReplyResult.COMPLETE
+                PersistedMessageStatus.PARTIAL -> ReplyResult.PARTIAL
+                else -> ReplyResult.FAILED
+            }
             journal = null
             deferPublication = false
             syncRecord()
@@ -1368,8 +1382,7 @@ class ConversationSession(
                 schedulePersist()
             }
             is GenerationEvent.Finished -> {
-                if (!streamFinishSeen) {
-                    streamFinishSeen = true
+                if (streamFinishReason == null && event.reason != null) {
                     streamFinishReason = event.reason
                     updateTrace { copy(finishReason = event.reason) }
                 }
@@ -1518,26 +1531,35 @@ class ConversationSession(
         }
     }
 
-    private fun finishFailure(variantId: String, cancelled: Boolean, error: Exception?, priorSelection: Int?) {
+    private fun finishFailure(variantId: String, cancelled: Boolean, issue: ReplyIssue?, error: Exception?, priorSelection: Int?) {
         pendingPlanRuntime = null
         pendingAssistantRuntime = null
         val variant = record.findVariant(variantId)
         val hasPartial = variant?.message?.let { message ->
-            message.content.isNotBlank() || (cancelled && (message.sourceText.isNotBlank() || message.reasoning.any { it.text.isNotBlank() }))
+            message.content.isNotBlank() || message.sourceText.isNotBlank() ||
+                (cancelled && message.reasoning.any { it.text.isNotBlank() })
         } == true
         if (hasPartial) {
             updateVariant(variantId) {
                 it.copy(
-                    status = if (cancelled) PersistedMessageStatus.CANCELLED else PersistedMessageStatus.ERROR,
+                    status = if (cancelled) PersistedMessageStatus.CANCELLED else PersistedMessageStatus.PARTIAL,
+                    replyIssue = issue.takeUnless { cancelled },
+                    finishReason = streamFinishReason,
                     runtimeStateAfter = record.runtimeState,
                 )
             }
         } else {
             removeVariant(variantId, priorSelection)
         }
-        val userMessage = if (cancelled) "已停止生成" else error?.userMessage().orEmpty().ifBlank { "生成失败" }
-        _uiState.update { it.copy(retryAvailable = record.turns.lastOrNull()?.role == MessageRole.USER, message = userMessage) }
-        updateTrace { copy(error = userMessage, replyMessageId = replyMessageId.takeIf { hasPartial || priorSelection != null }) }
+        val userMessage = if (cancelled) "已停止生成" else error?.userMessage() ?: issue?.label() ?: "生成失败"
+        _uiState.update { it.copy(retryAvailable = record.turns.lastOrNull()?.role == MessageRole.USER,
+            message = userMessage.takeUnless { hasPartial && !cancelled }) }
+        val diagnostic = when (error) {
+            is GatewayException.Network -> "$userMessage (${error.diagnostic})"
+            else -> userMessage
+        }
+        updateTrace { copy(error = diagnostic,
+            replyMessageId = replyMessageId.takeIf { hasPartial }) }
     }
 
     private fun selectVariant(delta: Int) {
@@ -1622,6 +1644,8 @@ class ConversationSession(
         ).copy(readOnlyReason = current.readOnlyReason, loadingConversation = current.loadingConversation,
             worldBookSaving = current.worldBookSaving, worldBookMessage = current.worldBookMessage,
             generationPhase = current.generationPhase, editingMessage = current.editingMessage,
+            preparingTurn = current.preparingTurn,
+            anotherGenerating = replies.generatingId.value?.let { it != record.id } == true,
             browserOperationRunning = current.browserOperationRunning, browserGeneration = current.browserGeneration, storageFailed = storageFailure != null)
     }
 
@@ -1952,6 +1976,7 @@ private fun ConversationRecord.toUiState(
             displayContent = displayContents[variant.message.id] ?: variant.message.content,
             displayReasoning = displayReasoning[variant.message.id] ?: variant.message.reasoning.map(ReasoningBlock::text),
             status = variant.status.toUiStatus(),
+            replyNotice = variant.replyIssue?.label(),
             metadata = if (presetId != null && adapterId != null && model != null) {
                 AssistantGenerationMetadata(
                     presetId = presetId,
@@ -2008,11 +2033,13 @@ private fun ConversationRecord.persistedTrace(): GenerationTraceState? {
         compileTrace = plan.trace,
         usage = GenerationUsage(variant.inputTokens, variant.outputTokens, variant.totalTokens, variant.cachedTokens, variant.reasoningTokens),
         finishReason = variant.finishReason,
+        error = variant.replyIssue?.label(),
     )
 }
 
 private fun PersistedMessageStatus.toUiStatus(): ChatMessageStatus = when (this) {
     PersistedMessageStatus.COMPLETE -> ChatMessageStatus.COMPLETE
+    PersistedMessageStatus.PARTIAL -> ChatMessageStatus.PARTIAL
     PersistedMessageStatus.STREAMING -> ChatMessageStatus.STREAMING
     PersistedMessageStatus.INTERRUPTED -> ChatMessageStatus.INTERRUPTED
     PersistedMessageStatus.CANCELLED -> ChatMessageStatus.CANCELLED
@@ -2025,7 +2052,14 @@ private fun Throwable.userMessage(): String = when (this) {
     is GatewayException.Authentication -> credentialFailureText(null)
     is GatewayException.AuthenticationFailure -> credentialFailureText(status)
     is GatewayException.RateLimited -> "请求过于频繁，请稍后再试"
-    is GatewayException.Network -> "无法连接到模型服务"
+    is GatewayException.Network -> when (cause) {
+        is java.io.InterruptedIOException -> "模型请求超时"
+        is java.net.UnknownHostException -> "无法解析模型服务地址"
+        is javax.net.ssl.SSLException -> "与模型服务的安全连接失败"
+        is java.net.ConnectException -> "无法连接到模型服务"
+        else -> "与模型服务的连接中断"
+    }
+    is GatewayException.ResponseTooLarge -> "模型响应超过大小限制"
     is GatewayException.Security -> "API 地址未获授权"
     is GatewayException.Configuration -> message ?: "当前模型无法表达这次请求"
     is GatewayException.HttpFailure ->

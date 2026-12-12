@@ -1,6 +1,7 @@
 package io.github.zvensmoluya.tavernplayer.app
 
 import android.graphics.Color
+import android.content.Intent
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
@@ -23,6 +24,7 @@ import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
 import io.github.zvensmoluya.tavernplayer.ui.theme.darkReadingSurface
 
 class MainActivity : ComponentActivity() {
+    private val notifications by viewModels<ReplyNotifications>()
     private val graph by lazy { AppGraph(this) }
     private val modelConnectionsViewModel by viewModels<ModelConnectionsViewModel> {
         ModelConnectionsViewModel.Factory(graph.connectionRepository, graph.gateway)
@@ -38,6 +40,7 @@ class MainActivity : ComponentActivity() {
             graph.ejsRuntime,
             graph.browserEnvironment,
             globalWorldBooks = graph.worldBookRepository::capture,
+            replies = notifications.tracker,
         )
     }
     private val characterLibraryViewModel by viewModels<CharacterLibraryViewModel> {
@@ -58,8 +61,24 @@ class MainActivity : ComponentActivity() {
         PersonaViewModel.Factory(graph.personaRepository)
     }
 
+    override fun onStart() {
+        super.onStart()
+        notifications.visible = true
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations) notifications.visible = false
+        super.onStop()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        notifications.receive(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) notifications.receive(intent)
         // 键盘避让统一交给 Compose 的 WindowInsets：只有 API 30 起系统才会在关闭 decor 适配后
         // 继续派发 IME inset；更低版本保留系统的 adjustResize 收缩窗口路径，否则输入栏会被键盘盖住。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) enableEdgeToEdge(
@@ -91,6 +110,7 @@ class MainActivity : ComponentActivity() {
                     { personaViewModel },
                     { graph.worldBookRepository },
                     appearance, graph.libraryPreferences::setAppearance,
+                    notifications = notifications,
                 )
             }
         }

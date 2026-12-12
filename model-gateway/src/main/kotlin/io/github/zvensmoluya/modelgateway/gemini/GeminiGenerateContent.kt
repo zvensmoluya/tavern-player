@@ -247,6 +247,8 @@ private fun parse(data: String): List<GeminiGenerateContentEvent> {
         throw GatewayException.Protocol("Malformed GenerateContent event JSON", error)
     }
     return buildList {
+        raw.obj("error")?.let { throw GatewayException.Protocol(it.string("message") ?: "GenerateContent stream error") }
+        raw.obj("promptFeedback")?.string("blockReason")?.let { add(GeminiGenerateContentEvent.Finished(it, raw)) }
         val candidates = raw["candidates"] as? JsonArray
         candidates?.forEach { candidateElement ->
             val candidate = candidateElement as? JsonObject ?: return@forEach

@@ -167,7 +167,7 @@ class ModelGatewayConversationGenerator(
                     is ResponsesEvent.TextDelta -> emit(GenerationEvent.TextDelta(event.text))
                     is ResponsesEvent.ReasoningDelta -> emit(GenerationEvent.ReasoningDelta(event.text))
                     is ResponsesEvent.Usage -> emit(GenerationEvent.Usage(event.usage.toGenerationUsage()))
-                    is ResponsesEvent.Finished -> emit(GenerationEvent.Finished(event.status))
+                    is ResponsesEvent.Finished -> emit(GenerationEvent.Finished(event.reason))
                     is ResponsesEvent.Failed -> throw GatewayException.Protocol(
                         event.message ?: "Responses generation failed",
                     )

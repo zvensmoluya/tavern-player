@@ -176,6 +176,7 @@ private fun parse(data: String): List<ChatCompletionsEvent> {
     } catch (error: Exception) {
         throw GatewayException.Protocol("Malformed Chat Completions event JSON", error)
     }
+    raw.obj("error")?.let { throw GatewayException.Protocol(it.string("message") ?: "Chat stream error") }
     val choices = raw["choices"] as? JsonArray
     val firstChoice = choices?.firstOrNull() as? JsonObject
     val delta = firstChoice?.obj("delta")

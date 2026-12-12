@@ -236,7 +236,7 @@ private fun parse(data: String, sseEvent: String?): List<GeminiInteractionsEvent
                 }
                 add(
                     GeminiInteractionsEvent.Finished(
-                        status = interaction?.string("status"),
+                        status = interaction?.string("status") ?: "completed",
                         interactionId = interaction?.string("id"),
                         raw = raw,
                     ),

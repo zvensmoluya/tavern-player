@@ -160,13 +160,15 @@ fun WebMessageView(
 private fun SavedMessages(state: ChatUiState, avatars: ChatAvatars, modifier: Modifier, links: BranchLinks,
     startAtOpening: Boolean, onAction: (String, String?) -> Unit) {
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(state.conversationId, links.anchor) {
+    LaunchedEffect(state.conversationId, links.anchor, links.replyEntry) {
         val index = state.messages.indexOfFirst { it.turnId == links.anchor }
         if (index >= 0) list.scrollToItem(index)
         else if (startAtOpening) list.scrollToItem(0)
         else if (state.messages.isNotEmpty()) {
             list.scrollToItem(state.messages.lastIndex)
-            list.layoutInfo.visibleItemsInfo.lastOrNull()?.let { list.scrollBy(it.size.toFloat()) }
+            if (links.replyEntry == null && !state.running) {
+                list.layoutInfo.visibleItemsInfo.lastOrNull()?.let { list.scrollBy(it.size.toFloat()) }
+            }
         }
     }
     LazyColumn(modifier, state = list, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -194,13 +196,15 @@ private fun SavedMessages(state: ChatUiState, avatars: ChatAvatars, modifier: Mo
                             color = if (item.message.role == MessageRole.ASSISTANT) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurfaceVariant)
                         if (state.readOnlyReason == null && item.message.role != MessageRole.SYSTEM) {
-                            IconButton(enabled = !state.busy, onClick = { onAction("edit", item.message.id) }) {
+                            IconButton(enabled = !state.busy && !state.anotherGenerating, onClick = { onAction("edit", item.message.id) }) {
                                 PlayerIcon(PlayerSymbol.EDIT, "编辑消息", Modifier.size(16.dp))
                             }
                         }
                     }
                     Text(item.message.content, style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Serif,
                         color = MaterialTheme.colorScheme.onBackground)
+                    item.replyNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
             if (origin?.rewritten == false) Origin()

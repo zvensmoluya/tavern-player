@@ -40,6 +40,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProtocolClientsTest {
+    @Test fun `responses exposes the reason for incomplete output separately from status`() = runBlocking {
+        HttpsTestServer().use { test ->
+            test.enqueueSse("""
+                data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}
+
+            """)
+            val event = test.gateway().responses.stream(test.target(ModelProtocol.OPENAI_RESPONSES, "/v1/responses"),
+                ResponsesRequest("test", listOf(ResponsesInputMessage(ResponsesRole.USER, "hi"))))
+                .toList().filterIsInstance<ResponsesEvent.Finished>().single()
+            assertEquals("incomplete", event.status)
+            assertEquals("max_output_tokens", event.reason)
+        }
+    }
+
     @Test
     fun `responses preserves text reasoning usage finish and unknown events`() = runBlocking {
         HttpsTestServer().use { test ->
@@ -98,6 +112,28 @@ class ProtocolClientsTest {
             assertEquals("0.7", body["temperature"].toString())
             assertEquals("0.9", body["top_p"].toString())
             assertEquals("\"high\"", body["text"]!!.jsonObject["verbosity"].toString())
+        }
+    }
+
+    @Test
+    fun `chat stream error after text reaches the caller without dropping the preceding delta`() = runBlocking {
+        HttpsTestServer().use { test ->
+            test.enqueueSse("""
+                data: {"choices":[{"delta":{"content":"portion"}}]}
+
+                data: {"error":{"message":"stream closed by provider"}}
+
+            """)
+            val events = mutableListOf<ChatCompletionsEvent>()
+            val failure = runCatching {
+                test.gateway().chatCompletions.stream(
+                    test.target(ModelProtocol.OPENAI_CHAT_COMPLETIONS, "/v1/chat/completions"),
+                    ChatCompletionsRequest("chat-model", listOf(ChatMessage(ChatRole.USER, "hi")))
+                ).toList(events)
+            }.exceptionOrNull()
+            assertTrue(failure is GatewayException.Protocol)
+            assertEquals("stream closed by provider", failure?.message)
+            assertEquals("portion", events.filterIsInstance<ChatCompletionsEvent.TextDelta>().single().text)
         }
     }
 

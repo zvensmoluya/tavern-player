@@ -78,10 +78,12 @@ class HomeScreensTest {
             rootView = LocalView.current
             HomeScaffold(AppSurface.CONVERSATIONS, onNavigate = {}) {
                 ConversationLibraryScreen(CharacterLibraryUiState(characters = characters, conversations = summaries),
-                    { null }, { selected = it }, {})
+                    { null }, { selected = it }, {}, generatingId = "old")
             }
         } }
         compose.onNodeWithText("收起那封信").assertIsDisplayed()
+        compose.onNodeWithText("正在生成回复…").assertIsDisplayed()
+        compose.onNodeWithText("较早的一场故事").assertDoesNotExist()
         compose.onNodeWithText("角色样本 A · 第 2 场").assertIsDisplayed()
         compose.onNodeWithText("最新的故事").assertIsDisplayed()
         assertTrue(compose.onNodeWithTag("recent-new").fetchSemanticsNode().boundsInRoot.top <
@@ -101,7 +103,7 @@ class HomeScreensTest {
             rootView = LocalView.current
             HomeScaffold(AppSurface.MY, onNavigate = {}) {
                 MyScreen(CharacterLibraryUiState().persona, { persona++ }, { presets++ }, { books++ }, showAvatars,
-                    { showAvatars = it }, appearance) { appearance = it }
+                    { showAvatars = it }, appearance, saveAppearance = { appearance = it })
             }
         } }
         compose.onNodeWithTag("openPersona").performClick()

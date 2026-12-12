@@ -34,6 +34,9 @@ class BrowserSession(
 ) {
     val epoch: String = UUID.randomUUID().toString()
     private val conversationId = requireNotNull(initial.conversationId)
+    // A reply may finish between mounting the WebView and its first ready packet.
+    private val initialSettledMessage = initial.messages.lastOrNull()
+        ?.takeUnless { it.status == ChatMessageStatus.STREAMING }?.message?.id
     private val character = initial.character
     private val authorOrigin = "https://c-${BrowserProgramReader.sha256(conversationId).take(24)}.cards.invalid"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -181,6 +184,7 @@ class BrowserSession(
                 add(buildJsonObject {
                     message.forEach { (key, value) -> put(key, value) }
                     put("display", display?.displayContent ?: message["message"]?.jsonPrimitive?.content.orEmpty())
+                    display?.replyNotice?.let { put("replyNotice", it) }
                     putJsonArray("reasoning") { display?.displayReasoning?.forEach { add(it) } }
                 })
             }
@@ -209,9 +213,11 @@ class BrowserSession(
                 sentAvatars = avatars
             }
             putJsonObject("flags") {
-                put("busy", state.busy); put("running", state.running); put("browserGenerating", state.browserGenerating)
+                put("busy", state.busy || state.anotherGenerating); put("running", state.running); put("browserGenerating", state.browserGenerating)
                 put("canRequestTurn", state.canRequestTurn)
                 put("anchor", links.anchor)
+                val changedWhileLoading = previous == null && state.messages.lastOrNull()?.message?.id != initialSettledMessage
+                put("replyEntry", links.replyEntry ?: if (changedWhileLoading) -1 else null)
                 put("startAtOpening", startAtOpening)
                 put("openingCover", openingCover?.path)
                 links.current?.branch?.let { origin ->
