@@ -1,13 +1,14 @@
 {
   "schemaVersion": 1,
-  "helperCommit": "dd8327d437eb0cdbd1eddc23b5491812870aa7d8",
+  "helperCommit": "e559c5a13f6337b2ac1a1086c69587793beb3823",
   "meaning": "Binding presence is not compatibility. Domains, namespace members, aliases and source dependencies are inventoried separately. No conformance percentage is computed.",
-  "hostSourceSha256": "c43fac56d554d6e15cafd5792a8f5abd89a8ff2d9345f9c3655490a6369b4bc8",
+  "hostSourceSha256": "d5ac63cffd8d84f12c92a58f9100ffc5677a702791c98607c0fdc5be7f64857a",
   "playerSources": {
-    "src/host.mjs": "c43fac56d554d6e15cafd5792a8f5abd89a8ff2d9345f9c3655490a6369b4bc8",
-    "src/session.mjs": "7ff5bce89f795025191812dbc1af85324c7631d618862151e255edeed09c0c1d",
-    "src/parent.mjs": "9a4068931f121322e4343746af32eb11bcfa7c48249208f84802c87ed852fadc",
-    "src/shell.mjs": "0dfa57ec067a4b6ef187fd382c85b6b07bee98233948a79ca73a98fab348f933"
+    "src/host.mjs": "d5ac63cffd8d84f12c92a58f9100ffc5677a702791c98607c0fdc5be7f64857a",
+    "src/session.mjs": "5cc5add304ba9628d39ebd268b1d0724f890c03e2a8b7be62ab22f5de9ca2f7c",
+    "src/parent.mjs": "119c8d5b611968eb7f8db0d16a92ad11f8e5b447ad8de91194e5fa7e8f1d76cc",
+    "src/shell.mjs": "c390e4b6e043e5fefa01be167d50cb966da9351c46c380138deafdfe75e692f2",
+    "src/presets.mjs": "42bfbc53128d012346ccf57432ea97d7a35df613e708f9ddec22357d57ef4392"
   },
   "sources": {
     "@types/function/audio.d.ts": "02c7ace1acbb1949037aca6f2156e4f109212dd6b9642a63d06934316b24c908",
@@ -1606,7 +1607,7 @@
           "declaration": "@types/function/script.d.ts",
           "line": 51,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "replaceScriptButtons",
@@ -1630,7 +1631,7 @@
           "declaration": "@types/function/script.d.ts",
           "line": 59,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "updateScriptButtonsWith",
@@ -1646,7 +1647,7 @@
           "declaration": "@types/function/script.d.ts",
           "line": 69,
           "declarationCount": 2,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         }
       ]
     },
@@ -1811,7 +1812,7 @@
         "src/function/preset.ts"
       ],
       "owner": "native-preset-repository",
-      "status": "unimplemented-bridge",
+      "status": "partial",
       "batch": "E",
       "dependencies": [
         "@/function/tavern_regex",
@@ -1829,7 +1830,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 204,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "createPreset",
@@ -1837,7 +1838,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 192,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "default_preset",
@@ -1845,7 +1846,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 143,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "deletePreset",
@@ -1853,7 +1854,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 217,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "getLoadedPresetName",
@@ -1861,7 +1862,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 161,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "getPreset",
@@ -1869,7 +1870,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 180,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "getPresetNames",
@@ -1877,7 +1878,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 150,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "isPresetNormalPrompt",
@@ -1885,7 +1886,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 139,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "isPresetPlaceholderPrompt",
@@ -1893,7 +1894,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 141,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "isPresetSystemPrompt",
@@ -1901,7 +1902,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 140,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "loadPreset",
@@ -1909,7 +1910,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 169,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "renamePreset",
@@ -1917,7 +1918,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 227,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "replacePreset",
@@ -1925,7 +1926,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 276,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "setPreset",
@@ -1933,7 +1934,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 361,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         },
         {
           "name": "updatePresetWith",
@@ -1941,7 +1942,7 @@
           "declaration": "@types/function/preset.d.ts",
           "line": 332,
           "declarationCount": 1,
-          "playerBinding": "absent"
+          "playerBinding": "binding-present"
         }
       ]
     },
@@ -3578,77 +3579,77 @@
     {
       "name": "isPresetNormalPrompt",
       "declarationTarget": "isPresetNormalPrompt",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "isPresetSystemPrompt",
       "declarationTarget": "isPresetSystemPrompt",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "isPresetPlaceholderPrompt",
       "declarationTarget": "isPresetPlaceholderPrompt",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "default_preset",
       "declarationTarget": "default_preset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "getPresetNames",
       "declarationTarget": "getPresetNames",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "getLoadedPresetName",
       "declarationTarget": "getLoadedPresetName",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "loadPreset",
       "declarationTarget": "loadPreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "createPreset",
       "declarationTarget": "createPreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "createOrReplacePreset",
       "declarationTarget": "createOrReplacePreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "deletePreset",
       "declarationTarget": "deletePreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "renamePreset",
       "declarationTarget": "renamePreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "getPreset",
       "declarationTarget": "getPreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "replacePreset",
       "declarationTarget": "replacePreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "updatePresetWith",
       "declarationTarget": "updatePresetWith",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "setPreset",
       "declarationTarget": "setPreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "getPersonaNames",
@@ -4310,77 +4311,77 @@
     {
       "name": "isPresetNormalPrompt",
       "target": "isPresetNormalPrompt",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "isPresetSystemPrompt",
       "target": "isPresetSystemPrompt",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "isPresetPlaceholderPrompt",
       "target": "isPresetPlaceholderPrompt",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "default_preset",
       "target": "default_preset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "getPresetNames",
       "target": "getPresetNames",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "getLoadedPresetName",
       "target": "getLoadedPresetName",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "loadPreset",
       "target": "loadPreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "createPreset",
       "target": "createPreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "createOrReplacePreset",
       "target": "createOrReplacePreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "deletePreset",
       "target": "deletePreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "renamePreset",
       "target": "renamePreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "getPreset",
       "target": "getPreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "replacePreset",
       "target": "replacePreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "updatePresetWith",
       "target": "updatePresetWith",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "setPreset",
       "target": "setPreset",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "getPersonaNames",
@@ -4480,17 +4481,17 @@
     {
       "name": "getScriptTrees",
       "target": "getScriptTrees",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "replaceScriptTrees",
       "target": "replaceScriptTrees",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "updateScriptTreesWith",
       "target": "updateScriptTreesWith",
-      "playerBinding": "absent"
+      "playerBinding": "binding-present"
     },
     {
       "name": "triggerSlash",

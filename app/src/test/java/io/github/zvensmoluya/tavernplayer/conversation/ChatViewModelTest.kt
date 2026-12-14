@@ -210,11 +210,12 @@ class ChatViewModelTest {
         val conversations = ConversationRepository(directory, PromptCompiler())
         val saved = conversations.create(DemoConversationContent.character, DemoConversationContent.persona, DemoConversationContent.preset)
         val generator = FakeGenerator { _, _ -> error("Cancelled request reached the model") }
-        val vm = ChatViewModel(repository(), PromptCompiler(), generator, conversations, FixedPresetSource())
+        val vm = ChatViewModel(repository(), PromptCompiler(), generator, conversations, FixedPresetSource(),
+            projectionDispatcher = mainDispatcherRule.dispatcher)
         val release = CountDownLatch(1)
         try {
             vm.loadConversation(saved.id)
-            awaitMvuIdle(vm)
+            awaitBrowserConversation(vm, saved.id)
             val actor = BrowserActor("page", saved.turns.first().id, saved.turns.first().selected.id)
             val revision = vm.uiState.value.browserSnapshot.getValue("revision").jsonPrimitive.content
             val args = kotlinx.serialization.json.Json.parseToJsonElement(
@@ -254,10 +255,11 @@ class ChatViewModelTest {
         val conversations = ConversationRepository(directory, PromptCompiler())
         val saved = conversations.create(DemoConversationContent.character, DemoConversationContent.persona,
             DemoConversationContent.preset)
-        val vm = ChatViewModel(repository(), PromptCompiler(), FakeGenerator { _, _ -> error("No generation expected") }, conversations, FixedPresetSource())
+        val vm = ChatViewModel(repository(), PromptCompiler(), FakeGenerator { _, _ -> error("No generation expected") }, conversations,
+            FixedPresetSource(), projectionDispatcher = mainDispatcherRule.dispatcher)
         try {
             vm.loadConversation(saved.id)
-            awaitMvuIdle(vm)
+            awaitBrowserConversation(vm, saved.id)
             val actor = BrowserActor("page", saved.turns[0].id, saved.turns[0].selected.id)
             val revision = vm.uiState.value.browserSnapshot.getValue("revision").jsonPrimitive.content
             val args = kotlinx.serialization.json.Json.parseToJsonElement("""{"type":"chat","data":{"score":7}}""").jsonObject
@@ -285,10 +287,11 @@ class ChatViewModelTest {
             RegexDefinition("r", "sample", "Opening", "After", disabled = true,
                 placements = setOf(RegexPlacement.AI_OUTPUT), markdownOnly = true)))
         val saved = conversations.create(character, DemoConversationContent.persona, DemoConversationContent.preset)
-        val vm = ChatViewModel(repository(), PromptCompiler(), FakeGenerator { _, _ -> error("No generation expected") }, conversations, FixedPresetSource())
+        val vm = ChatViewModel(repository(), PromptCompiler(), FakeGenerator { _, _ -> error("No generation expected") }, conversations,
+            FixedPresetSource(), projectionDispatcher = mainDispatcherRule.dispatcher)
         try {
             vm.loadConversation(saved.id)
-            awaitMvuIdle(vm)
+            awaitBrowserConversation(vm, saved.id)
             val actor = BrowserActor("script", scriptId = "sample")
             fun revision() = vm.uiState.value.browserSnapshot.getValue("revision").jsonPrimitive.content
             val wire = vm.uiState.value.browserSnapshot.getValue("characterRegexes").let { it as kotlinx.serialization.json.JsonArray }.first().jsonObject
@@ -464,6 +467,11 @@ class ChatViewModelTest {
             assertEquals(ChatMessageStatus.PARTIAL, vm.uiState.value.messages.last().status)
             assertFalse(vm.uiState.value.messages.last().message.content.contains("<StatusPlaceHolderImpl/>"))
         } finally { directory.deleteRecursively() }
+    }
+
+    // The initial fallback can also be idle. Bind the page only after its own conversation is visible.
+    private suspend fun awaitBrowserConversation(vm: ChatViewModel, id: String) {
+        withTimeout(10_000) { vm.uiState.first { it.conversationId == id && !it.busy } }
     }
 
     private suspend fun awaitMvuIdle(vm: ChatViewModel) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -1511,6 +1519,47 @@ class ChatViewModelTest {
         assertEquals("{{getglobalvar::mood}}", viewModel.uiState.value.messages[1].message.content)
         assertTrue(viewModel.uiState.value.lastTrace?.compileDiagnostics.orEmpty().any { it.code == "UNSUPPORTED_MACRO" })
         assertEquals(1, generator.calls)
+    }
+
+    @Test
+    fun `browser preset save during generation reaches the next request in another chat`() = runTest {
+        val directory = Files.createTempDirectory("shared-presets").toFile()
+        val presets = io.github.zvensmoluya.tavernplayer.presets.PresetRepository(directory, ioDispatcher = mainDispatcherRule.dispatcher)
+        val plans = mutableListOf<GenerationPlan>()
+        val release = CompletableDeferred<Unit>()
+        fun chat() = ChatViewModel(repository(), PromptCompiler(), FakeGenerator { _, plan ->
+            plans += plan
+            flow {
+                release.await()
+                emit(GenerationEvent.TextDelta("reply"))
+                emit(GenerationEvent.Finished("stop"))
+            }
+        }, presetSource = presets, projectionDispatcher = mainDispatcherRule.dispatcher)
+        val first = chat()
+        val second = chat()
+        try {
+            first.updateInput("first")
+            first.send()
+            val before = plans.single().maxOutputTokens
+            val snapshot = first.uiState.value.browserSnapshot
+            val library = snapshot.getValue("presetLibrary").jsonObject
+            val patch = kotlinx.serialization.json.Json.parseToJsonElement("""{"settings":{"max_completion_tokens":421}}""")
+            val args = JsonObject(mapOf("operation" to JsonPrimitive("replace"), "version" to library.getValue("version"),
+                "activeId" to library.getValue("activeId"), "id" to library.getValue("activeId"), "patch" to patch))
+            first.invokeBrowser(BrowserActor("script"), snapshot.getValue("revision").jsonPrimitive.content, "preset.write", args)
+            assertEquals(421, presets.captureActive().generationSettings.maxOutputTokens)
+            assertNotEquals(421, before)
+            assertEquals(before, plans.single().maxOutputTokens)
+            release.complete(Unit)
+            second.updateInput("second")
+            second.send()
+            assertEquals(421, plans.last().maxOutputTokens)
+            assertEquals(2, plans.size)
+        } finally {
+            release.complete(Unit)
+            androidx.lifecycle.ViewModelStore().apply { put("first", first); put("second", second); clear() }
+            directory.deleteRecursively()
+        }
     }
 
     @Test

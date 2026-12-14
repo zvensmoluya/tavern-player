@@ -56,13 +56,16 @@ class BrowserSession(
     @Volatile private var openingCover: OpeningCover? = null
     private var sentAvatars: JsonObject? = null
     private var sentSnapshot: JsonObject? = null
-    private var preparedPresetHash: String? = null
+    private var preparingProgram: JsonElement? = null
+    private var preparedPresetId: JsonElement? = null
+    private var loadedPresetId: JsonElement? = null
     private var preparedPreset: JsonElement = JsonNull
     private var prepareJob: Job? = null
     private val handled = LinkedHashMap<String, JsonObject>()
     private val inFlight = mutableSetOf<String>()
     private val frameOperations = mutableMapOf<String, MutableSet<Job>>()
-    private data class Frame(val actor: BrowserActor, val html: String, val kind: String, val snapshot: JsonObject?, val viewportHeight: Int)
+    private data class Frame(val actor: BrowserActor, val html: String, val kind: String, val snapshot: JsonObject?,
+                             val viewportHeight: Int, val presetId: JsonElement?)
 
     @SuppressLint("SetJavaScriptEnabled")
     fun start() {
@@ -155,25 +158,31 @@ class BrowserSession(
     }
 
     private fun preparePreset() {
-        val hash = state.browserSnapshot["presetHash"]?.jsonPrimitive?.contentOrNull ?: return
-        if (hash == preparedPresetHash) return
-        preparedPresetHash = hash
+        val raw = state.browserSnapshot["presetProgram"] ?: return
+        val presetId = state.browserSnapshot["presetId"]
+        if (raw == preparingProgram && presetId == preparedPresetId) return
+        preparingProgram = raw
+        preparedPresetId = presetId
         prepareJob?.cancel()
         prepareJob = scope.launch {
-            val program = state.browserSnapshot["presetProgram"]?.let { json.decodeFromJsonElement<io.github.zvensmoluya.tavernplayer.content.BrowserProgram>(it) }
-                ?: return@launch
+            val program = json.decodeFromJsonElement<io.github.zvensmoluya.tavernplayer.content.BrowserProgram>(raw)
             val prepared = try { environment.prepare(program) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { program.copy(blockedSourceIds = program.sources.map { it.id }.toSet(), diagnostics = program.diagnostics + "当前预设的程序无法完成装载校验") }
             val checked = if (prepared.mvu != null) prepared.copy(mvu = null,
                 diagnostics = prepared.diagnostics + "预设内的 MVU 注册不能替换当前会话的角色 Schema，已停用该注册") else prepared
-            if (preparedPresetHash == hash) { preparedPreset = json.encodeToJsonElement(checked); sendSnapshot() }
+            if (preparingProgram === raw) {
+                loadedPresetId = presetId
+                preparedPreset = json.encodeToJsonElement(checked)
+                sendSnapshot()
+            }
         }
     }
 
     private fun snapshot(): JsonObject = buildJsonObject {
         state.browserSnapshot.forEach { (key, value) -> put(key, value) }
         put("presetProgram", preparedPreset)
+        put("preparedPresetId", loadedPresetId ?: JsonNull)
         put("generation", state.browserGeneration)
         put("generating", state.running || state.browserGenerating)
         val ui = state.messages.associateBy { it.message.id }
@@ -274,6 +283,9 @@ class BrowserSession(
                     val frame = frames[request["actorToken"]?.jsonPrimitive?.content] ?: error("作者页面已销毁")
                     require(frame.kind == "page" || frame.kind == "script") { "该网页实例没有业务操作权限" }
                     val actor = frame.actor
+                    if (method == "host.preset.write" && actor.scriptId?.startsWith("preset:") == true) {
+                        require(frame.presetId == args["activeId"]) { "脚本所属预设已切换" }
+                    }
                     if (actor.turnId != null) require(state.browserSnapshot["messages"]?.jsonArray?.any {
                         it.jsonObject["turnId"]?.jsonPrimitive?.content == actor.turnId && it.jsonObject["variantId"]?.jsonPrimitive?.content == actor.variantId
                     } == true) { "页面所属候选已失效" }
@@ -318,7 +330,7 @@ class BrowserSession(
         val html = source?.get("content")?.jsonPrimitive?.content ?: args["html"]?.jsonPrimitive?.content ?: error("缺少网页内容")
         require(html.length <= 2 * 1024 * 1024) { "网页超过 2 MiB" }
         frames[token] = Frame(actor, html, kind!!, if (kind == "session") snapshot() else null,
-            args["viewportHeight"]?.jsonPrimitive?.intOrNull?.coerceIn(100, 5000) ?: 800)
+            args["viewportHeight"]?.jsonPrimitive?.intOrNull?.coerceIn(100, 5000) ?: 800, loadedPresetId)
         return buildJsonObject { put("token", token); put("url", "$authorOrigin/frame/$token") }
     }
 

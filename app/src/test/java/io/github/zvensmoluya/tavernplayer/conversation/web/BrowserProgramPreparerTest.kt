@@ -80,6 +80,18 @@ class BrowserProgramPreparerTest {
         assertNull(MvuBundle.from("https://example.org/help?url=$url"))
     }
 
+    @Test fun largeUiModulesStillRequireValidSyntaxAndDependencyChecks() = runBlocking {
+        val ui = "const markup = '${"<div></div>".repeat(26_000)}';"
+        val loader = "import 'https://cdn.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';"
+        val sources = listOf(ui, "$ui const broken = ;", "$ui $loader", loader).mapIndexed { i, script ->
+            BrowserScriptSource("s$i", "/scripts/$i", script, BrowserProgramReader.sha256(script), true)
+        }
+        val program = preparer.prepare(BrowserProgram(sources = sources))
+        assertEquals(setOf("s1", "s2"), program.blockedSourceIds)
+        assertEquals(setOf("s3"), program.mvuSourceIds)
+        assertTrue(program.diagnostics.any { it.contains("/scripts/1：无法解析助手脚本") })
+    }
+
     @Test fun betaOriginalInitializesAndUpdatesThroughThePinnedMvuHost() = runBlocking {
         val hash = "3fe1f8be2566ee5ba109fd9e00512554448d227cf2c50f53dc075b7ebd913c05"
         val source = assets.toPath().resolve("../../../..").normalize().resolve("source").toFile()

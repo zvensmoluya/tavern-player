@@ -1,4 +1,5 @@
 import { createSession } from './session.mjs';
+import { createPresets } from './presets.mjs';
 import mergeWith from 'lodash/mergeWith.js';
 import unset from 'lodash/unset.js';
 
@@ -42,6 +43,7 @@ export function createHost({ initial, actor, request, notify = () => {}, display
   const receive = next => session.receive(next);
   const enqueue = (method, args, project) => session.enqueue(owner, request, method, args, project);
   const flush = () => session.flush(owner);
+  const presets = createPresets(session, enqueue, notify);
   function index(value) {
     if (value === undefined) {
       const owned = session.state.messages.find(m => m.turnId === actor.turnId);
@@ -55,7 +57,7 @@ export function createHost({ initial, actor, request, notify = () => {}, display
   function variableTarget(options = {}) {
     only(options, ['type', 'message_id', 'script_id']);
     const type = options.type ?? 'chat';
-    if (!['chat', 'message', 'script', 'character'].includes(type)) throw new Error('Unsupported variable scope: ' + type);
+    if (!['chat', 'message', 'script', 'character', 'preset'].includes(type)) throw new Error('Unsupported variable scope: ' + type);
     if (type === 'script') {
       if (!actor.scriptId || (options.script_id !== undefined && options.script_id !== scriptId)) throw new Error('Unavailable script scope');
       return { type, key: actor.scriptId };
@@ -70,6 +72,11 @@ export function createHost({ initial, actor, request, notify = () => {}, display
   }
   function readVariables(target, source = session.state) {
     if (target.type === 'character') return source.characterVariables ?? source.program?.variables ?? {};
+    if (target.type === 'preset') {
+      const lib = source.presetLibrary;
+      if (!lib) throw new Error('Unsupported preset library');
+      return lib.items[lib.activeId].preset.extensions.tavern_helper.variables;
+    }
     if (target.type === 'chat') return source.chatVariables;
     if (target.type === 'script') return source.scriptVariables[target.key] ?? scriptSource?.data ?? {};
     return source.messages[target.message_id].data;
@@ -110,6 +117,7 @@ export function createHost({ initial, actor, request, notify = () => {}, display
   }
   function replaceVariables(data, options) {
     object(data); data = clone(data); const target = variableTarget(options);
+    if (target.type === 'preset') return presets.replaceVariables(data);
     const args = { type: target.type, data: clone(data) };
     if (target.type === 'message') args.message_id = target.message_id;
     // Upstream's synchronous return is retained; failures surface through the stopped runtime.
@@ -117,6 +125,10 @@ export function createHost({ initial, actor, request, notify = () => {}, display
   }
   function updateVariablesWith(updater, options) {
     if (typeof updater !== 'function') throw new Error('Updater must be a function');
+    if (options?.type === 'preset') {
+      variableTarget(options);
+      return presets.updateVariablesWith(updater);
+    }
     const commit = next => { replaceVariables(next, options); return next; };
     const next = updater(getVariables(options));
     return next && typeof next.then === 'function' ? next.then(commit) : commit(next);
@@ -310,24 +322,42 @@ export function createHost({ initial, actor, request, notify = () => {}, display
   function regexScope(options = {}) {
     only(options, ['type', 'name', 'scope', 'enable_state']);
     const scope = options.type ?? options.scope ?? 'all';
+    if (!['all', 'enabled', 'disabled'].includes(options.enable_state ?? 'all')) throw new Error('Invalid regex enabled filter');
+    if (scope === 'preset') return false;
     if (!['character', 'all'].includes(scope)) throw new Error('Unsupported regex scope: ' + scope);
     if (options.name !== undefined && options.name !== 'current') throw new Error('Unavailable character regex asset');
-    if (!['all', 'enabled', 'disabled'].includes(options.enable_state ?? 'all')) throw new Error('Invalid regex enabled filter');
     return options.type === undefined;
   }
   function getTavernRegexes(options) {
     const legacy = regexScope(options);
-    return clone(session.state.characterRegexes ?? []).filter(rule => !options?.enable_state || options.enable_state === 'all' || rule.enabled === (options.enable_state === 'enabled'))
+    const rules = (options?.type ?? options?.scope) === 'preset'
+      ? presets.getPreset(options.name ?? 'in_use').extensions.regex_scripts : clone(session.state.characterRegexes ?? []);
+    return rules.filter(rule => !options?.enable_state || options.enable_state === 'all' || rule.enabled === (options.enable_state === 'enabled'))
       .map(rule => legacy ? { ...rule, scope: 'character' } : rule);
   }
   async function replaceTavernRegexes(regexes, options) {
     regexScope(options);
     if (!Array.isArray(regexes)) throw new Error('Regexes must be an array');
+    if ((options?.type ?? options?.scope) === 'preset') {
+      await presets.updatePresetWith(options.name ?? 'in_use', preset => {
+        preset.extensions.regex_scripts = regexes;
+        return preset;
+      });
+      return;
+    }
     if (regexes.some(rule => rule.scope && rule.scope !== 'character')) throw new Error('Unsupported regex scope');
     await enqueue('regex.replace', { regexes });
   }
   async function updateTavernRegexesWith(updater, options) {
     if (typeof updater !== 'function') throw new Error('Updater must be a function');
+    if ((options?.type ?? options?.scope) === 'preset') {
+      const saved = await presets.updatePresetWith(options.name ?? 'in_use', async preset => {
+        preset.extensions.regex_scripts = await updater(preset.extensions.regex_scripts);
+        if (!Array.isArray(preset.extensions.regex_scripts)) throw new Error('Regexes must be an array');
+        return preset;
+      });
+      return saved.extensions.regex_scripts;
+    }
     const regexes = await updater(getTavernRegexes(options));
     await replaceTavernRegexes(regexes, options);
     return regexes;
@@ -340,6 +370,16 @@ export function createHost({ initial, actor, request, notify = () => {}, display
     return true;
   }
   const api = {
+    default_preset: presets.default_preset,
+    isPresetSystemPrompt: presets.isPresetSystemPrompt, isPresetPlaceholderPrompt: presets.isPresetPlaceholderPrompt,
+    isPresetNormalPrompt: presets.isPresetNormalPrompt,
+    getPresetNames: presets.getPresetNames, getLoadedPresetName: presets.getLoadedPresetName,
+    getPreset: presets.getPreset, loadPreset: presets.loadPreset,
+    createPreset: presets.createPreset, createOrReplacePreset: presets.createOrReplacePreset,
+    deletePreset: presets.deletePreset, renamePreset: presets.renamePreset,
+    replacePreset: presets.replacePreset, updatePresetWith: presets.updatePresetWith, setPreset: presets.setPreset,
+    getScriptTrees: presets.getScriptTrees, replaceScriptTrees: presets.replaceScriptTrees,
+    updateScriptTreesWith: presets.updateScriptTreesWith,
     SillyTavern: Object.freeze({
       get name1() { return session.state.userName; },
       get name2() { return session.state.characterName; },

@@ -150,6 +150,8 @@ test('once and removal apply before reentrant delivery', async () => {
 
 test('module inspection separates standalone imports from imports with author effects', () => {
   const url = 'https://cdn.example.org/module.js';
+  assert.deepEqual(inspect("const ui = () => document.body"), { imports: [], standaloneImport: null });
+  assert.throws(() => inspect("const ui = ;"), SyntaxError);
   for (const script of [`import '${url}';`, `await import('${url}')`, `import(\`${url}\`)`,
     `const url = '${url}'; await import(url)`]) assert.equal(inspect(script).standaloneImport, url);
   for (const script of [`import value from '${url}'`, `import '${url}'; window.count++`,

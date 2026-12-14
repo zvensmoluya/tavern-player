@@ -27,6 +27,9 @@ export function cssResources(source, replacements = {}) {
 // Report syntax only. Android owns module identity for both preparation and WebView requests.
 export function inspect(source) {
   const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+  // Always validate syntax. Large UI scripts with neither keyword have no
+  // module dependencies to find, so skip a second pass over the entire AST.
+  if (!source.includes('import') && !source.includes('export')) return { imports: [], standaloneImport: null };
   const imports = [];
   walk(tree, node => {
     if (node.type === 'ImportDeclaration' || node.type === 'ExportAllDeclaration' || node.type === 'ExportNamedDeclaration') {

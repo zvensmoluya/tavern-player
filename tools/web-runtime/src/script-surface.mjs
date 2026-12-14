@@ -30,6 +30,11 @@ export function observeScriptSurface(send) {
       // Fixed children can extend outside a wrapper, including a zero-sized mount point.
       for (const child of element.children) visit(child);
     }
+    // Some presets mount overlays beside body. Never count the viewport-sized
+    // document containers themselves as controls or they would block chat gestures.
+    for (const element of document.documentElement.children) {
+      if (element !== document.head && element !== document.body) visit(element);
+    }
     for (const element of document.body.children) visit(element);
     for (const node of observed) if (!next.has(node)) sizes.unobserve(node);
     for (const node of next) if (!observed.has(node)) sizes.observe(node);

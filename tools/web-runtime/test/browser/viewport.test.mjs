@@ -518,12 +518,17 @@ test('a fixed reading palette reaches static text without restarting frames or o
   } finally { await browser.close(); }
 });
 
-test('preset script controls float within the viewport and leave the chat reachable', async () => {
+for (const mount of ['body', 'documentElement']) {
+  test(`preset controls mounted on ${mount} float within the viewport and leave the chat reachable`,
+    () => checkFloatingControls(mount));
+}
+
+async function checkFloatingControls(mount) {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {
     const source = { id: 'floating', enabled: true, sha256: 'one', buttons: [], content: `
       const doc = parent.document;
-      const root = doc.body.appendChild(doc.createElement('div'));
+      const root = doc.${mount}.appendChild(doc.createElement('div'));
       root.style.cssText = 'height:0;pointer-events:none';
       const button = root.appendChild(doc.createElement('button'));
       button.textContent = 'Open panel';
@@ -561,8 +566,10 @@ test('preset script controls float within the viewport and leave the chat reacha
     await page.waitForFunction(y => scrollY < y, start);
     await page.locator('#bottom').click();
     await page.locator('#scripts').getByRole('button', { name: 'Panel settings' }).click();
-    assert.equal(await panel.isVisible(), true);
+    await surface.getByText('Close panel').click();
+    await page.waitForFunction(() => !document.elementFromPoint(20, 80)?.matches('.script-surface'));
+    assert.equal(await panel.isVisible(), false);
     await page.waitForFunction(() => document.getElementById('toast').textContent === '');
     assert.equal(await page.locator('#notice').textContent(), '');
   } finally { await browser.close(); }
-});
+}

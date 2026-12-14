@@ -110,7 +110,7 @@ const bound = [...registrationBody.matchAll(/^      (_\w+),/gm)]
 const catalog = { schemaVersion: 1, helperCommit: execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
   meaning: 'Binding presence is not compatibility. Domains, namespace members, aliases and source dependencies are inventoried separately. No conformance percentage is computed.',
   hostSourceSha256: hash(hostSource),
-  playerSources: Object.fromEntries(await Promise.all(['host', 'session', 'parent', 'shell'].map(async name =>
+  playerSources: Object.fromEntries(await Promise.all(['host', 'session', 'parent', 'shell', 'presets'].map(async name =>
     ['src/' + name + '.mjs', hash(await readFile(resolve(here, 'src/' + name + '.mjs'), 'utf8'))]))),
   sources: Object.fromEntries([...files].sort(([a], [b]) => a.localeCompare(b, 'en'))),
   domains, declarationFacade: facade, runtimeRegistrations: registered, iframeBoundRegistrations: bound };

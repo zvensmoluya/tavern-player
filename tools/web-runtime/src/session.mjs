@@ -22,7 +22,9 @@ export function createSession(initial) {
   }
   function rebuild() { state = clone(base); for (const item of pending) if (item.owner.active) item.project?.(state); changed(); }
   function receive(next) {
+    const previous = base.presetLibrary;
     base = clone(next);
+    if (previous && previous.version > base.presetLibrary?.version) base.presetLibrary = previous;
     accept(() => rebuild());
   }
   // The shell already knows which messages changed. Keep unchanged historical payloads local
@@ -30,6 +32,7 @@ export function createSession(initial) {
   function receiveDelta(delta) {
     function apply(current) {
       const changes = clone(delta.changes ?? {});
+      if (changes.presetLibrary?.version < base.presetLibrary?.version) delete changes.presetLibrary;
       if (!delta.messages?.length && !delta.order) return { ...current, ...changes };
       const messages = new Map(current.messages.map(message => [message.turnId, message]));
       for (const message of delta.messages ?? []) messages.set(message.turnId, clone(message));
@@ -194,16 +197,35 @@ export function createSession(initial) {
     enqueue(owner, request, method, args, project) {
       try { check(owner); } catch (error) { return Promise.reject(error); }
       args = clone(args);
-      const item = { owner, project }; pending.push(item); project?.(state); changed();
+      const item = { owner, project, method }; pending.push(item); project?.(state); changed();
       const run = queue.then(async () => {
         check(owner);
         try {
+          if (item.invalid) throw new Error('Previous preset write failed, read the preset again');
           const result = await request(method, args, base.revision);
           const index = pending.indexOf(item); if (index >= 0) pending.splice(index, 1);
+          // Native library notifications and the write receipt may arrive in either order.
+          if (method === 'preset.write' && !result?.snapshot) {
+            const lib = base.presetLibrary, saved = result.value;
+            if (saved.version > lib.version) {
+              if (saved.item) lib.items[saved.id] = saved.item;
+              if (args.operation === 'delete') delete lib.items[saved.id];
+              lib.activeId = saved.activeId;
+              lib.version = saved.version;
+            }
+          }
           if (result?.snapshot) receive({ ...base, ...result.snapshot }); else rebuild();
           return result?.value;
         } catch (error) {
-          if (owner.active) stop(error);
+          // A queued edit can have observed a synchronous selection or switch that never committed.
+          // Its predicted version may even match an unrelated native edit. Never replay it there.
+          if (method === 'preset.write') {
+            for (const next of pending) if (next.method === method && next !== item) {
+              next.invalid = true;
+              next.project = null;
+            }
+          }
+          if (owner.active && method !== 'preset.write') stop(error);
           else { const index = pending.indexOf(item); if (index >= 0) pending.splice(index, 1); rebuild(); }
           throw error;
         }

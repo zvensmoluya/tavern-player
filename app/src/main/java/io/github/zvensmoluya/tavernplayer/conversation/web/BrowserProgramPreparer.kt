@@ -1,6 +1,7 @@
 package io.github.zvensmoluya.tavernplayer.conversation.web
 
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.QuickJsInterruptedException
 import io.github.zvensmoluya.tavernplayer.content.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
@@ -29,13 +30,17 @@ class BrowserProgramPreparer(private val loadParser: suspend () -> String) {
             val diagnostics = program.diagnostics.toMutableList()
             require(program.sources.all { BrowserProgramReader.sha256(it.content) == it.sha256 }) { "网页脚本与原文哈希不匹配" }
             program.sources.filter { it.enabled }.forEach { source ->
+                // Parsing a bundled UI module on a cold WebView startup can take
+                // longer than a small loader. This budget applies only to Acorn.
+                engine.evaluationTimeoutMillis = if (source.content.length >= 256 * 1024) 10_000 else 2_000
                 val module = try {
                     val result = engine.evaluate<String>("JSON.stringify(PlayerPrograms.inspect(${JsonPrimitive(source.content)}))")
                     Json.decodeFromString<ModuleImports>(result)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
-                    diagnostics += "${source.pointer}：无法解析助手脚本"
+                } catch (error: Exception) {
+                    val reason = if (error is QuickJsInterruptedException) "助手脚本解析超时" else "无法解析助手脚本"
+                    diagnostics += "${source.pointer}：$reason"
                     blocked += source.id
                     return@forEach
                 }

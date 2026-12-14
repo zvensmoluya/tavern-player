@@ -8,6 +8,7 @@ import io.github.zvensmoluya.tavernplayer.content.PresetImporter
 import java.io.File
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -136,6 +137,92 @@ class PresetRepositoryTest {
 
         val conflict = runCatching { repository.saveAs(editedDefault, "MY DEFAULT") }.exceptionOrNull()
         assertTrue(conflict is PresetNameConflictException)
+    }
+
+    @Test fun `browser preset changes persist without rewriting unrelated fields or the reset point`() = runTest {
+        val root = temporary.newFolder("helper")
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val repository = PresetRepository(root, ioDispatcher = dispatcher)
+        val raw = Json.parseToJsonElement(presetJson(0.7, "private-field").decodeToString()).jsonObject
+        val extra = Json.parseToJsonElement("""
+            {"regex_scripts":[{"id":"r","scriptName":"R","findRegex":"test","replaceString":"new",
+              "placement":[2],"substituteRegex":2,"disabled":true,"unknown":"opaque"}],
+             "tavern_helper":[["scripts",[{"type":"folder","id":"f","scripts":[
+              {"type":"script","id":"s","name":"S","enabled":false,"content":"hiddenSource()"}]}]],["variables",{}]]}
+        """)
+        val source = JsonObject(raw + ("extensions" to extra))
+        repository.importPreset(source.toString().encodeToByteArray(), "A.json")
+        val original = repository.captureActive()
+        val draft = repository.save(original.copy(generationSettings =
+            original.generationSettings.withEnabled(PresetGenerationParameter.TEMPERATURE, false)))
+        val view = repository.library.value.browserView
+        assertFalse(view.toString().contains("private-field"))
+        assertFalse(view.toString().contains("hiddenSource"))
+        val preset = view.getValue("items").jsonObject.getValue(original.id).jsonObject.getValue("preset").jsonObject
+        fun JsonElement.enabled(value: Boolean) = JsonObject(jsonObject + ("enabled" to JsonPrimitive(value)))
+        val extensions = preset.getValue("extensions").jsonObject
+        val patch = buildJsonObject {
+            put("prompts", JsonArray(preset.getValue("prompts").jsonArray.map { it.enabled(false) }))
+            put("prompts_unused", preset.getValue("prompts_unused"))
+            put("regex_scripts", JsonArray(extensions.getValue("regex_scripts").jsonArray.map { it.enabled(true) }))
+            val folder = extensions.getValue("tavern_helper").jsonObject.getValue("scripts").jsonArray.single().jsonObject
+            val scripts = folder.getValue("scripts").jsonArray.map { it.enabled(true) }
+            put("scripts", JsonArray(listOf(JsonObject(folder + ("scripts" to JsonArray(scripts))))))
+            putJsonObject("variables") { put("flag", true) }
+            putJsonObject("settings") { put("max_completion_tokens", 888) }
+        }
+        val command = buildJsonObject {
+            put("operation", "replace")
+            put("version", view.getValue("version"))
+            put("activeId", original.id)
+            put("id", original.id)
+            put("patch", patch)
+        }
+        repository.writeFromBrowser(command)
+        assertTrue(runCatching { repository.writeFromBrowser(command) }.isFailure)
+        assertTrue(runCatching { repository.save(draft) }.isFailure)
+        val reopened = PresetRepository(root, ioDispatcher = dispatcher)
+        val saved = reopened.captureActive()
+        assertTrue(saved.promptOrder.none { it.enabled })
+        assertEquals(888, saved.generationSettings.maxOutputTokens)
+        assertEquals(draft.generationSettings.disabledParameters, saved.generationSettings.disabledParameters)
+        assertEquals(original.regexScripts.single().copy(disabled = false), saved.regexScripts.single())
+        val program = io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader.preset(saved.source)
+        assertTrue(program.sources.single().enabled)
+        assertEquals("hiddenSource()", program.sources.single().content)
+        assertEquals(JsonPrimitive(true), program.variables["flag"])
+        assertTrue(saved.source.toString().contains("private-field"))
+        assertEquals(original.promptOrder, reopened.initialVersion(saved.id).promptOrder)
+        assertTrue(original.promptOrder.all { it.enabled })
+    }
+
+    @Test fun `browser library operations keep selection global reject conflicts and protect the default`() = runTest {
+        val root = temporary.newFolder("selection")
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val repo = PresetRepository(root, ioDispatcher = dispatcher)
+        val fallback = repo.captureActive()
+        suspend fun write(operation: String, id: String, name: String = "") = repo.writeFromBrowser(buildJsonObject {
+            put("version", repo.library.value.version)
+            put("activeId", repo.library.value.activePresetId)
+            put("operation", operation)
+            put("id", id)
+            put("name", name)
+            if (operation == "create") putJsonObject("patch") {
+                val preset = fallback.browserItem().getValue("preset").jsonObject
+                put("prompts", preset.getValue("prompts"))
+                put("prompts_unused", preset.getValue("prompts_unused"))
+            }
+        })
+        val id = write("create", "", "Test").text("id")
+        assertEquals(fallback.id, repo.captureActive().id)
+        assertTrue(runCatching { write("create", "", "test") }.isFailure)
+        write("load", id)
+        write("rename", id, "Renamed")
+        assertEquals("Renamed", PresetRepository(root, ioDispatcher = dispatcher).captureActive().name)
+        assertTrue(runCatching { write("delete", fallback.id) }.isFailure)
+        write("delete", id)
+        assertEquals(fallback.id, repo.captureActive().id)
+        assertEquals(1, repo.library.value.presets.size)
     }
 
     private fun presetJson(temperature: Double, secret: String? = null): ByteArray = """

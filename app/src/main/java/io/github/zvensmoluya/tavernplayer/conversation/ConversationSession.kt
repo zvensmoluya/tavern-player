@@ -14,6 +14,7 @@ import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.worldbooks.GlobalWorldBook
 import io.github.zvensmoluya.tavernplayer.content.mvuProgram
 import io.github.zvensmoluya.tavernplayer.presets.ActivePresetSource
+import io.github.zvensmoluya.tavernplayer.presets.PresetRepository
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -148,6 +150,8 @@ class ConversationSession(
     private val replies: ReplyTracker = ReplyTracker(),
 ) {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
+    private val presetRepository = presetSource as? PresetRepository
+    private var currentLibrary = presetRepository?.library?.value?.browserView
     private var currentPreset = presetSource.captureActive()
     private var record: ConversationRecord = fallbackRecord(characterAsset, persona, currentPreset)
     private val displayCache = record.selectedMessages().associate { it.id to it.content }.toMutableMap()
@@ -158,6 +162,7 @@ class ConversationSession(
         record.toUiState(
             loadingConnections = true,
             activePreset = currentPreset,
+            presetLibrary = currentLibrary,
             displayContents = displayCache,
             displayReasoning = displayReasoningCache,
         ),
@@ -228,12 +233,20 @@ class ConversationSession(
             }
         }
         scope.launch {
-            presetSource.activePreset.collect { active ->
+            val changes = presetRepository?.library?.map { it.activePreset to it.browserView }
+                ?: presetSource.activePreset.map { it to null }
+            var initial = true
+            changes.collect { (active, library) ->
+                val changed = initial || currentPreset.id != active.id || currentPreset.contentSha256 != active.contentSha256
+                initial = false
+                currentLibrary = library
                 currentPreset = active.snapshot()
                 _uiState.update {
-                    it.copy(activePresetId = currentPreset.id, activePresetName = currentPreset.name)
+                    it.copy(activePresetId = active.id, activePresetName = active.name,
+                        browserSnapshot = if (library == null) it.browserSnapshot
+                            else JsonObject(it.browserSnapshot + ("presetLibrary" to library)))
                 }
-                if (!_uiState.value.running) refreshDisplayCache(currentPreset)
+                if (!_uiState.value.running && changed) refreshDisplayCache(currentPreset)
             }
         }
     }
@@ -766,6 +779,12 @@ class ConversationSession(
             return buildJsonObject { put("snapshot", BrowserConversation.snapshot(record)); put("value", JsonNull) }
         }
         return browserHostMutex.withLock {
+            if (method == "preset.write") {
+                BrowserConversation.authorize(record, actor, revision)
+                val repository = presetRepository ?: error("当前环境没有预设库")
+                val receipt = repository.writeFromBrowser(args)
+                return@withLock buildJsonObject { put("value", receipt) }
+            }
             if (method == "era.settled") return@withLock finishEraWrite(actor, args)
             require(!_uiState.value.busy) { "会话正在处理其他操作" }
             // A player may type while the framework writes to a floor. Those operations
@@ -1024,6 +1043,7 @@ class ConversationSession(
                 _uiState.value = record.toUiState(
                     loadingConnections = state.loadingConnections,
                     activePreset = currentPreset,
+                    presetLibrary = currentLibrary,
                     readyConnections = state.readyConnections,
                     selectedConnectionId = state.selectedConnectionId,
                     displayContents = displayCache,
@@ -1634,6 +1654,7 @@ class ConversationSession(
             input = record.draft,
             loadingConnections = current.loadingConnections,
             activePreset = currentPreset,
+            presetLibrary = currentLibrary,
             readyConnections = current.readyConnections,
             selectedConnectionId = current.selectedConnectionId,
             retryAvailable = retryAvailable,
@@ -1939,6 +1960,7 @@ private fun ConversationRecord.toUiState(
     input: String = draft,
     loadingConnections: Boolean,
     activePreset: PresetAsset,
+    presetLibrary: JsonObject?,
     readyConnections: List<StoredConnection> = emptyList(),
     selectedConnectionId: String? = null,
     retryAvailable: Boolean = false,
@@ -1951,6 +1973,7 @@ private fun ConversationRecord.toUiState(
     browserSnapshot = buildJsonObject {
         BrowserConversation.snapshot(this@toUiState).forEach { (key, value) -> put(key, value) }
         put("program", Json.encodeToJsonElement(BrowserProgram.serializer(), character.browserProgram ?: BrowserProgram()))
+        presetLibrary?.let { put("presetLibrary", it) }
         put("presetId", activePreset.id)
         put("presetHash", activePreset.contentSha256)
         val presetProgram = runCatching { io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader.preset(activePreset.source) }

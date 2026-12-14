@@ -5,7 +5,7 @@ import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import kotlinx.serialization.json.*
 
 /** Helper wire format mapped onto the same definitions used by Prompt and Display. */
-internal object BrowserRegex {
+object BrowserRegex {
     private val placements = mapOf("user_input" to RegexPlacement.USER_INPUT, "ai_output" to RegexPlacement.AI_OUTPUT,
         "slash_command" to RegexPlacement.SLASH_COMMAND, "world_info" to RegexPlacement.WORLD_INFO, "reasoning" to RegexPlacement.REASONING)
     fun encode(rule: RegexDefinition): JsonObject = buildJsonObject {
@@ -21,6 +21,11 @@ internal object BrowserRegex {
     fun replace(record: ConversationRecord, args: JsonObject): ConversationRecord {
         args.only("regexes")
         val values = args["regexes"] as? JsonArray ?: error("正则必须为数组")
+        val rules = decode(values, record.character.regexScripts)
+        return record.copy(character = record.character.copy(regexScripts = rules))
+    }
+
+    fun decode(values: JsonArray, existing: List<RegexDefinition>): List<RegexDefinition> {
         require(values.size <= 512 && values.toString().length <= 8 * 1024 * 1024) { "正则数据超过限制" }
         val rules = values.map { raw ->
             val item = raw as? JsonObject ?: error("正则必须为对象")
@@ -40,10 +45,14 @@ internal object BrowserRegex {
                 runOnEdit = flag(item, "run_on_edit"), minDepth = depth("min_depth"), maxDepth = depth("max_depth"))
         }
         require(rules.map { it.id }.distinct().size == rules.size) { "正则身份不能重复" }
-        // Preserve fields not exposed by the helper when its representable value is unchanged.
-        val previous = record.character.regexScripts.associateBy { it.id }
-        return record.copy(character = record.character.copy(regexScripts = rules.map { rule ->
-            previous[rule.id]?.takeIf { encode(it) == encode(rule) } ?: rule
-        }))
+        val previous = existing.associateBy { it.id }
+        return rules.map { rule ->
+            val old = previous[rule.id] ?: return@map rule
+            if (encode(old) == encode(rule)) old else rule.copy(
+                raw = old.raw,
+                substitutionMode = old.substitutionMode,
+                placements = rule.placements + (old.placements - placements.values.toSet()),
+            )
+        }
     }
 }

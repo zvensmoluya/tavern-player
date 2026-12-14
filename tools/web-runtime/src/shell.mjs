@@ -58,8 +58,10 @@ function publishMessageFacts(next) {
 function rpc(method, args = {}, extra = {}) {
   const id = String(++sequence);
   return new Promise((resolve, reject) => {
+    const packet = JSON.stringify({ id, epoch, method, args, revision: snapshot?.revision, ...extra });
+    if (packet.length > 3 * 1024 * 1024) throw new Error('网页请求超过 3 MiB，未保存');
     pending.set(id, { resolve, reject });
-    window.PlayerBridge.postMessage(JSON.stringify({ id, epoch, method, args, revision: snapshot?.revision, ...extra }));
+    window.PlayerBridge.postMessage(packet);
   });
 }
 function post(frame, data) { frame.element.contentWindow?.postMessage({ ...data, epoch }, frame.origin); }
@@ -516,7 +518,7 @@ async function render() {
 
 async function updateScripts() {
   if (flags.running || flags.browserGenerating) return;
-  const key = JSON.stringify([snapshot.program, snapshot.presetHash, snapshot.presetProgram]);
+  const key = JSON.stringify([snapshot.program, snapshot.preparedPresetId, snapshot.presetProgram]);
   if (key === programKey) return;
   programKey = key;
   const wanted = new Map();
@@ -525,13 +527,18 @@ async function updateScripts() {
     if (program.diagnostics?.length) notice(program.diagnostics.join('\n'));
     for (const source of program.sources ?? []) if (source.enabled && !program.mvuSourceIds?.includes(source.id) && !program.blockedSourceIds?.includes(source.id)) wanted.set(source.id, source);
   }
-  for (const [id, item] of scriptFrames) if (wanted.get(id)?.sha256 !== item.hash) { dispose(item.frame); item.node.remove(); scriptFrames.delete(id); }
+  for (const [id, item] of scriptFrames) {
+    if (wanted.get(id)?.sha256 !== item.hash || (id.startsWith('preset:') && item.presetId !== snapshot.preparedPresetId)) {
+      dispose(item.frame); item.node.remove(); scriptFrames.delete(id);
+    }
+  }
   for (const [id, source] of wanted) if (!scriptFrames.has(id)) {
     const frame = await createFrame('script', '', null, id), node = document.createElement('span');
     frame.element.className = 'script-surface';
     document.body.append(frame.element);
     document.getElementById('scripts').append(node);
-    const item = { frame, node, hash: source.sha256 }; scriptFrames.set(id, item); scriptButtons(item, source.buttons ?? []);
+    const item = { frame, node, hash: source.sha256, presetId: snapshot.preparedPresetId };
+    scriptFrames.set(id, item); scriptButtons(item, source.buttons ?? []);
   }
 }
 function scriptButtons(item, buttons) {

@@ -21,7 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 
 @Serializable
 private data class PresetLibraryManifest(
@@ -33,7 +33,16 @@ private data class PresetLibraryManifest(
 data class PresetLibraryState(
     val presets: List<PresetAsset>,
     val activePresetId: String,
+    val version: Long = 0,
 ) {
+    internal val browserView by lazy {
+        buildJsonObject {
+            put("version", version)
+            put("activeId", activePresetId)
+            putJsonObject("items") { presets.forEach { put(it.id, it.browserItem()) } }
+        }
+    }
+
     val activePreset: PresetAsset
         get() = presets.firstOrNull { it.id == activePresetId } ?: BuiltInPresets.default
 }
@@ -155,6 +164,7 @@ class PresetRepository(
     suspend fun save(preset: PresetAsset): PresetAsset = withContext(ioDispatcher) {
         mutex.withLock {
             val existing = findRequired(preset.id)
+            require(existing.contentSha256 == preset.contentSha256) { "预设已被修改，请重新打开或另存为" }
             val name = preset.name.trim().takeIf(String::isNotEmpty) ?: throw InvalidPresetNameException()
             if (hasNameConflict(name, excludingId = preset.id)) throw PresetNameConflictException(name)
             val saved = normalize(
@@ -232,6 +242,57 @@ class PresetRepository(
         }
     }
 
+    /** Compare and commit under the same lock as import, the editor and native activation. */
+    internal suspend fun writeFromBrowser(args: JsonObject): JsonObject = withContext(ioDispatcher) {
+        mutex.withLock {
+            val before = _library.value
+            require(args.getValue("version").jsonPrimitive.long == before.version &&
+                args.text("activeId") == before.activePresetId) { "预设库已更新，请重新读取预设" }
+            val operation = args.text("operation")
+            val target = if (operation == "create") null else findRequired(args.text("id"))
+            val id = target?.id ?: uniqueId()
+            var active = before.activePresetId
+            var presets = before.presets
+            when (operation) {
+                "load" -> active = id
+                "delete" -> {
+                    if (requireNotNull(target).builtIn) throw BuiltInPresetMutationException()
+                    presets = presets.filterNot { it.id == id }
+                    if (active == id) active = BuiltInPresets.DEFAULT_ID
+                }
+                "rename", "create", "replace" -> {
+                    val name = if (operation == "replace") requireNotNull(target).name else args.text("name").trim()
+                    if (name.isEmpty() || name == "in_use") throw InvalidPresetNameException()
+                    if (hasNameConflict(name, excludingId = id)) throw PresetNameConflictException(name)
+                    val saved = when (operation) {
+                        "rename" -> requireNotNull(target).copy(name = name)
+                        "replace" -> requireNotNull(target).applyBrowserPatch(args.getValue("patch").jsonObject)
+                        else -> {
+                            val base = args["sourceId"]?.let { findRequired(args.text("sourceId")).copy(
+                                id = id, name = name, initialState = null, builtIn = false,
+                            ) } ?: PresetAsset(id, "", "", name, emptyList(), emptyList())
+                            val created = base.applyBrowserPatch(args.getValue("patch").jsonObject)
+                            require(created.promptOrder.isNotEmpty()) { "预设需要有效的提示词顺序" }
+                            created.copy(sourceSha256 = PresetExporter.fingerprint(created))
+                        }
+                    }
+                    presets = if (target == null) presets + saved else presets.map { if (it.id == id) saved else it }
+                }
+                else -> error("未知的预设操作")
+            }
+            persistAndPublish(presets, active)
+            val after = _library.value
+            buildJsonObject {
+                put("id", id)
+                put("activeId", after.activePresetId)
+                put("version", after.version)
+                if (operation != "load" && operation != "delete") {
+                    put("item", after.browserView.getValue("items").jsonObject.getValue(id))
+                }
+            }
+        }
+    }
+
     fun exportPreset(presetId: String): ByteArray = PresetExporter.export(findRequiredSnapshot(presetId))
 
     private fun findRequiredSnapshot(presetId: String): PresetAsset =
@@ -284,6 +345,7 @@ class PresetRepository(
         val state = PresetLibraryState(
             presets = listOf(builtIn) + users.sortedWith(PRESET_ORDER),
             activePresetId = activeId,
+            version = _library.value.version + 1,
         )
         _library.value = state
         _activePreset.value = state.activePreset

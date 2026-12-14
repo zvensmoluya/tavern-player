@@ -1,6 +1,6 @@
 # 网页消息区与原程序运行契约
 
-更新于 2026-12-11。运行配置为 `player-web-1`。这是声明范围内的兼容宿主，不是完整 SillyTavern 或 Tavern Helper。新建与续聊均使用网页模式。旧原生记录以及缺少执行模式的旧记录不会进入对话列表。
+更新于 2026-12-15。运行配置为 `player-web-1`。这是声明范围内的兼容宿主，不是完整 SillyTavern 或 Tavern Helper。新建与续聊均使用网页模式。旧原生记录以及缺少执行模式的旧记录不会进入对话列表。
 
 ## 执行与状态归属
 
@@ -36,11 +36,15 @@ DISPLAY 正则的替换模板若用一对 Markdown 围栏包住一张 HTML 作�
 
 `BrowserProgramReader` 直接读取角色与当前预设的 `extensions.tavern_helper` 对象或键值对数组，遍历 `scripts` 目录，保留原文、来源 JSON pointer、启用状态和 SHA-256。它不经过 Native 编译器、模型筛选或裁剪。程序语法由 Acorn 解析，解析不执行源码。
 
+单份助手脚本的语法和依赖检查默认限时 2 秒，源码达到 262,144 个 UTF-16 代码单元时限时 10 秒。检查超时会标明脚本来源并停用该脚本。此时限只用于装载前的解析，不改变 MVU 或 EJS 的执行时限。
+
 角色卡缺少新容器时，也读取历史 `TavernHelper_scripts`（脚本包装项、文件夹和直接脚本项）及
 `TavernHelper_characterScriptVariables`。遵循上游迁移优先级：新容器即使为空也不与旧数据合并；
 旧脚本未声明启用状态时默认为停用，文件夹本身不提供启停。读取不重写原件，来源位置仍指向旧字段。
 
-页面和后台脚本由 WebView 执行。后台脚本归属当前对话页面，不依附滚动可见性。切换预设后，已开始的生成使用捕获配置；生成结束后撤销旧预设脚本并加载新脚本。后台脚本可以通过 `appendInexistentScriptButtons` 在当前工具栏末尾追加尚未登记的按钮。已有同名按钮保留原配置。脚本也可以向自己的兼容父文档挂载浮动控件。兼容父文档和消息外壳都声明支持浅色和深色，使 WebView 在两种模式下都能透过后台脚本层显示正文。该文档按聊天 WebView 的可见视口布局，外壳按上报的控件矩形分配点击区域，空白处可继续操作聊天。作者 DOM 和样式留在作者来源内。此机制不提供完整 ST DOM。
+页面和后台脚本由 WebView 执行。后台脚本归属当前对话页面，不依附滚动可见性。切换预设后，已开始的生成使用捕获配置；生成结束后撤销旧预设脚本并加载新脚本。后台脚本可以通过 `appendInexistentScriptButtons` 在当前工具栏末尾追加尚未登记的按钮。已有同名按钮保留原配置。
+
+每个后台脚本都有自己的兼容父文档，按聊天 WebView 的可见视口布局。浮动控件可以挂在 `parent.document.body` 下，也可以直接挂在 `parent.document.documentElement` 下。外壳按控件上报的矩形分配点击区域，跳过文档容器本身。全屏遮罩打开时由脚本接收触摸，关闭后控件之外的区域可以继续操作聊天。兼容父文档和消息外壳都声明支持浅色和深色，使两种模式下正文都能透过脚本层显示。作者 DOM 和样式留在作者来源内，各脚本的 `parent` 不共享自定义属性，也不提供完整 ST DOM。
 
 独立的 MVU 加载语句与登记的 `mvu_zod` Schema 模块由已有 QuickJS MVU 宿主处理。原加载器不再进入 WebView，避免同一回复执行两次 MVU 更新。混合 MVU 加载器与其他副作用的脚本明确停用；多份 Schema 或不能在无 DOM 宿主装载的 Schema 不自动拆分。世界书中的 EJS 原模板按来源哈希登记，使用已有只读 QuickJS EJS 引擎；触发、Regex/Macro、求值缓存与预算继续走 PromptCompiler，无需模型适配产物。
 
@@ -72,13 +76,15 @@ ERA 的 `retrieveDisplayedMessage` 取得该楼层 Markdown 展示正文的副�
 | --- | --- | --- |
 | 消息读取 | `getChatMessages` 的楼层、范围、角色、隐藏过滤及候选读取；当前/最后消息身份 | 只读取当前对话，不提供其他会话访问 |
 | 消息修改 | `setChatMessages` 修改正文、身份、候选数组、变量、附加数据和隐藏状态；新增 `createChatMessages` / `deleteChatMessages` / `rotateChatMessages` | 结构变化需要 affected/all 刷新；正文按字面量保存，不调用用户编辑的 Macro/截断流程 |
-| 变量 | `getVariables`、`replaceVariables`、`updateVariablesWith`、`insertOrAssignVariables`、`insertVariables`、`deleteVariable`；chat、message、character、当前 script 作用域；`getAllVariables` 聚合读取 | character 修改当前对话角色快照；独立 global、预设资产、其他脚本作用域读写尚未接入；单份变量最多 1 MiB |
+| 变量 | `getVariables`、`replaceVariables`、`updateVariablesWith`、`insertOrAssignVariables`、`insertVariables`、`deleteVariable` 支持 chat、message、character、preset、当前 script | character 修改当前对话角色快照，preset 修改全局活跃预设。按参照源码，`getAllVariables` 不合并 preset。尚无独立 global 或跨脚本访问 |
 | 事件 | 注册、注销、一次性监听、顺序调整、自定义异步事件；消息、候选、渲染、生成和 MVU 更新事件 | 不提供完整扩展事件集合；同一作者会话内支持跨页面同步 `eventEmitAndWait`，不访问其他对话 |
 | 生成 | `generate` 使用当前连接和预设；`generateRaw` 接受显式 role/content 数组；生成 ID、流式事件与停止 | 不接受 custom_api、凭据、任意 Provider、工具、图片或注入/覆盖参数；raw 不接受内置 marker 名称 |
 | MVU | 初始化、完整回复更新、候选检查点读取和直接替换 | 替换保留原 schema；不提供完整扩展编辑器/设置、跨引擎共享闭包 |
 | EJS | 已登记原世界书模板的只读求值 | 页面私有状态须先通过宿主保存；未完成初始化导致缺少变量时明确失败 |
 | 世界书 | `getWorldbook` 与旧版 `getLorebookEntries` 读取；条目读写 `createWorldbookEntries` / `updateWorldbookWith` / `replaceWorldbook` / `deleteWorldbookEntries` 及旧版 `setLorebookEntries` / `replaceLorebookEntries` / `createLorebookEntries` / `deleteLorebookEntries` / `updateLorebookEntriesWith`；书级 `getWorldbookNames` / `getCharWorldbookNames` / `getCharLorebooks` / `rebindCharWorldbooks` / `createWorldbook` / `createOrReplaceWorldbook` / `deleteWorldbook`；`setWorldbookEnabled` / `setWorldbookEntryEnabled` 启停 | 只改当前对话快照与本次对话的世界书意图，不改变其他角色资产；启停与改写属于会话、不随候选回退；作者接口尚未接入独立全局书库与聊天文件作用域（`getGlobalWorldbookNames` 仍返回空、`rebindGlobalWorldbooks` 明确拒绝；玩家全局书由生成入口单独捕获）；不提供世界书引擎设置（`getLorebookSettings` / `setLorebookSettings`）；条目 `filters` 与 `automation_id` 不支持 |
-| Regex | `getTavernRegexes` / `replaceTavernRegexes` / `updateTavernRegexesWith` 管理当前角色规则；旧 scope=character/all 可用 | 全局/预设规则、任意角色资产、同步格式化及 Macro 回调未接入 |
+| Regex | `getTavernRegexes` / `replaceTavernRegexes` / `updateTavernRegexesWith` 管理当前角色及 `type: 'preset'` 的指定预设或 `in_use` | 旧 scope=character/all 仍指角色规则。全局规则、任意角色资产、同步格式化及 Macro 回调未接入 |
+| 预设控制台 | `getPresetNames`、`getLoadedPresetName`、`loadPreset`、`getPreset`、`createPreset`、`createOrReplacePreset`、`deletePreset`、`renamePreset`、`replacePreset`、`setPreset`、`updatePresetWith`、三个提示词分类函数和 `default_preset` | `render` 接受原枚举，界面由原生状态驱动。未提供完整 `SillyTavern.getContext()` 和生成前请求改写 |
+| 预设脚本树 | `getScriptTrees`、`replaceScriptTrees`、`updateScriptTreesWith` 支持 `type: 'preset'` 下已有脚本和目录的启停 | 保留源码与附属数据。此接口不支持注入源码、新建、重排、移除节点或改写其他作用域 |
 | 页面辅助 | 共享对象初始化/等待、脚本身份、按钮、toastr 诊断、有限父页面 | 父页面仅提供 `#send_textarea` 与 `#send_but`；不提供 ST 内部模块/播放器工具栏 |
 
 消息与后台脚本共用一个持久的作者会话协调 iframe；它和作者内容同源、和可信消息外壳不同源，不持有原生桥。同步读取来自统一的 JS 会话视图。已受理操作的回执由会话协调器接收。开场页面切换候选并随之销毁时，后续脚本仍会等到该操作返回后再按已保存的版本写入。同步写入立即更新待提交视图并排队保存，生成与异步消息修改排在此前写入之后。`updateVariablesWith` 保留同步/异步回调对应的返回类型。每次提交携带运行实例、候选身份、状态版本和请求 ID；Kotlin 验证后计算原子提案，保存成功才发布或确认。重复请求不会重复执行；旧候选、已销毁页面、过期状态或忙碌会话拒绝提交。一次存储失败停止整个网页运行实例，恢复已保存视图并提供重试入口。
@@ -143,7 +149,7 @@ C-05 JSON SHA-256 为 `68c9429e69a9c38d8e8b79cace03675c99ca48830ed25a49ac89ce61d
 - 新增消息支持 `insert_before` 和旧别名 `insert_at`、负位置、默认身份及初始变量/extra；删除支持负索引、去重和忽略越界项；rotate 按半开区间交换两段。结构变化保留消息身份和仍有效的网页实例，重新编号但不重跑无关作者页面。结构操作 `refresh:none` 按参照 managed surface 路径明确拒绝。
 - 结构操作保存后才确认，不调用模型，不重放 MVU，不回退当前会话状态。新建普通消息的显式变量独立于沿用的会话 MVU 检查点，空对象也是真实值。新增、移动、删除和候选附加数据均覆盖序列化恢复。
 - character 变量写入当前对话的角色快照；与 chat 检查点独立，切候选不撤回角色配置。没有修改资产库里的原件，也没有建立应用级 global 存储。
-- 角色 Regex 经助手字段映射写入实际 `RegexDefinition`，由原有 Prompt/Display 引擎执行。保存先完成，显示刷新按上游延迟 1 秒合并，允许作者继续执行消息操作；相同规则回写不重复安排刷新。原始正文不因此改写。全局与预设规则仍未支持；scope=all 在当前仅有角色规则的配置下读取该集合，不能写入标记为 global 的规则。
+- 角色 Regex 经助手字段映射写入实际 `RegexDefinition`，由原有 Prompt/Display 引擎执行。保存先完成，显示刷新按上游延迟 1 秒合并，允许作者继续执行消息操作。相同规则回写不重复安排刷新。原始正文不因此改写。预设规则经独立的预设库事务保存。
 - 原生快照与操作回复共用一份消息事件事实视图，避免同一次保存重复发送消息事件；新增 user 消息提供 `MESSAGE_SENT`。完整上游事件集合及所有载荷时机仍不在此次覆盖范围。
 - 历史楼层的消息变量宏按该楼层选中候选取值：`get_message_variable` / `format_message_variable` 的展示投影复用网页楼层 API 同一条候选变量读取路径（候选显式变量或候选最新 MVU 检查点），不再用会话当前 head，因此同一条历史消息在原生气泡、网页气泡与作者页面读到的值一致。候选显式保存的空变量是真实值（含有关联运行状态但缺少 `stat_data` 的情况），按既有「缺失值输出 null」处理，不回退到会话当前变量；候选完全没有变量来源时保持原路径。提示词侧的同类宏仍按当前运行状态投影：显示按楼层、提示词按当前，这个分叉是有意的。
 
@@ -155,7 +161,13 @@ C-05 JSON SHA-256 为 `68c9429e69a9c38d8e8b79cace03675c99ca48830ed25a49ac89ce61d
 
 本轮验证：`tools/web-runtime` 的 `npm test` 30 项、`npm run test:browser` 7 项通过；`tools/mvu-probe` 的 `npm test` 12 项通过。`gradlew.bat :conversation-core:test :app:testDebugUnitTest :app:assembleDebug` 成功：核心 149 项无跳过，应用 202 项中 17 项沿用可选条件跳过，其余通过。新增四原件测试实际执行，没有跳过；旧 C-04 专用 EJS 夹具测试仍因其独立生成夹具缺失而跳过。APK 内 Web/MVU 资产与当前生成 bundle 一致。没有执行本轮 Android 设备或真实模型请求验收。
 
-后续仍缺提示词注入及完整生成钩子、预设/global 变量、完整 ST Context/脚本管理、世界书引擎设置与全局及聊天文件作用域，以及 MVU/EJS provider 覆盖。这些未完成项保留在能力目录中，不以单张卡的测试结果替代契约验收。
+后续仍缺提示词注入及完整生成钩子、global 变量、完整 ST Context/脚本管理、世界书引擎设置与全局及聊天文件作用域，以及 MVU/EJS provider 覆盖。这些未完成项保留在能力目录中，不以单张卡的测试结果替代契约验收。
+
+### 全局预设事务
+
+作者页和脚本能读写全局预设库。仅运行可信内容，修改会影响使用这份预设的其他对话。`in_use` 和实际名称指向同一份资产。同步读取返回独立副本，保留启用顺序、未使用词条、注入位置和角色。只传递支持的字段，导入文件中的连接配置、凭据形字段和未知扩展保留在原生仓库。采样参数只更新实际改动的项。流式、图片、工具和联网等兼容选项可随预设往返，不会改变连接或额外启用模型能力。
+
+写入由 `PresetRepository` 在同一把锁内核验预设库版本、活跃身份和目标身份，原子保存后发布。切换、编辑或另一个异步回调先提交时，过期写入失败。同步选择、脚本开关和变量先反映到共享视图，持久化失败回滚并提示。创建不切换，重命名保留身份，删除当前预设回到内置默认，内置默认不可删除。预设脚本按预设身份和源码更新，生成中沿用已捕获配置。控制台保存不会写聊天检查点，切换候选、回退、换对话及重启均使用仓库中的最新值。
 
 ## 对话内世界书读写（2026-09-10）
 
