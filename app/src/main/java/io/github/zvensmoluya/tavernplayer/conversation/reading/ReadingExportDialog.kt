@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,10 +17,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.zvensmoluya.tavernplayer.conversation.ChatMessageState
+import io.github.zvensmoluya.tavernplayer.ui.CharacterPortrait
 import io.github.zvensmoluya.tavernplayer.ui.PlayerIcon
 import io.github.zvensmoluya.tavernplayer.ui.PlayerSymbol
 import io.github.zvensmoluya.tavernplayer.ui.ScrollableBottomSheet
@@ -32,12 +35,15 @@ internal fun ReadingExportDialog(
     character: String,
     persona: String,
     messages: List<ChatMessageState>,
+    coverPath: String? = null,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var original by remember { mutableStateOf<ReadingBook?>(null) }
     var alias by rememberSaveable { mutableStateOf("") }
+    // An alias can redact text, but not lettering or faces in an illustration.
+    var includeCover by rememberSaveable(coverPath, alias.isNotBlank()) { mutableStateOf(alias.isBlank()) }
     var otherNames by rememberSaveable { mutableStateOf("") }
     var editingName by rememberSaveable { mutableStateOf(false) }
     var format by rememberSaveable { mutableStateOf(ReadingFormat.DOCX) }
@@ -112,11 +118,12 @@ internal fun ReadingExportDialog(
     fun export(format: ReadingFormat, open: Boolean = false) {
         val selected = selection ?: return
         if (busy) return
+        val image = coverPath.takeIf { includeCover && format == ReadingFormat.EPUB }
         busy = true
         feedback = null
         scope.launch {
             try {
-                val file = withContext(Dispatchers.IO) { selected.cachedFile(context, format) }
+                val file = withContext(Dispatchers.IO) { selected.cachedFile(context, format, image) }
                 try {
                     val name = selected.filename(format)
                     if (open) context.startActivity(readerIntent(context, file, name))
@@ -206,6 +213,18 @@ internal fun ReadingExportDialog(
                             choosingFormat = false
                             feedback = null
                         },
+                    )
+                }
+                if (coverPath != null) {
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    ListItem(
+                        leadingContent = { CharacterPortrait(coverPath, character, Modifier.size(42.dp, 56.dp)) },
+                        headlineContent = { Text("EPUB 用角色卡面作封面") },
+                        supportingContent = {
+                            Text(if (alias.isNotBlank()) "化名无法替换图片里的文字" else "关闭后使用文字封面")
+                        },
+                        trailingContent = { Switch(checked = includeCover, onCheckedChange = null) },
+                        modifier = Modifier.toggleable(includeCover, role = Role.Switch) { includeCover = it },
                     )
                 }
             }

@@ -66,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import io.github.zvensmoluya.tavernplayer.conversation.storage.ConversationSummary
+import io.github.zvensmoluya.tavernplayer.conversation.web.rememberCharacterCoverPath
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -337,7 +338,9 @@ fun ChatScreen(
     }
     if (readingPreview) {
         io.github.zvensmoluya.tavernplayer.conversation.reading.ReadingExportDialog(
-            conversationTitle, state.character.name, state.persona.name, state.messages, onClose = { readingPreview = false })
+            conversationTitle, state.character.name, state.persona.name, state.messages,
+            coverPath = browserEnvironment.rememberCharacterCoverPath(state.character.assetId),
+            onClose = { readingPreview = false })
     }
     pathsTurn?.let { anchor ->
         ScrollableBottomSheet(onDismissRequest = { pathsTurn = null }) {

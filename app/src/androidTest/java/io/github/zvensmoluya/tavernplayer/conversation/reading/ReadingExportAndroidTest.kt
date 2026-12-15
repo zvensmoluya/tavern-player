@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -16,8 +19,12 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.zvensmoluya.tavernplayer.app.AppGraph
+import io.github.zvensmoluya.tavernplayer.characters.CharacterCover
 import io.github.zvensmoluya.tavernplayer.conversation.*
+import io.github.zvensmoluya.tavernplayer.conversation.web.BrowserEnvironment
 import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.zip.ZipFile
@@ -73,20 +80,79 @@ class ReadingExportAndroidTest {
         Unit
     }
 
-    @Test fun menuPreviewCopyAndFilesUseTheSameAnonymizedExcerpt() {
-        val target = File.createTempFile("test-", ".tmp", File(context.cacheDir, "reading").apply { mkdirs() })
-        val destination: Uri = readerIntent(context, target, "sample.tmp").data!!
-        var format = ReadingFormat.DOCX
-        val owner = object : ActivityResultRegistryOwner {
+    private fun saveTo(target: File, verify: (Intent) -> Unit) =
+        object : ActivityResultRegistryOwner {
             override val activityResultRegistry = object : ActivityResultRegistry() {
                 override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
                     val intent = input as Intent
                     assertEquals(Intent.ACTION_CREATE_DOCUMENT, intent.action)
-                    assertEquals(format.mime, intent.type)
-                    assertEquals("给星辰.${format.name.lowercase()}", intent.getStringExtra(Intent.EXTRA_TITLE))
+                    verify(intent)
+                    val destination: Uri = readerIntent(context, target, "sample.tmp").data!!
                     dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(destination))
                 }
             }
+        }
+
+    @Test fun epubUsesSelectedCustomCoverUntilDisabledOrAnonymized() {
+        val target = File.createTempFile("test-", ".epub", File(context.cacheDir, "reading").apply { mkdirs() })
+        val card = File.createTempFile("art-", ".png", context.cacheDir)
+        val owner = saveTo(target) { assertEquals(ReadingFormat.EPUB.mime, it.type) }
+        val browser = AppGraph(context).browserEnvironment
+        val cover = CharacterCover(customPath = card.path, useCustom = true)
+        val environment = BrowserEnvironment(context, browser.images, browser.resources,
+            assetFile = { _, _ -> null }, avatarFile = { null },
+            characterCovers = MutableStateFlow(mapOf(state.character.assetId to cover)))
+        val label = "EPUB 用角色卡面作封面"
+        fun saveAndCheck(illustrated: Boolean) {
+            compose.onAllNodesWithText("电子书 · EPUB").onLast().performClick()
+            compose.onNodeWithText("保存文件").performClick()
+            waitFor("EPUB 已保存")
+            ZipFile(target).use { zip ->
+                val image = zip.getInputStream(zip.getEntry("EPUB/cover.jpg")).use { BitmapFactory.decodeStream(it)!! }
+                try { assertEquals(illustrated, Color.red(image.getPixel(300, 320)) < 40) }
+                finally { image.recycle() }
+            }
+        }
+        try {
+            val bitmap = Bitmap.createBitmap(80, 120, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.BLUE)
+            card.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            compose.setContent {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                    TavernPlayerTheme {
+                        ChatScreen(state.copy(readOnlyReason = "测试"), ChatScreenActions({}, {}, {}, {}, {}, {}, {}),
+                            browserEnvironment = environment, conversationTitle = title)
+                    }
+                }
+            }
+            compose.onNodeWithTag("chatMore").performClick()
+            compose.onNodeWithText("导出对话").performClick()
+            waitFor("完整对话")
+            compose.onNodeWithContentDescription("选择格式").performClick()
+            compose.onNodeWithText(label).assertIsOn()
+            saveAndCheck(true)
+            compose.onNodeWithContentDescription("选择格式").performClick()
+            compose.onNodeWithText(label).performClick().assertIsOff()
+            saveAndCheck(false)
+            compose.onNodeWithContentDescription("选择格式").performClick()
+            compose.onNodeWithText(label).performClick().assertIsOn()
+            compose.onAllNodesWithText("电子书 · EPUB").onLast().performClick()
+            compose.onNodeWithText("替换名字").performClick()
+            compose.onNodeWithText("应用到预览").performClick()
+            waitFor("化名 · 玩家")
+            compose.onNodeWithContentDescription("选择格式").performClick()
+            compose.onNodeWithText(label).assertIsOff()
+            saveAndCheck(false)
+        } finally { card.delete(); target.delete() }
+    }
+
+    @Test fun menuPreviewCopyAndFilesUseTheSameAnonymizedExcerpt() {
+        val target = File.createTempFile("test-", ".tmp", File(context.cacheDir, "reading").apply { mkdirs() })
+        var format = ReadingFormat.DOCX
+        val owner = saveTo(target) { intent ->
+            assertEquals(format.mime, intent.type)
+            assertEquals("给星辰.${format.name.lowercase()}", intent.getStringExtra(Intent.EXTRA_TITLE))
         }
         try {
             val sample = state.copy(messages = state.messages + entry("6", MessageRole.ASSISTANT, "旅人，{{user}}，小旅，**别回头**。"))
@@ -126,6 +192,7 @@ class ReadingExportAndroidTest {
             for (choice in ReadingFormat.entries) {
                 format = choice
                 compose.onNodeWithContentDescription("选择格式").performClick()
+                compose.onNodeWithText("EPUB 用角色卡面作封面").assertDoesNotExist()
                 compose.onAllNodesWithText("${choice.label} · $choice").onLast().performClick()
                 compose.onNodeWithText("保存文件").performClick()
                 waitFor("$choice 已保存")

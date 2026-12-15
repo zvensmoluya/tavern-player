@@ -47,6 +47,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 @Composable
+internal fun BrowserEnvironment?.rememberCharacterCoverPath(assetId: String): String? {
+    val cover = this?.characterCovers?.collectAsState()?.value?.get(assetId)
+    return remember(this, assetId, cover) {
+        if (cover != null) cover.displayPath else this?.avatarFile(assetId)?.path
+    }
+}
+
+@Composable
 fun WebMessageView(
     state: ChatUiState,
     environment: BrowserEnvironment?,
@@ -61,10 +69,7 @@ fun WebMessageView(
 ) {
     val resolver = LocalContext.current.contentResolver
     val colors = MaterialTheme.colorScheme
-    val selectedCover = environment?.characterCovers?.collectAsState()?.value?.get(state.character.assetId)?.displayPath
-    val coverPath = remember(environment, state.character.assetId, selectedCover) {
-        selectedCover ?: environment?.avatarFile(state.character.assetId)?.path
-    }
+    val coverPath = environment.rememberCharacterCoverPath(state.character.assetId)
     val avatars = key(showChatAvatars, state.conversationId, coverPath, state.persona.avatar, environment) {
         val loaded by produceState(ChatAvatars.Empty) {
             if (showChatAvatars) value = withContext(Dispatchers.IO) {

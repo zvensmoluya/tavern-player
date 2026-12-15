@@ -24,9 +24,9 @@ internal fun ReadingBook.filename(format: ReadingFormat): String {
     return stem.take(80).trimEnd { it.isHighSurrogate() }.ifBlank { "阅读稿" } + "." + format.name.lowercase()
 }
 
-internal fun ReadingBook.writeTo(format: ReadingFormat, output: OutputStream) {
+internal fun ReadingBook.writeTo(format: ReadingFormat, output: OutputStream, coverPath: String? = null) {
     when (format) {
-        ReadingFormat.EPUB -> writeEpub(output)
+        ReadingFormat.EPUB -> writeEpub(output, coverPath)
         ReadingFormat.DOCX -> writeDocx(output)
         ReadingFormat.TXT -> output.bufferedWriter(Charsets.UTF_8).use { writer ->
             writer.write(title)
@@ -36,13 +36,13 @@ internal fun ReadingBook.writeTo(format: ReadingFormat, output: OutputStream) {
     }
 }
 
-internal fun ReadingBook.cachedFile(context: Context, format: ReadingFormat): File {
+internal fun ReadingBook.cachedFile(context: Context, format: ReadingFormat, coverPath: String? = null): File {
     val dir = File(context.cacheDir, "reading").apply { mkdirs() }
     val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
     dir.listFiles()?.filter { it.isFile && it.lastModified() < cutoff }?.forEach { it.delete() }
     val file = File.createTempFile("book-", "." + format.name.lowercase(), dir)
     try {
-        file.outputStream().buffered().use { writeTo(format, it) }
+        file.outputStream().buffered().use { writeTo(format, it, coverPath) }
         return file
     } catch (error: Exception) { file.delete(); throw error }
 }
