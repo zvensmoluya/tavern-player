@@ -3,7 +3,6 @@ package io.github.zvensmoluya.tavernplayer.conversation
 import androidx.activity.compose.BackHandler
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,8 +41,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
@@ -63,8 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.layout
 import io.github.zvensmoluya.tavernplayer.conversation.storage.ConversationSummary
 import io.github.zvensmoluya.tavernplayer.conversation.web.rememberCharacterCoverPath
 import androidx.compose.ui.Alignment
@@ -199,7 +196,11 @@ fun ChatScreen(
     onFocused: () -> Unit = {},
 ) {
     var modelPickerVisible by remember { mutableStateOf(false) }
-    BackHandler { if (state.canLeave) actions.back() }
+    var writing by rememberSaveable(state.conversationId, state.readOnlyReason) { mutableStateOf(false) }
+    BackHandler {
+        if (writing) writing = false
+        else if (state.canLeave) actions.back()
+    }
     var presetPickerVisible by remember { mutableStateOf(false) }
     var traceVisible by remember(state.conversationId) { mutableStateOf(false) }
     var moreMenu by remember(state.conversationId) { mutableStateOf(false) }
@@ -236,7 +237,7 @@ fun ChatScreen(
     Scaffold(
         snackbarHost = { SnackbarHost(modelFeedback) },
         topBar = {
-            TopAppBar(
+            if (!writing) TopAppBar(
                 expandedHeight = 52.dp,
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface,
                     actionIconContentColor = colors.onSurfaceVariant),
@@ -305,21 +306,28 @@ fun ChatScreen(
             )
         },
         bottomBar = {
-            // 输入栏在这里自己让开底部系统栏与键盘：底部条被抬高，Scaffold 随之把消息区（WebView）压缩到键盘之上。
-            Column(modifier = Modifier.background(colors.surface).windowInsetsPadding(bottomBarInsets)) {
-                HorizontalDivider(color = colors.outlineVariant)
-                if (state.storageFailed) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("对话尚未保存", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error)
-                        OutlinedButton(onClick = actions.retrySave, modifier = Modifier.testTag("retrySave")) { Text("重试保存") }
+            Surface(color = if (writing) colors.background else colors.surface) {
+                val insets = if (writing) bottomBarInsets.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                    else bottomBarInsets
+                Column(Modifier.windowInsetsPadding(insets)) {
+                    if (!writing) HorizontalDivider(color = colors.outlineVariant)
+                    if (state.storageFailed) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("对话尚未保存", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error)
+                            OutlinedButton(onClick = actions.retrySave, modifier = Modifier.testTag("retrySave")) { Text("重试保存") }
+                        }
                     }
+                    if (state.readOnlyReason == null) ChatComposer(state, actions, focusInput, onFocused,
+                        expanded = writing, onExpandedChange = { writing = it })
+                    else Text("仅可阅读历史 · ${state.readOnlyReason}", modifier = Modifier.padding(12.dp))
                 }
-                if (state.readOnlyReason == null) ChatComposer(state, actions, focusInput, onFocused)
-                else Text("仅可阅读历史 · ${state.readOnlyReason}", modifier = Modifier.padding(12.dp))
             }
         },
     ) { padding ->
+        // 全屏书写时保留网页实例和上次的视口，不将整页高的输入栏折算成零高度的网页。
+        val messageArea = if (writing) Modifier.layout { _, _ -> layout(0, 0) {} }
+            else Modifier.fillMaxSize().padding(padding)
         io.github.zvensmoluya.tavernplayer.conversation.web.WebMessageView(state, browserEnvironment, browserInvoke,
             showChatAvatars = showChatAvatars,
             startAtOpening = startAtOpening,
@@ -334,7 +342,7 @@ fun ChatScreen(
                 "previous" -> actions.previousVariant()
                 "next" -> actions.nextVariant()
                 "regenerate" -> actions.regenerate()
-            } }, modifier = Modifier.fillMaxSize().padding(padding).testTag("webMessageArea"))
+            } }, modifier = messageArea.testTag("webMessageArea"))
     }
     if (readingPreview) {
         io.github.zvensmoluya.tavernplayer.conversation.reading.ReadingExportDialog(
@@ -508,73 +516,6 @@ private fun ChatMenuLabel(label: String, value: String) {
         Text(label)
         if (value.isNotBlank()) Text(value, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun ChatComposer(state: ChatUiState, actions: ChatScreenActions, focusInput: Boolean, onFocused: () -> Unit) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(focusInput, state.canDraft) {
-        if (focusInput && state.canDraft) { focus.requestFocus(); onFocused() }
-    }
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (!state.loadingConnections && state.readyConnections.isEmpty()) {
-            Text(
-                "尚未配置模型；输入会保留，发送时可前往配置。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (state.anotherGenerating) {
-            Text("另一场对话正在生成回复，可以先写草稿", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        // 发送/停止与输入框同一行：输入区最多长到 5 行，键盘占去高度时按钮也不会被挤出可见区。
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            OutlinedTextField(
-                value = state.input,
-                onValueChange = actions.updateInput,
-                modifier = Modifier.weight(1f).focusRequester(focus).testTag("chatInput"),
-                enabled = state.canDraft,
-                placeholder = { Text(if (state.running) "写下一条消息" else "说点什么") },
-                shape = MaterialTheme.shapes.medium,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                ),
-                minLines = 1,
-                maxLines = 5,
-            )
-            if (state.generationPhase != GenerationPhase.IDLE) {
-                OutlinedButton(
-                    modifier = Modifier.testTag("cancelGeneration"),
-                    shape = MaterialTheme.shapes.medium,
-                    onClick = actions.cancel,
-                    enabled = state.generationPhase == GenerationPhase.ACTIVE,
-                ) {
-                    Text(when (state.generationPhase) {
-                        GenerationPhase.STOPPING -> "正在停止…"
-                        GenerationPhase.FINISHING -> "正在保存…"
-                        else -> "停止"
-                    })
-                }
-            } else {
-                Button(
-                    modifier = Modifier.testTag("sendMessage"),
-                    shape = MaterialTheme.shapes.medium,
-                    enabled = state.input.isNotBlank() && state.canRequestTurn,
-                    onClick = actions.send,
-                ) { Text("发送") }
-            }
-        }
     }
 }
 

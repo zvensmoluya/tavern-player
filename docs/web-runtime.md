@@ -1,6 +1,6 @@
 # 网页消息区与原程序运行契约
 
-更新于 2026-12-15。运行配置为 `player-web-1`。这是声明范围内的兼容宿主，不是完整 SillyTavern 或 Tavern Helper。新建与续聊均使用网页模式。旧原生记录以及缺少执行模式的旧记录不会进入对话列表。
+更新于 2026-12-16。运行配置为 `player-web-1`。这是声明范围内的兼容宿主，不是完整 SillyTavern 或 Tavern Helper。新建与续聊均使用网页模式。旧原生记录以及缺少执行模式的旧记录不会进入对话列表。
 
 ## 执行与状态归属
 
@@ -136,7 +136,8 @@ C-05 JSON SHA-256 为 `68c9429e69a9c38d8e8b79cace03675c99ca48830ed25a49ac89ce61d
 键盘弹出时消息区会被真正压缩，而不只是把输入栏盖住的界面效果：底部输入栏消费一次 `WindowInsets.safeDrawing` 的底部与水平方向 inset（键盘在场取 IME 高度，键盘不在让开导航栏与显示缺口），底部条因此变高，Scaffold 随之把消息区（WebView）压到键盘之上。原生侧不再对键盘另加 padding，避免同一方向上重复让开。这样浏览器一侧的视口高度与可见高度一致，聚焦在作者页面里的输入框由浏览器自己的滚入可视区处理。
 
 - API 30 起调用 `enableEdgeToEdge()`，避让统一交给 Compose 的 WindowInsets。API 26–29 通过系统 `adjustResize` 收缩窗口。原生界面按玩家保存的主题设置系统栏图标，并通过 `palette.css` 向主壳和嵌套页面提供统一的明暗模式。主壳与静态正文从中读取阅读配色。已打开的聊天切换颜色时只更新样式表，保留阅读位置和作者页面实例。独立作者页面可通过 `prefers-color-scheme` 响应外层的明暗选择，也可继续使用作者自定样式。
-- 输入栏：发送／停止与输入框同一行，输入区最多 5 行，键盘占去高度时按钮不会被挤出可见区。原生输入栏与 WebView 的焦点切换交给 Compose 的 AndroidView 互操作处理；不要在 WebView 获得焦点的回调中调用全局 `clearFocus()`，它会连 WebView 自身的焦点一起清掉，导致作者字段无法接收键盘输入。
+- 常规输入区占 1 至 5 行，发送或停止按钮在右侧。排版达到 3 行时可手动展开，自动折行也计入。全屏书写沿用同一个原生输入框和会话草稿，操作移到顶部。此时暂停消息区的测量和放置，保留原 WebView 和阅读位置。收起后恢复正常布局。
+- 原生输入栏与 WebView 的焦点切换交给 Compose 的 AndroidView 互操作处理。不要在 WebView 获得焦点的回调中调用全局 `clearFocus()`，它会连 WebView 自身的焦点一起清掉，导致作者字段无法接收键盘输入。
 - 网页侧在 WebView 高度改变触发 `resize` 时保留原来的跟随或手动阅读状态，并把新的可见高度广播给所有作者帧。作者帧把 CSS 的 `min-height:<n>vh` 折算成 `calc(<n> * var(--player-frame-vh))`，收到广播只更新该变量，纯 CSS 生效、不重建页面。焦点位于作者帧内时暂停自动跟随，把滚入可视区让给浏览器。焦点离开后，玩家仍处于跟随状态时，下一次渲染恢复跟随。三处 viewport meta 加 `interactive-widget=resizes-content`。
 
 2026-09-15 补充视口事件乱序处理：帧测量使用已处理的视口高度记录底部，resize 完成前不让 scroll 覆盖阅读意图；位置未变化的迟到 scroll 也不取消已安排的贴底操作。桌面回归显式交错帧测量、resize 与 scroll，验证键盘缩小视口后仍能跟随，同时保留作者字段焦点期间暂停跟随的行为。
@@ -214,7 +215,7 @@ C-05 JSON SHA-256 为 `68c9429e69a9c38d8e8b79cace03675c99ca48830ed25a49ac89ce61d
 - 正文排版基线：`src/message.css` 由主壳与 static 帧共用（`test/browser/render.test.mjs` 断言含 Markdown 表格的普通正文在 static 帧内与壳文档字体、行距、单元格边框一致）。作者的样式在 static 帧里有两条通路且都压过基线：内联声明，以及 `<style>` 块——段首的 `<style>` 会被整文档解析提升进 `<head>`，所以清洗时按整文档读取再放回帧内，否则整块丢失（内容中间的 `<style>` 本来就留在 body）。样式仍只作用于这个没有宿主能力的沙箱帧：它可以发网络请求（与已允许的 `<img>` 同类），但拿不到桥、宿主接口与播放器 DOM。
 - `BrowserSessionAndroidTest` 覆盖生产 WebView 桥、表单触摸及字符输入回写、图片高度变化、状态保存与重建、长历史、分支跳转和流式阅读位置，也模拟 WebView 加载期间回复已经结束的情况。进程恢复使用独立 prepare/recover instrumentation 运行，中间终止应用进程。
 - `test/browser/viewport.test.mjs` 覆盖短回复贴底、长回复首屏、整段返回、候选切换、重新生成、手动翻阅、选字、思考展开、作者页延迟增高、键盘变化、停止生成、部分回复及再次进入。通知跳转使用隔离模拟器上的 `ReplyNotificationAndroidTest` 验证。
-
+- `ChatScreenTest` 覆盖自动折行、全屏切换和选区、手动清空、等待发送与生成中起草。Android 15 模拟器上运行 `BrowserSessionAndroidTest.expandingAndCollapsingDraftKeepsReadingPositionAndInputFocus`，验证续写、按钮收起、应用返回、WebView 实例和阅读位置。实体设备仍需验证中文输入法组词期间的切换和返回键顺序。
 - 键盘避让：`:app:testDebugUnitTest` 的 `ChatScreenTest` 验证可视高度不足时发送按钮与输入框仍在同一行并落在可见区内；`tools/web-runtime` 的 `test/browser/viewport.test.mjs` 用缩小视口模拟键盘，验证作者 `vh` 折算跟随可见高度、读者贴底状态跨视口变化保持、焦点在作者帧内时暂停自动贴底。真机输入法交互按上文未验证项处理。
 
 中性样本 C-04 使用现有原件及审计检查点，原件 SHA-256 为 `fa7e8ec564887780b331d0da29f7966f58f3688d49e6faf587d2d80ae9aecefe`。样本与生成夹具不打包进生产 APK、不进入仓库；不调用导入编译模型。单个样本通过不代表整卡或全部扩展兼容。

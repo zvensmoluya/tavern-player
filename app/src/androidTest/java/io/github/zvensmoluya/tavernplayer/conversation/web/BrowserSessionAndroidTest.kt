@@ -5,14 +5,20 @@ import io.github.zvensmoluya.tavernplayer.conversation.blockingGet
 import android.webkit.WebView
 import androidx.core.view.allViews
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextRange
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.zvensmoluya.tavernplayer.app.AppGraph
@@ -297,6 +303,63 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
         compose.onNodeWithText("保存文字").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals("门外的脚步停了。", saved.get()) }
         editor.assertDoesNotExist()
+    }
+
+    @Test fun expandingAndCollapsingDraftKeepsReadingPositionAndInputFocus() {
+        // 与 MainActivity 的键盘避让方式一致，避免测试窗口平移整个页面。
+        compose.runOnUiThread {
+            @Suppress("DEPRECATION")
+            compose.activity.window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            if (android.os.Build.VERSION.SDK_INT >= 30) compose.activity.enableEdgeToEdge()
+        }
+        val graph = AppGraph(InstrumentationRegistry.getInstrumentation().targetContext)
+        val passage = "暮色落在河面上。船夫把最后一捆芦苇搬上岸，解开了系在木桩上的缆绳。\n\n" +
+            "见你走近，他停下手里的活，朝对岸指了指。\n\n「等那边的灯亮了，我就开船。」\n\n"
+        val message = ConversationMessage("reply", MessageRole.ASSISTANT, passage.repeat(20), "船夫")
+        val draft = "我提起行囊，沿着长满青苔的石阶走到岸边。船舱里空荡荡的，只有一只旧竹篓。\n\n" +
+            "「要是一直等不到呢？」\n\n河面没有一丝风。我攥紧了口袋里那封信，望向对岸。"
+        val record = androidx.compose.runtime.mutableStateOf(ConversationRecord(
+            id = "composer", character = CharacterAsset("card", name = "船夫").snapshot(),
+            persona = Persona("p", "旅人"), turns = listOf(ConversationTurn("turn", message.role,
+                listOf(MessageVariant("variant", message)))), createdAtEpochMillis = 1, updatedAtEpochMillis = 1,
+            draft = draft, executionMode = ConversationExecutionMode.BROWSER))
+        compose.setContent {
+            val chat = record.value
+            val state = ChatUiState(conversationId = chat.id, character = chat.character, input = chat.draft,
+                messages = listOf(ChatMessageState(message)), browserSnapshot = BrowserConversation.snapshot(chat))
+            TavernPlayerTheme {
+                ChatScreen(state, ChatScreenActions(updateInput = { record.value = record.value.withDraft(it) },
+                    send = {}, cancel = {}, retry = {}, selectConnection = {}, reset = {}, openModels = {},
+                    back = { fail("全屏书写应先收起，不应离开对话") }),
+                    browserEnvironment = graph.browserEnvironment, startAtOpening = true)
+            }
+        }
+        fun currentWeb() = compose.runOnIdle { compose.activity.window.decorView.allViews.filterIsInstance<WebView>().single() }
+        val web = currentWeb()
+        compose.waitUntil(20_000) { compose.runOnUiThread { web.height > 0 && web.contentHeight > web.height } }
+        compose.runOnUiThread { web.evaluateJavascript("window.scrollTo(0, 300)", null) }
+        compose.waitUntil(10_000) { compose.runOnUiThread { web.scrollY > 100 } }
+        val reading = compose.runOnIdle { web.scrollY }
+
+        val input = compose.onNodeWithTag("chatInput")
+        input.performClick()
+        input.performTextInputSelection(TextRange(draft.length))
+        compose.onNodeWithTag("expandChatInput").assertIsDisplayed().performClick()
+        assertSame(web, currentWeb())
+        input.assertIsFocused().assertTextEquals(draft)
+        input.performTextInput("灯亮了")
+        compose.onNodeWithTag("collapseChatInput").assertIsDisplayed().performClick()
+        input.assertIsFocused().assertTextEquals(draft + "灯亮了")
+        input.performTextInput("。")
+        compose.onNodeWithTag("expandChatInput").performClick()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithTag("collapseChatInput").assertDoesNotExist()
+        compose.onNodeWithTag("webChatContent").assertIsDisplayed()
+        assertSame(web, currentWeb())
+        compose.runOnIdle {
+            assertEquals(draft + "灯亮了。", record.value.draft)
+            assertEquals(reading, web.scrollY)
+        }
     }
 
     @Test fun chatMenuStartsAndStopsResourcePreparation() {

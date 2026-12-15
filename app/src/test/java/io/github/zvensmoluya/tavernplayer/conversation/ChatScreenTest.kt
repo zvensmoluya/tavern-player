@@ -9,7 +9,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
@@ -23,7 +26,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextRange
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.zvensmoluya.modelgateway.AuthScheme
 import io.github.zvensmoluya.modelgateway.ModelProtocol
@@ -40,6 +46,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
@@ -143,10 +150,118 @@ class ChatScreenTest {
             }
         }
 
+        compose.onNodeWithTag("expandChatInput").assertDoesNotExist()
         compose.onNodeWithTag("sendMessage").performClick()
 
         assertEquals("", input)
         assertTrue(sent)
+    }
+
+    @Config(sdk = [35], qualifiers = "w411dp-h891dp")
+    @Test
+    fun `third line offers more writing room without losing the cursor or selection`() {
+        var screen by mutableStateOf(state(input = "第一行\n第二行"))
+        compose.setContent {
+            TavernPlayerTheme {
+                ChatScreen(screen, actions(updateInput = { screen = screen.copy(input = it) }))
+            }
+        }
+
+        val input = compose.onNodeWithTag("chatInput")
+        val draft = "第一行\n第二行\n第三行"
+        compose.onNodeWithTag("expandChatInput").assertDoesNotExist()
+        input.performTextReplacement(draft)
+        input.performTextInputSelection(TextRange(2))
+        val compact = input.fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("expandChatInput").assertIsDisplayed().performClick()
+
+        val expanded = input.fetchSemanticsNode()
+        assertTrue(expanded.boundsInRoot.width > compact.width)
+        assertTrue(expanded.boundsInRoot.height > compact.height)
+        assertEquals(TextRange(2), expanded.config[SemanticsProperties.TextSelectionRange])
+        input.assertTextEquals(draft)
+        input.performTextInputSelection(TextRange(4, 7))
+        compose.onNodeWithTag("collapseChatInput").assertIsDisplayed().performClick()
+
+        compose.onNodeWithTag("expandChatInput").assertIsDisplayed()
+        input.assertTextEquals(draft)
+        assertEquals(TextRange(4, 7), input.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test
+    fun `wrapped draft stays expanded through a rewrite and collapses when sent`() {
+        var screen by mutableStateOf(state(input = "沿着河岸慢慢向前走。".repeat(24)))
+        val sent = mutableListOf<String>()
+        compose.setContent {
+            TavernPlayerTheme {
+                ChatScreen(screen, actions(
+                    updateInput = { screen = screen.copy(input = it) },
+                    send = { sent.add(screen.input); screen = screen.copy(input = "") },
+                ))
+            }
+        }
+
+        compose.onNodeWithTag("expandChatInput").assertIsDisplayed().performClick()
+        val input = compose.onNodeWithTag("chatInput").assertIsFocused()
+        input.performTextClearance()
+        compose.onNodeWithTag("collapseChatInput").assertIsDisplayed()
+        compose.onNodeWithTag("sendMessage").assertIsNotEnabled()
+        input.performTextReplacement("重新写一句。")
+        compose.onNodeWithTag("collapseChatInput").assertIsDisplayed()
+        compose.onNodeWithTag("sendMessage").performClick()
+
+        assertEquals(listOf("重新写一句。"), sent)
+        compose.onNodeWithTag("collapseChatInput").assertDoesNotExist()
+        compose.onNodeWithTag("expandChatInput").assertDoesNotExist()
+        compose.onNodeWithTag("sendMessage").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `waiting for a send keeps the editor open until the draft is consumed`() {
+        val draft = "第一行\n第二行\n第三行"
+        var screen by mutableStateOf(state(input = draft))
+        compose.setContent {
+            TavernPlayerTheme {
+                ChatScreen(screen, actions(
+                    updateInput = { screen = screen.copy(input = it) },
+                    send = { screen = screen.copy(message = "正在等待角色状态保存…") },
+                ))
+            }
+        }
+        compose.onNodeWithTag("expandChatInput").performClick()
+        compose.onNodeWithTag("sendMessage").performClick()
+        compose.onNodeWithText("正在等待角色状态保存…").assertIsDisplayed()
+        compose.onNodeWithTag("chatInput").performTextClearance()
+        compose.onNodeWithTag("collapseChatInput").assertIsDisplayed()
+        compose.onNodeWithTag("chatInput").performTextReplacement(draft)
+        compose.onNodeWithTag("sendMessage").performClick()
+        compose.runOnIdle { screen = screen.copy(input = "", message = null, generationPhase = GenerationPhase.ACTIVE) }
+        compose.onNodeWithTag("collapseChatInput").assertDoesNotExist()
+        compose.onNodeWithTag("cancelGeneration").assertIsDisplayed()
+    }
+
+    @Test
+    fun `stopping generation keeps the expanded draft ready to send`() {
+        var screen by mutableStateOf(state(input = "第一行\n第二行\n第三行", running = true))
+        compose.setContent {
+            TavernPlayerTheme {
+                ChatScreen(screen, actions(
+                    updateInput = { screen = screen.copy(input = it) },
+                    cancel = { screen = screen.copy(generationPhase = GenerationPhase.STOPPING) },
+                ))
+            }
+        }
+
+        compose.onNodeWithTag("expandChatInput").performClick()
+        compose.onNodeWithTag("chatInput").performTextReplacement("下一条草稿")
+        compose.onNodeWithTag("sendMessage").assertDoesNotExist()
+        compose.onNodeWithTag("cancelGeneration").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("cancelGeneration").assertIsNotEnabled()
+        compose.runOnIdle { screen = screen.copy(generationPhase = GenerationPhase.IDLE) }
+        compose.onNodeWithTag("collapseChatInput").assertIsDisplayed()
+        compose.onNodeWithTag("chatInput").assertTextEquals("下一条草稿")
+        compose.onNodeWithTag("sendMessage").assertIsDisplayed().assertIsEnabled()
     }
 
     @Test
