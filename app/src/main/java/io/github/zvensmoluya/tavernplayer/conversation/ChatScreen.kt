@@ -261,7 +261,7 @@ fun ChatScreen(
                             if (state.conversationId != null) {
                                 DropdownMenuItem(text = { Text("更换对话名") },
                                     onClick = { moreMenu = false; actions.rename() })
-                                DropdownMenuItem(text = { Text("导出阅读稿") }, enabled = !state.loadingConversation && state.messages.isNotEmpty(),
+                                DropdownMenuItem(text = { Text("导出对话") }, enabled = !state.loadingConversation && state.messages.isNotEmpty(),
                                     onClick = { moreMenu = false; readingPreview = true })
                             }
                             val origin = links.current?.branch
@@ -319,7 +319,7 @@ fun ChatScreen(
     }
     if (readingPreview) {
         io.github.zvensmoluya.tavernplayer.conversation.reading.ReadingExportDialog(
-            conversationTitle, state.character.name, state.messages, onClose = { readingPreview = false })
+            conversationTitle, state.character.name, state.persona.name, state.messages, onClose = { readingPreview = false })
     }
     pathsTurn?.let { anchor ->
         ScrollableBottomSheet(onDismissRequest = { pathsTurn = null }) {

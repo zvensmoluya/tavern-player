@@ -47,7 +47,7 @@ class ReadingExportAndroidTest {
         val book = prepareReadingBook(context, title, "守灯人", state.messages)
         assertEquals(3, book.entries.size)
         assertEquals("她摇摇头。\n\n别回头。", book.entries.last().plainText())
-        val file = book.cachedEpub(context)
+        val file = book.cachedFile(context, ReadingFormat.EPUB)
         try {
             ZipFile(file).use { zip ->
                 assertEquals("mimetype", zip.entries().nextElement().name)
@@ -55,8 +55,8 @@ class ReadingExportAndroidTest {
                 assertTrue(body.contains("<strong>别回头</strong>"))
                 assertFalse(listOf("内部原文", "内部思考", "系统提示", "隐藏发言").any(body::contains))
             }
-            val intent = readerIntent(context, file, book.filename())
-            assertEquals(EPUB_MIME, intent.type)
+            val intent = readerIntent(context, file, book.filename(ReadingFormat.EPUB))
+            assertEquals(ReadingFormat.EPUB.mime, intent.type)
             assertEquals("content", intent.data!!.scheme)
             assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
             assertArrayEquals(file.readBytes(), context.contentResolver.openInputStream(intent.data!!)!!.use { it.readBytes() })
@@ -64,54 +64,128 @@ class ReadingExportAndroidTest {
             if (options.getString("keepReadingSample") == "true")
                 file.copyTo(File(context.cacheDir, "reading-sample.epub"), overwrite = true)
             options.getString("readingSampleViewer")?.let { viewer ->
-                val copy = book.cachedEpub(context)
-                val open = readerIntent(context, copy, book.filename()).setPackage(viewer)
+                val copy = book.cachedFile(context, ReadingFormat.EPUB)
+                val open = readerIntent(context, copy, book.filename(ReadingFormat.EPUB)).setPackage(viewer)
                 compose.runOnIdle { compose.activity.startActivity(open) }
             }
         } finally { file.delete() }
         Unit
     }
 
-    @Test fun menuRangeCopyAndSaveUseTheSameSelection() {
-        val target = File(context.cacheDir, "reading").apply { mkdirs() }.let { File.createTempFile("test-", ".epub", it) }
-        val destination: Uri = readerIntent(context, target, "sample.epub").data!!
+    @Test fun menuPreviewCopyAndFilesUseTheSameAnonymizedExcerpt() {
+        val target = File.createTempFile("test-", ".tmp", File(context.cacheDir, "reading").apply { mkdirs() })
+        val destination: Uri = readerIntent(context, target, "sample.tmp").data!!
+        var format = ReadingFormat.DOCX
         val owner = object : ActivityResultRegistryOwner {
             override val activityResultRegistry = object : ActivityResultRegistry() {
                 override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
-                    assertEquals("别开门.epub", input)
+                    val intent = input as Intent
+                    assertEquals(Intent.ACTION_CREATE_DOCUMENT, intent.action)
+                    assertEquals(format.mime, intent.type)
+                    assertEquals("给星辰.${format.name.lowercase()}", intent.getStringExtra(Intent.EXTRA_TITLE))
                     dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(destination))
                 }
             }
         }
         try {
+            val sample = state.copy(messages = state.messages + entry("6", MessageRole.ASSISTANT, "旅人，{{user}}，小旅，**别回头**。"))
             compose.setContent {
                 CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
-                    ChatScreen(state, ChatScreenActions({}, {}, {}, {}, {}, {}, {}), conversationTitle = title)
+                    ChatScreen(sample, ChatScreenActions({}, {}, {}, {}, {}, {}, {}), conversationTitle = "给旅人")
                 }
             }
             compose.onNodeWithTag("chatMore").performClick()
-            compose.onNodeWithText("导出阅读稿").performClick()
-            compose.waitUntil(20_000) { compose.onAllNodesWithText("选择范围").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("选择范围").performClick()
-            compose.onNodeWithText("2 · 旅人").performClick()
-            compose.onNodeWithText("3 · 守灯人").performClick()
-            compose.onNodeWithText("第 2–3 条").assertIsDisplayed()
-            compose.onNodeWithText("复制选段").performClick()
+            compose.onNodeWithText("导出对话").performClick()
+            waitFor("全部 4 条")
+            compose.onNodeWithContentDescription("截取片段，第 2 条").performClick()
+            compose.onNodeWithText("从这条开始").performClick()
+            compose.onNodeWithText("第 2–4 条").assertIsDisplayed()
+            compose.onNodeWithText("替换名字").performClick()
+            compose.onNode(hasSetTextAction() and hasText("化名")).performTextReplacement("星辰")
+            compose.onNode(hasSetTextAction() and hasText("其他称呼（可选）")).performTextReplacement("小旅")
+            compose.onNodeWithText("应用到预览").performClick()
+            waitFor("给星辰")
+            compose.onNodeWithText("复制文本").performClick()
             val clip = compose.runOnIdle { context.getSystemService(ClipboardManager::class.java).primaryClip }
-            assertEquals("旅人\n我把信放在桌上。\n\n守灯人\n她摇摇头。\n\n别回头。", clip!!.getItemAt(0).text.toString())
-            compose.onNodeWithText("保存电子书").performClick()
-            compose.waitUntil(10_000) { compose.onAllNodesWithText("电子书已保存").fetchSemanticsNodes().isNotEmpty() }
-            ZipFile(target).use { zip ->
-                val body = zip.getInputStream(zip.getEntry("EPUB/part0.xhtml")).bufferedReader().readText()
-                assertTrue("我把信放在桌上。" in body && "<strong>别回头</strong>" in body)
-                assertFalse("雨落在窗沿" in body)
+            val text = "星辰\n我把信放在桌上。\n\n守灯人\n她摇摇头。\n\n别回头。\n\n守灯人\n星辰，星辰，星辰，别回头。"
+            assertEquals(text, clip!!.getItemAt(0).text.toString())
+            assertEquals("给星辰", clip.description.label.toString())
+            for (choice in ReadingFormat.entries) {
+                format = choice
+                compose.onNodeWithText("保存为…").performClick()
+                compose.onNodeWithText("${choice.label} · $choice").performClick()
+                waitFor("$choice 已保存")
+                if (choice == ReadingFormat.TXT) {
+                    assertEquals("给星辰\n\n$text", target.readText())
+                } else ZipFile(target).use { zip ->
+                    val xml = zip.entries().asSequence().filterNot { it.name.endsWith(".jpg") }.joinToString("") {
+                        zip.getInputStream(it).bufferedReader().use { input -> input.readText() }
+                    }
+                    assertTrue("给星辰" in xml && "我把信放在桌上。" in xml && "别回头" in xml)
+                    assertFalse(listOf("雨落在窗沿", "旅人", "小旅", "{{user}}", "内部原文", "内部思考").any(xml::contains))
+                }
             }
+            compose.onNodeWithContentDescription("截取片段，第 2 条").performClick()
+            compose.onNodeWithText("到这条结束").performClick()
+            compose.onAllNodesWithText("第 2 条").assertCountEquals(2)
+            compose.onNodeWithText("恢复全文").performClick()
+            compose.onNodeWithText("化名 · 星辰").performClick()
+            compose.onNodeWithText("恢复原名").performClick()
+            waitFor("给旅人")
+            compose.onNodeWithText("全部 4 条").assertIsDisplayed()
         } finally { target.delete() }
+    }
+
+    private fun waitFor(label: String) {
+        compose.waitUntil(20_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun unresolvedPageCanBeInspectedFromThePreview() {
+        val messages = List(20) { entry("$it", MessageRole.ASSISTANT, "第 $it 段。") } +
+            entry("last", MessageRole.ASSISTANT, "~~~html\n<html><body><button>操作</button></body></html>\n~~~")
+        compose.setContent { ReadingExportDialog(title, "角色", "旅人", messages) {} }
+        waitFor("1 条互动页未能提取正文 · 查看")
+        compose.onNodeWithText("1 条互动页未能提取正文 · 查看").performClick()
+        compose.onNodeWithText("〔互动内容〕").assertIsDisplayed()
+        compose.onNodeWithText("看开头").performClick()
+        compose.onNodeWithText(title).assertIsDisplayed()
+        compose.onNodeWithText("看末尾").performClick()
+        compose.onNodeWithText("第 21 条").assertIsDisplayed()
     }
 }
 
 @RunWith(AndroidJUnit4::class)
 class ReadingPreviewAndroidTest {
+    @Test fun recentReaderPageKeepsTheSameStoryAsEarlierMessages() = runBlocking {
+        val messages = List(95) { index ->
+            if (index % 2 == 1) return@List ChatMessageState(ConversationMessage("$index", MessageRole.USER, "谁？", "旅人"))
+            val story = "第 ${index + 1} 声。\n\n**别回头**。"
+            val body = "<now_plot>\n$story\n</now_plot>"
+            val display = if (index < 84) body else
+                "<style>.box{display:none}</style><div class='box'>秘密</div>\n\n" +
+                    "~~~html\n<html><head><link rel='stylesheet' href='theme.css'></head>" +
+                    "<body><div>\n$story\n</div><button>下一步</button><script>private()</script></body></html>\n~~~"
+            ChatMessageState(ConversationMessage("$index", MessageRole.ASSISTANT, body, "角色"), displayContent = display)
+        }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val book = prepareReadingBook(context, "测试", "角色", messages)
+        assertEquals(messages.size, book.entries.size)
+        for ((index, entry) in book.entries.withIndex()) {
+            if (entry.player) continue
+            assertEquals("第 ${index + 1} 声。\n\n别回头。", entry.plainText())
+            assertTrue(entry.paragraphs.last().first().bold)
+        }
+        val file = book.cachedFile(context, ReadingFormat.EPUB)
+        try {
+            ZipFile(file).use { zip ->
+                val last = zip.getInputStream(zip.getEntry("EPUB/part2.xhtml")).bufferedReader().use { it.readText() }
+                for (number in 85..95 step 2) assertTrue("第 $number 声。" in last)
+                assertFalse(listOf("秘密", "下一步", "private", "〔互动内容〕").any(last::contains))
+            }
+        } finally { file.delete() }
+        Unit
+    }
+
     @Test fun deeplyNestedMarkupLeavesFollowingMessagesReadable() = runBlocking {
         val nested = "<div>".repeat(3000) + "正文" + "</div>".repeat(3000)
         val messages = listOf(nested, "后续").mapIndexed { index, text ->
@@ -130,7 +204,7 @@ class ReadingPreviewAndroidTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val book = prepareReadingBook(context, "测试", "角色", listOf(message))
         assertEquals("开场\n\n页内正文\n\n雨声 渐远。", book.entries.single().plainText())
-        val file = book.cachedEpub(context)
+        val file = book.cachedFile(context, ReadingFormat.EPUB)
         try {
             ZipFile(file).use { zip ->
                 val body = zip.getInputStream(zip.getEntry("EPUB/part0.xhtml")).bufferedReader().use { it.readText() }

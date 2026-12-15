@@ -16,7 +16,6 @@ import kotlinx.serialization.json.Json
 internal data class ReadingRun(val text: String, val bold: Boolean = false, val italic: Boolean = false)
 
 internal data class ReadingEntry(val speaker: String, val player: Boolean, val paragraphs: List<List<ReadingRun>>) {
-    val excerpt: String get() = paragraphs.first().joinToString("") { it.text }.take(100)
     fun plainText() = paragraphs.joinToString("\n\n") { runs -> runs.joinToString("") { it.text } }
 }
 
@@ -43,7 +42,8 @@ internal suspend fun prepareReadingBook(context: Context, title: String, charact
                     val changes = Json.encodeToString(Json.encodeToString(item.displayChanges))
                     val incomplete = item.status != ChatMessageStatus.COMPLETE
                     val paragraphs = try {
-                        val result = js.evaluate<String>("JSON.stringify(Reading.paragraphs($display, JSON.parse($changes), $incomplete))")
+                        val content = Json.encodeToString(item.message.content)
+                        val result = js.evaluate<String>("JSON.stringify(Reading.paragraphs($display, JSON.parse($changes), $incomplete, $content))")
                         Json.decodeFromString<List<List<ReadingRun>>>(result)
                     } catch (error: QuickJsException) {
                         ensureActive()

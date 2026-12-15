@@ -1,8 +1,5 @@
 package io.github.zvensmoluya.tavernplayer.conversation.reading
 
-import android.content.ClipData
-import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -12,8 +9,6 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
-import androidx.core.content.FileProvider
-import java.io.File
 import java.io.OutputStream
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -21,38 +16,6 @@ import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-
-internal const val EPUB_MIME = "application/epub+zip"
-class ReadingFileProvider : FileProvider()
-
-private val invalidXml = Regex("[^\\x{9}\\x{a}\\x{d}\\x{20}-\\x{d7ff}\\x{e000}-\\x{fffd}\\x{10000}-\\x{10ffff}]")
-private fun xml(value: String) = invalidXml.replace(value, "�").replace("&", "&amp;").replace("<", "&lt;")
-    .replace(">", "&gt;").replace("\"", "&quot;")
-
-internal fun ReadingBook.filename(): String {
-    val stem = title.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_").trim(' ', '.')
-    return stem.take(80).ifBlank { "阅读稿" } + ".epub"
-}
-
-internal fun ReadingBook.cachedEpub(context: Context): File {
-    val dir = File(context.cacheDir, "reading").apply { mkdirs() }
-    val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
-    dir.listFiles()?.filter { it.isFile && it.lastModified() < cutoff }?.forEach { it.delete() }
-    val file = File.createTempFile("book-", ".epub", dir)
-    try {
-        file.outputStream().buffered().use { writeEpub(it) }
-        return file
-    } catch (error: Exception) { file.delete(); throw error }
-}
-
-internal fun readerIntent(context: Context, file: File, displayName: String): Intent {
-    val uri = FileProvider.getUriForFile(context, context.packageName + ".reading", file, displayName)
-    return Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, EPUB_MIME)
-        clipData = ClipData.newRawUri(displayName, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-}
 
 private fun ReadingBook.cover(output: OutputStream) {
     val bitmap = Bitmap.createBitmap(600, 860, Bitmap.Config.ARGB_8888)
@@ -107,7 +70,7 @@ internal fun ReadingBook.writeEpub(output: OutputStream) {
     val id = "urn:uuid:" + UUID.randomUUID()
     val stamp = Instant.now().truncatedTo(ChronoUnit.SECONDS)
     ZipOutputStream(output).use { zip ->
-        val mime = EPUB_MIME.toByteArray(Charsets.US_ASCII)
+        val mime = ReadingFormat.EPUB.mime.toByteArray(Charsets.US_ASCII)
         zip.putNextEntry(ZipEntry("mimetype").apply {
             method = ZipEntry.STORED
             size = mime.size.toLong()
