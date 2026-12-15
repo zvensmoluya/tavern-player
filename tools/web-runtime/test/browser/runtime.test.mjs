@@ -8,7 +8,8 @@ test('real browser runs author HTML, bridges parent input, and keeps frames duri
   try {
     const page = await browser.newPage();
     const root = 'https://player.invalid', origin = 'https://card.test', epoch = 'epoch';
-    const frames = new Map(); let number = 0, sent = 0;
+    const frames = new Map(), presetWrites = [], scriptBodies = new Map(), scriptLoads = [];
+    let number = 0, sent = 0;
     const display = 'Narrative\n\n```html\n<body><button id="change">Change</button><button id="send">Send</button><p id="count"></p><script>' +
       '$(errorCatched(()=>{window.boots=(window.boots||0)+1;document.getElementById("count").textContent=String(window.boots);' +
       'document.getElementById("change").onclick=()=>{insertOrAssignVariables({score:3});document.getElementById("count").textContent=String(getAllVariables().score)};' +
@@ -16,6 +17,7 @@ test('real browser runs author HTML, bridges parent input, and keeps frames duri
       '}));</script></body>\n```';
     let snapshot = { conversationId: 'c', revision: 'r0', chatVariables: {}, scriptVariables: {}, draft: '', mvu: null, worldbooks: [],
       program: { sources: [] }, presetProgram: { sources: [] }, presetHash: 'preset',
+      presetLibrary: { version: 1, activeId: 'a', items: { a: { name: 'A' }, b: { name: 'B' } } },
       messages: [{ id: 'm', turnId: 't', variantId: 'v', message_id: 0, name: 'Actor', role: 'assistant', status: 'COMPLETE',
         message: display, display, data: {}, extra: {}, swipes: [display], swipes_data: [{}], swipes_info: [{}], swipe_id: 0, is_hidden: false, reasoning: [] }] };
     const flags = { busy: false, running: false };
@@ -27,7 +29,8 @@ test('real browser runs author HTML, bridges parent input, and keeps frames duri
         const token = String(++number);
         const message = snapshot.messages.find(value => value.id === req.args.messageId);
         const script = [snapshot.program, snapshot.presetProgram].flatMap(value => value.sources ?? []).find(value => value.id === req.args.sourceId);
-        frames.set(token, { html: script?.content ?? req.args.html, kind: req.args.kind,
+        if (script) scriptLoads.push(script.sha256);
+        frames.set(token, { html: script ? scriptBodies.get(script.sha256) : req.args.html, kind: req.args.kind,
           actor: { id: token, turnId: message?.turnId, variantId: message?.variantId, scriptId: script?.id }, snapshot, epoch, rootOrigin: root, viewportHeight: 700 });
         result = { token, url: origin + '/frame/' + token };
       } else if (req.method === 'frame.dispose') frames.delete(req.args.token);
@@ -36,6 +39,11 @@ test('real browser runs author HTML, bridges parent input, and keeps frames duri
       } else if (req.method === 'host.draft.replace') {
         snapshot = { ...snapshot, revision: 'r2', draft: req.args.text }; result = { snapshot };
       } else if (req.method === 'host.chat.send') { sent++; result = { snapshot }; }
+      else if (req.method === 'host.preset.write' && req.args.operation === 'load') {
+        presetWrites.push(req.args);
+        const { id, version } = req.args;
+        result = { value: { id, activeId: id, version: version + 1 } };
+      }
       else if (req.method === 'host.messages.create') {
         const incoming = req.args.messages.map((value, i) => ({ ...snapshot.messages[0], ...value, id: 'created-' + i, turnId: 'created-' + i,
           variantId: 'created-' + i, display: value.message, swipes: [value.message], swipes_data: [{}], data: {}, extra: {} }));
@@ -77,6 +85,29 @@ test('real browser runs author HTML, bridges parent input, and keeps frames duri
     await frame.locator('#send').click();
     for (let i = 0; i < 100 && sent === 0; i++) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(sent, 1); assert.equal(snapshot.draft, 'From card');
+    // The coordinator also gets a compact delta, while the author still sees a complete library.
+    const coordinator = page.frames().find(value => value.name() === 'player_author_session');
+    await coordinator.evaluate(() => addEventListener('message', ({ data }) => {
+      if (data.type === 'delta' && data.presetSelection) window.lastSelection = data;
+    }));
+    const presetDelta = payload => page.evaluate(data => Player.receive(data),
+      { type: 'delta', epoch, messages: [], flags, changes: {}, ...payload });
+    await presetDelta({ presetSelection: { version: 2, activeId: 'b' } });
+    await frame.waitForFunction(() => getLoadedPresetName() === 'B');
+    assert.deepEqual(await coordinator.evaluate(() => lastSelection.presetSelection), { version: 2, activeId: 'b' });
+    assert.equal(await coordinator.evaluate(() => 'presetLibrary' in lastSelection.changes), false);
+    assert.deepEqual(await frame.evaluate(() => getPresetNames()), ['in_use', 'A', 'B']);
+    assert.equal(await frame.evaluate(() => loadPreset('A')), true);
+    for (let i = 0; i < 100 && !presetWrites.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(presetWrites, [{ version: 2, activeId: 'b', id: 'a', operation: 'load' }]);
+    await presetDelta({ presetSelection: { version: 3, activeId: 'a' } });
+    await frame.waitForFunction(() => getLoadedPresetName() === 'A');
+    const edited = { version: 4, activeId: 'a', items: { a: { name: 'A' }, b: { name: 'Updated B' } } };
+    await presetDelta({ changes: { presetLibrary: edited } });
+    await frame.waitForFunction(() => getPresetNames().includes('Updated B'));
+    await presetDelta({ presetSelection: { version: 6, activeId: 'b' } });
+    await frame.waitForFunction(() => getLoadedPresetName() === 'Updated B');
+    snapshot = { ...snapshot, presetLibrary: { ...edited, version: 6, activeId: 'b' } };
     assert.equal(await frame.evaluate(() => typeof PlayerBridge), 'undefined');
     assert.equal(await frame.evaluate(() => { try { return parent.parent.document.title; } catch { return 'isolated'; } }), 'isolated');
     for (let i = 0; i < 3; i++) await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags });
@@ -146,20 +177,31 @@ test('real browser runs author HTML, bridges parent input, and keeps frames duri
       { first: true, count: 3 });
     assert.equal(await page.locator('iframe[name="player_author_session"]').count(), 1);
 
-    const source = { id: 'preset-script', enabled: true, sha256: 'one',
-      content: "const template = '<html><head><style>main{min-height:99vh}</style></head></html>';" +
-        "initializeGlobal('PresetLibrary',{version:1,template});eventOn('preset-event',()=>Shared.increment());" };
-    snapshot = { ...snapshot, presetHash: 'p1', presetProgram: { sources: [source] } };
+    // The native host supplies original source text only in frame.create. The session gets metadata.
+    const source = { id: 'preset:script', enabled: true, sha256: 'one', declaredId: 'module', buttons: [{ name: 'Inspect' }] };
+    scriptBodies.set('one', "const template = '<html><head><style>main{min-height:99vh}</style></head></html>';" +
+      "initializeGlobal('PresetLibrary',{version:1,template,id:getScriptId(),buttons:getScriptButtons()});eventOn('preset-event',()=>Shared.increment());");
+    scriptBodies.set('two', "Shared.starts=(Shared.starts||0)+1;initializeGlobal('PresetLibrary',{version:2});eventOn('preset-event',()=>{Shared.count+=10});");
+    snapshot = { ...snapshot, preparedPresetId: 'first', presetHash: 'p1', presetProgram: { sources: [source] } };
     await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags });
     await frame.waitForFunction(() => typeof PresetLibrary !== 'undefined' && PresetLibrary.version === 1);
     assert.equal(await frame.evaluate(() => PresetLibrary.template), '<html><head><style>main{min-height:99vh}</style></head></html>');
-    snapshot = { ...snapshot, presetHash: 'p2', presetProgram: { sources: [{ ...source, sha256: 'two',
-      content: "initializeGlobal('PresetLibrary',{version:2});eventOn('preset-event',()=>{Shared.count+=10});" }] } };
+    assert.equal(await frame.evaluate(() => PresetLibrary.id), 'module');
+    assert.deepEqual(await frame.evaluate(() => PresetLibrary.buttons), source.buttons);
+    // Freshly deserialized full snapshots must keep the same script frame.
+    for (let i = 0; i < 2; i++) await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags });
+    snapshot = { ...snapshot, presetHash: 'p2', presetProgram: { sources: [{ ...source, sha256: 'two' }] } };
     // A running generation retains its captured preset runtime.
     await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags: { ...flags, running: true } });
     assert.equal(await frame.evaluate(() => PresetLibrary.version), 1);
     await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags });
-    await frame.waitForFunction(() => PresetLibrary?.version === 2);
+    await frame.waitForFunction(() => typeof PresetLibrary !== 'undefined' && PresetLibrary.version === 2);
+    assert.deepEqual(scriptLoads, ['one', 'two']);
+    // A different preset owning the same source must get its own lifetime.
+    snapshot = { ...snapshot, preparedPresetId: 'second' };
+    await presetDelta({ changes: { preparedPresetId: 'second' } });
+    await frame.waitForFunction(() => Shared.starts === 2);
+    assert.deepEqual(scriptLoads, ['one', 'two', 'two']);
     assert.equal(await frame.evaluate(() => { eventEmitAndWait('preset-event'); return Shared.count; }), 13);
     assert.equal(await page.locator('iframe[name="player_author_session"]').count(), 1);
 

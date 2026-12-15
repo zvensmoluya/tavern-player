@@ -19,7 +19,10 @@ import io.github.zvensmoluya.tavernplayer.app.AppGraph
 import io.github.zvensmoluya.tavernplayer.characters.CharacterCover
 import io.github.zvensmoluya.tavernplayer.conversation.*
 import io.github.zvensmoluya.tavernplayer.content.BrowserProgram
+import io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader
+import io.github.zvensmoluya.tavernplayer.content.BrowserScriptSource
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
+import io.github.zvensmoluya.tavernplayer.presets.PresetLibraryState
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingTheme
 import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
@@ -37,6 +40,64 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(AndroidJUnit4::class)
 class BrowserSessionAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun rapidSelectionLoadsTheLastPresetScriptWithTheUpdatedLibrary() {
+        val graph = AppGraph(InstrumentationRegistry.getInstrumentation().targetContext)
+        val character = CharacterAsset("preset-switch", name = "Actor").snapshot()
+        val record = ConversationRecord(id = "switch", character = character, persona = Persona("p", "User"),
+            turns = emptyList(), createdAtEpochMillis = 1, updatedAtEpochMillis = 1, executionMode = ConversationExecutionMode.BROWSER)
+        val presets = listOf("A", "B", "C").map { BuiltInPresets.default.copy(id = it, name = "Preset $it", builtIn = false) }
+        var library = PresetLibraryState(presets, "A")
+        val programs = presets.associate { preset ->
+            val script = "/*" + "x".repeat(120_000) + "*/replaceVariables({source:'${preset.id}', selected:getLoadedPresetName()});"
+            val source = BrowserScriptSource("preset:shared", "/scripts/0", script, BrowserProgramReader.sha256(script), true)
+            preset.id to Json.encodeToJsonElement(BrowserProgram.serializer(), BrowserProgram(sources = listOf(source)))
+        }
+        fun state() = ChatUiState(conversationId = record.id, character = character, executionMode = record.executionMode,
+            loadingConnections = false, browserSnapshot = buildJsonObject {
+                BrowserConversation.snapshot(record).forEach { (key, value) -> put(key, value) }
+                put("presetLibrary", library.browserView)
+                put("presetId", library.activePresetId)
+                put("presetProgram", programs.getValue(library.activePresetId))
+            })
+        val errors = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val starts = java.util.concurrent.CopyOnWriteArrayList<String>()
+        lateinit var web: WebView
+        lateinit var session: BrowserSession
+        fun waitFor(id: String) {
+            compose.waitUntil(30_000) { starts.lastOrNull() == "$id/Preset $id" || errors.isNotEmpty() }
+            assertTrue(errors.joinToString(), errors.isEmpty())
+        }
+        try {
+            compose.runOnUiThread {
+                web = WebView(compose.activity)
+                compose.activity.setContentView(web)
+                session = BrowserSession(web, graph.browserEnvironment, state(), { _, _, method, args ->
+                    check(method == "variables.replace")
+                    val data = args.getValue("data").jsonObject
+                    starts.add(data.getValue("source").jsonPrimitive.content + "/" + data.getValue("selected").jsonPrimitive.content)
+                    buildJsonObject { put("value", JsonNull) }
+                }, { _, _ -> }, errors::add)
+                session.start()
+            }
+            waitFor("A")
+            compose.runOnUiThread {
+                for (id in listOf("B", "A", "B", "C")) {
+                    library = library.withActive(id)
+                    session.update(state())
+                }
+            }
+            waitFor("C")
+            compose.runOnUiThread {
+                library = library.withActive("B")
+                session.update(state())
+            }
+            waitFor("B")
+        } finally {
+            compose.runOnUiThread { session.release(); web.destroy() }
+        }
+    }
+
     @Test fun authorPagesShareObjectsAndSynchronousEventsThroughProductionSession() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val graph = AppGraph(context)

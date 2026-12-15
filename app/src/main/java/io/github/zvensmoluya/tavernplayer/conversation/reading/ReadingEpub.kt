@@ -49,7 +49,7 @@ private fun page(title: String, body: String) = """<?xml version="1.0" encoding=
 
 private fun ReadingEntry.markup() = buildString {
     append(if (player) "<div class=\"message player\">" else "<div class=\"message\">")
-    append("<p class=\"speaker\"><strong>").append(xml(speaker)).append("</strong></p>")
+    if (speaker.isNotBlank()) append("<p class=\"speaker\"><strong>").append(xml(speaker)).append("</strong></p>")
     for (paragraph in paragraphs) {
         append("<p>")
         for (run in paragraph) {

@@ -82,6 +82,38 @@ test('library operations preserve identity and synchronous selection is visible 
   assert.equal(await api.deletePreset('B'), false);
 });
 
+test('selection deltas and retiring idle frames reuse local items without sharing committed state', () => {
+  const { session, api, host } = environment();
+  const before = session.state.presetLibrary, retiring = host();
+  const selection = { version: 2, activeId: 'b' };
+  session.receiveDelta({ presetSelection: selection, changes: { draft: 'next' } });
+  selection.activeId = 'a';
+  retiring.dispose();
+  assert.equal(session.state.presetLibrary.items, before.items);
+  assert.equal(before.activeId, 'a');
+  assert.equal(api.getLoadedPresetName(), 'B');
+  assert.equal(session.state.draft, 'next');
+  session.receiveDelta({ presetSelection: { version: 1, activeId: 'a' } });
+  assert.equal(api.getLoadedPresetName(), 'B');
+  session.state.presetLibrary.items.b.name = 'uncommitted';
+  session.stop(new Error('rollback'));
+  assert.equal(session.state.presetLibrary.items.b.name, 'B');
+  assert.equal(session.state.presetLibrary.activeId, 'b');
+});
+
+test('a native selection supersedes pending writes and older receipts without losing committed items', async () => {
+  const { session, api, flush, calls } = environment();
+  api.loadPreset('B');
+  assert.equal(api.getLoadedPresetName(), 'B');
+  session.receiveDelta({ presetSelection: { version: 3, activeId: 'a' } });
+  assert.equal(api.getLoadedPresetName(), 'A');
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(session.state.presetLibrary.version, 3);
+  assert.equal(api.getLoadedPresetName(), 'A');
+  assert.deepEqual(api.getPresetNames(), ['in_use', 'A', 'B']);
+});
+
 test('preset regex, nested scripts and variables use the same repository and keep character scope separate', async () => {
   const { api, calls, flush } = environment(), type = { type: 'preset' };
   const rules = await api.updateTavernRegexesWith(async values => {

@@ -30,10 +30,8 @@ internal fun ReadingBook.writeTo(format: ReadingFormat, output: OutputStream) {
         ReadingFormat.DOCX -> writeDocx(output)
         ReadingFormat.TXT -> output.bufferedWriter(Charsets.UTF_8).use { writer ->
             writer.write(title)
-            for (entry in entries) {
-                writer.write("\n\n" + entry.speaker + "\n")
-                writer.write(entry.plainText())
-            }
+            writer.write("\n\n")
+            writer.write(plainText())
         }
     }
 }

@@ -3,6 +3,7 @@ package io.github.zvensmoluya.tavernplayer.presets
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.conversation.MainDispatcherRule
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,6 +19,71 @@ class PresetViewModelTest {
 
     @get:Rule
     val temporary = TemporaryFolder()
+
+    @Test
+    fun `low memory gives an actionable error and file length hints cannot truncate input`() {
+        val error = OutOfMemoryError("Failed to allocate a 55813512 byte allocation")
+        assertTrue(error.displayMessage().contains("内存不足"))
+        assertFalse(error.displayMessage().contains("55813512"))
+        val bytes = "中文预设".encodeToByteArray()
+        for (hint in listOf(-1L, 1L, bytes.size.toLong(), 20L)) {
+            assertTrue(bytes.contentEquals(readPresetBytes(bytes.inputStream(), hint)))
+        }
+        assertTrue(runCatching { readPresetBytes(bytes.inputStream(), Long.MAX_VALUE) }.isFailure)
+    }
+
+    @Test
+    fun `quick switching keeps only the last pending tap including a switch back`() = runTest {
+        val root = temporary.newFolder("quick-switch")
+        val repository = PresetRepository(root, ioDispatcher = StandardTestDispatcher(testScheduler))
+        val first = repository.saveAs(BuiltInPresets.default, "First")
+        val second = repository.saveAs(BuiltInPresets.default, "Second")
+        val viewModel = PresetViewModel(repository)
+        val version = repository.library.value.version
+
+        viewModel.activate(first.id)
+        viewModel.activate(BuiltInPresets.DEFAULT_ID)
+        viewModel.activate(second.id)
+        assertEquals(second.id, viewModel.uiState.value.pendingActivationId)
+        assertTrue(viewModel.uiState.value.busy)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(version + 2, repository.library.value.version)
+        assertEquals(second.id, PresetRepository(root).captureActive().id)
+        assertEquals(second.id, viewModel.uiState.value.activePresetId)
+        assertNull(viewModel.uiState.value.pendingActivationId)
+        assertNull(viewModel.uiState.value.draft)
+        assertFalse(viewModel.uiState.value.busy)
+    }
+
+    @Test
+    fun `failed switch can be retried and a pending editor opens only the final selection`() = runTest {
+        val repository = PresetRepository(temporary.newFolder("switch-error"), ioDispatcher = StandardTestDispatcher(testScheduler))
+        val copy = repository.saveAs(BuiltInPresets.default, "Copy")
+        val viewModel = PresetViewModel(repository)
+
+        viewModel.activate("missing")
+        testScheduler.advanceUntilIdle()
+        assertEquals(copy.id, viewModel.uiState.value.activePresetId)
+        assertTrue(viewModel.uiState.value.activationError!!.contains("切换预设失败"))
+        assertNull(viewModel.uiState.value.pendingActivationId)
+        assertFalse(viewModel.uiState.value.busy)
+        viewModel.clearActivationError()
+        assertNull(viewModel.uiState.value.activationError)
+
+        viewModel.openEditor(BuiltInPresets.DEFAULT_ID)
+        viewModel.openEditor(copy.id)
+        testScheduler.advanceUntilIdle()
+        assertEquals(copy.id, viewModel.uiState.value.draft?.id)
+        assertEquals(copy.id, repository.captureActive().id)
+
+        viewModel.cancelEditor()
+        viewModel.openEditor(BuiltInPresets.DEFAULT_ID)
+        viewModel.cancelEditor()
+        testScheduler.advanceUntilIdle()
+        assertNull(viewModel.uiState.value.draft)
+        assertEquals(BuiltInPresets.DEFAULT_ID, repository.captureActive().id)
+    }
 
     @Test
     fun `active editing is local until save and stable switches do not rewrite order`() = runTest {

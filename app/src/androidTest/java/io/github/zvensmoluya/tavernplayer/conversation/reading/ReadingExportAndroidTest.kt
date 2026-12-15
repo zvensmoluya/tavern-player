@@ -17,6 +17,7 @@ import androidx.core.app.ActivityOptionsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.zvensmoluya.tavernplayer.conversation.*
+import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.zip.ZipFile
@@ -40,8 +41,8 @@ class ReadingExportAndroidTest {
         ))
 
     private fun entry(id: String, role: MessageRole, display: String) = ChatMessageState(
-        ConversationMessage(id, role, "内部原文", if (role == MessageRole.USER) "旅人" else "守灯人"),
-        displayContent = display, displayReasoning = listOf("内部思考"))
+        ConversationMessage(id, role, display, if (role == MessageRole.USER) "旅人" else "守灯人", sourceText = "内部原文"),
+        displayContent = "<script>渲染模板</script>", displayReasoning = listOf("内部思考"))
 
     @Test fun exportedFileContainsOnlyPreviewAndCanBeReadThroughContentUri() = runBlocking {
         val book = prepareReadingBook(context, title, "守灯人", state.messages)
@@ -53,7 +54,7 @@ class ReadingExportAndroidTest {
                 assertEquals("mimetype", zip.entries().nextElement().name)
                 val body = zip.getInputStream(zip.getEntry("EPUB/part0.xhtml")).bufferedReader().readText()
                 assertTrue(body.contains("<strong>别回头</strong>"))
-                assertFalse(listOf("内部原文", "内部思考", "系统提示", "隐藏发言").any(body::contains))
+                assertFalse(listOf("渲染模板", "内部原文", "内部思考", "系统提示", "隐藏发言").any(body::contains))
             }
             val intent = readerIntent(context, file, book.filename(ReadingFormat.EPUB))
             assertEquals(ReadingFormat.EPUB.mime, intent.type)
@@ -91,15 +92,27 @@ class ReadingExportAndroidTest {
             val sample = state.copy(messages = state.messages + entry("6", MessageRole.ASSISTANT, "旅人，{{user}}，小旅，**别回头**。"))
             compose.setContent {
                 CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
-                    ChatScreen(sample, ChatScreenActions({}, {}, {}, {}, {}, {}, {}), conversationTitle = "给旅人")
+                    TavernPlayerTheme {
+                        ChatScreen(sample, ChatScreenActions({}, {}, {}, {}, {}, {}, {}), conversationTitle = "给旅人")
+                    }
                 }
             }
             compose.onNodeWithTag("chatMore").performClick()
             compose.onNodeWithText("导出对话").performClick()
-            waitFor("全部 4 条")
-            compose.onNodeWithContentDescription("截取片段，第 2 条").performClick()
-            compose.onNodeWithText("从这条开始").performClick()
-            compose.onNodeWithText("第 2–4 条").assertIsDisplayed()
+            waitFor("完整对话")
+            compose.onNodeWithText("旅人，旅人，小旅，别回头。").assertExists()
+            compose.onNodeWithText("4 条 · ", substring = true).assertIsDisplayed()
+            if (InstrumentationRegistry.getArguments().getString("keepReadingSample") == "true") {
+                val screen = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+                File(context.cacheDir, "reading-preview.png").outputStream().use {
+                    screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                }
+                screen.recycle()
+            }
+            compose.onNodeWithText("截取片段").performClick()
+            compose.onAllNodesWithText("从这条开始")[1].performClick()
+            compose.onNodeWithText("3 条 · ", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("完成截取").performClick()
             compose.onNodeWithText("替换名字").performClick()
             compose.onNode(hasSetTextAction() and hasText("化名")).performTextReplacement("星辰")
             compose.onNode(hasSetTextAction() and hasText("其他称呼（可选）")).performTextReplacement("小旅")
@@ -112,8 +125,9 @@ class ReadingExportAndroidTest {
             assertEquals("给星辰", clip.description.label.toString())
             for (choice in ReadingFormat.entries) {
                 format = choice
-                compose.onNodeWithText("保存为…").performClick()
-                compose.onNodeWithText("${choice.label} · $choice").performClick()
+                compose.onNodeWithContentDescription("选择格式").performClick()
+                compose.onAllNodesWithText("${choice.label} · $choice").onLast().performClick()
+                compose.onNodeWithText("保存文件").performClick()
                 waitFor("$choice 已保存")
                 if (choice == ReadingFormat.TXT) {
                     assertEquals("给星辰\n\n$text", target.readText())
@@ -125,14 +139,14 @@ class ReadingExportAndroidTest {
                     assertFalse(listOf("雨落在窗沿", "旅人", "小旅", "{{user}}", "内部原文", "内部思考").any(xml::contains))
                 }
             }
-            compose.onNodeWithContentDescription("截取片段，第 2 条").performClick()
-            compose.onNodeWithText("到这条结束").performClick()
-            compose.onAllNodesWithText("第 2 条").assertCountEquals(2)
+            compose.onNodeWithText("截取片段").performClick()
+            compose.onAllNodesWithText("到这条结束").onFirst().performClick()
+            compose.onNodeWithText("1 条 · ", substring = true).assertIsDisplayed()
             compose.onNodeWithText("恢复全文").performClick()
             compose.onNodeWithText("化名 · 星辰").performClick()
             compose.onNodeWithText("恢复原名").performClick()
             waitFor("给旅人")
-            compose.onNodeWithText("全部 4 条").assertIsDisplayed()
+            compose.onNodeWithText("4 条 · ", substring = true).assertIsDisplayed()
         } finally { target.delete() }
     }
 
@@ -140,17 +154,57 @@ class ReadingExportAndroidTest {
         compose.waitUntil(20_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    @Test fun unresolvedPageCanBeInspectedFromThePreview() {
+    @Test fun repliesOnlyRemovesInstructionsAndAutoTitleButKeepsNameReplacement() {
+        val messages = listOf(
+            entry("1", MessageRole.USER, "用第三人称续写"),
+            entry("2", MessageRole.ASSISTANT, "<now_plot>旅人敲了敲门。"),
+            entry("3", MessageRole.USER, "增加环境描写"),
+            entry("4", MessageRole.ASSISTANT, "门外下起了雨。"),
+        )
+        compose.setContent { ReadingExportDialog("用第三人称续写", "守灯人", "旅人", messages) {} }
+        waitFor("完整对话")
+        compose.onNodeWithText("仅角色回复").performClick()
+        waitFor("守灯人 · 正文")
+        compose.onNodeWithText("用第三人称续写").assertDoesNotExist()
+        compose.onNodeWithText("增加环境描写").assertDoesNotExist()
+        compose.onNodeWithText("替换名字").performClick()
+        compose.onNode(hasSetTextAction() and hasText("化名")).performTextReplacement("星辰")
+        compose.onNodeWithText("应用到预览").performClick()
+        waitFor("星辰敲了敲门。")
+        compose.onNodeWithText("复制文本").performClick()
+        val clip = compose.runOnIdle { context.getSystemService(ClipboardManager::class.java).primaryClip!! }
+        assertEquals("星辰敲了敲门。\n\n门外下起了雨。", clip.getItemAt(0).text.toString())
+        assertEquals("守灯人 · 正文", clip.description.label.toString())
+        compose.onNodeWithContentDescription("修改导出标题").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("雨夜")
+        compose.onNodeWithText("应用到预览").performClick()
+        waitFor("雨夜")
+    }
+
+    @Test fun emptyPageCanBeSkippedOrFilledWithoutChangingTheConversation() {
         val messages = List(20) { entry("$it", MessageRole.ASSISTANT, "第 $it 段。") } +
             entry("last", MessageRole.ASSISTANT, "~~~html\n<html><body><button>操作</button></body></html>\n~~~")
         compose.setContent { ReadingExportDialog(title, "角色", "旅人", messages) {} }
-        waitFor("1 条互动页未能提取正文 · 查看")
-        compose.onNodeWithText("1 条互动页未能提取正文 · 查看").performClick()
-        compose.onNodeWithText("〔互动内容〕").assertIsDisplayed()
+        waitFor("1 条没有可读文字，导出时跳过 · 查看")
+        compose.onNodeWithText("1 条没有可读文字，导出时跳过 · 查看").performClick()
+        compose.onNodeWithText("补写正文").assertIsDisplayed()
+        compose.onNodeWithText("复制文本").performClick()
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        val text = compose.runOnIdle { clipboard.primaryClip!!.getItemAt(0).text.toString() }
+        assertTrue(text.endsWith("第 19 段。"))
+        assertFalse("互动内容" in text || "操作" in text)
         compose.onNodeWithText("看开头").performClick()
         compose.onNodeWithText(title).assertIsDisplayed()
         compose.onNodeWithText("看末尾").performClick()
-        compose.onNodeWithText("第 21 条").assertIsDisplayed()
+        compose.onNodeWithText("第 21 条 · 无可读文字").assertIsDisplayed()
+        compose.onNodeWithText("补写正文").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("灯熄了。")
+        compose.onNodeWithText("应用到预览").performClick()
+        waitFor("完整对话")
+        compose.onNodeWithText("21 条 · ", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("复制文本").performClick()
+        assertTrue(compose.runOnIdle { clipboard.primaryClip!!.getItemAt(0).text.toString() }.endsWith("守灯人\n灯熄了。"))
+        assertFalse("灯熄了。" in messages.last().message.content)
     }
 }
 
@@ -160,11 +214,11 @@ class ReadingPreviewAndroidTest {
         val messages = List(95) { index ->
             if (index % 2 == 1) return@List ChatMessageState(ConversationMessage("$index", MessageRole.USER, "谁？", "旅人"))
             val story = "第 ${index + 1} 声。\n\n**别回头**。"
-            val body = "<now_plot>\n$story\n</now_plot>"
+            val body = if (index == 94) "<now_plot>\n$story" else "<now_plot>\n$story\n</now_plot>"
             val display = if (index < 84) body else
                 "<style>.box{display:none}</style><div class='box'>秘密</div>\n\n" +
                     "~~~html\n<html><head><link rel='stylesheet' href='theme.css'></head>" +
-                    "<body><div>\n$story\n</div><button>下一步</button><script>private()</script></body></html>\n~~~"
+                    "<body><div>\n${story.replace("声", "")}\n</div><button>下一步</button><script>private()</script></body></html>\n~~~"
             ChatMessageState(ConversationMessage("$index", MessageRole.ASSISTANT, body, "角色"), displayContent = display)
         }
         val context = InstrumentationRegistry.getInstrumentation().targetContext

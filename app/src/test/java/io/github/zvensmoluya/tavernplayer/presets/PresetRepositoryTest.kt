@@ -12,6 +12,8 @@ import kotlinx.serialization.json.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -59,6 +61,72 @@ class PresetRepositoryTest {
         val exported = restored.exportPreset(second.preset.id).decodeToString()
         assertTrue(exported.contains("another-secret"))
         assertTrue(exported.contains("api.example.com"))
+    }
+
+    @Test
+    fun `activation reuses normalized assets and browser items until a preset changes`() = runTest {
+        val repository = PresetRepository(temporary.newFolder("active-only"), ioDispatcher = StandardTestDispatcher(testScheduler))
+        val copy = repository.saveAs(BuiltInPresets.default, "Copy")
+        val before = repository.library.value
+        val items = before.browserView.getValue("items")
+        repository.activate(BuiltInPresets.DEFAULT_ID)
+        val switched = repository.library.value
+        assertSame(before.presets, switched.presets)
+        assertSame(items, switched.browserView.getValue("items"))
+        assertEquals(BuiltInPresets.DEFAULT_ID, switched.browserView.text("activeId"))
+        assertEquals(before.version + 1, switched.browserView.getValue("version").jsonPrimitive.long)
+
+        val command = buildJsonObject {
+            put("version", switched.version)
+            put("activeId", switched.activePresetId)
+            put("operation", "load")
+            put("id", copy.id)
+        }
+        repository.writeFromBrowser(command)
+        assertSame(items, repository.library.value.browserView.getValue("items"))
+        assertEquals(copy.id, repository.library.value.browserView.text("activeId"))
+        assertTrue(runCatching { repository.writeFromBrowser(command) }.isFailure)
+        repository.rename(copy.id, "Updated")
+        val updated = repository.library.value.browserView.getValue("items")
+        assertNotSame(items, updated)
+        assertEquals("Updated", updated.jsonObject.getValue(copy.id).jsonObject.text("name"))
+    }
+
+    @Test
+    fun `legacy library uses compact selection until the next content revision supersedes it`() = runTest {
+        val root = temporary.newFolder("legacy")
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val original = PresetRepository(root, ioDispatcher = dispatcher)
+        val first = original.saveAs(BuiltInPresets.default, "First")
+        val manifest = File(root, "tavern/presets/library.json")
+        val selection = File(root, "tavern/presets/selection.json")
+        val legacy = JsonObject(Json.parseToJsonElement(manifest.readText()).jsonObject - "revision").toString()
+        manifest.writeText(legacy)
+        val repo = PresetRepository(root, ioDispatcher = dispatcher)
+        assertEquals(first.id, repo.captureActive().id)
+        repo.activate(BuiltInPresets.DEFAULT_ID)
+        assertEquals(legacy, manifest.readText())
+        assertTrue(selection.length() in 1L..256L)
+        val restarted = PresetRepository(root, ioDispatcher = dispatcher)
+        assertEquals(BuiltInPresets.DEFAULT_ID, restarted.captureActive().id)
+        val next = restarted.saveAs(first, "Second")
+        assertEquals(next.id, PresetRepository(root).captureActive().id)
+        selection.writeText("{")
+        assertEquals(next.id, PresetRepository(root).captureActive().id)
+    }
+
+    @Test
+    fun `failed selection write cannot publish a switch`() = runTest {
+        val root = temporary.newFolder("broken-selection")
+        val repo = PresetRepository(root, ioDispatcher = StandardTestDispatcher(testScheduler))
+        val copy = repo.saveAs(BuiltInPresets.default, "Copy")
+        val old = repo.library.value
+        val conflict = File(root, "tavern/presets/selection.json").apply { mkdirs() }
+        File(conflict, "block").writeText("conflict")
+        assertTrue(runCatching { repo.activate(BuiltInPresets.DEFAULT_ID) }.isFailure)
+        assertSame(old, repo.library.value)
+        assertEquals(copy.id, repo.activePreset.value.id)
+        assertTrue(conflict.parentFile!!.listFiles()!!.none { it.extension == "tmp" })
     }
 
     @Test

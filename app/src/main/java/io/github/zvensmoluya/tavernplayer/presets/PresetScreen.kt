@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
+import io.github.zvensmoluya.tavernplayer.content.PresetExporter
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationSettings
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationTrigger
@@ -97,22 +98,22 @@ fun PresetRoute(
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pendingExport by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingExport by remember { mutableStateOf<PresetAsset?>(null) }
     BackHandler(enabled = state.draft == null, onBack = onBack)
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        val bytes = pendingExport
+        val draft = pendingExport
         pendingExport = null
-        if (uri != null && bytes != null) {
+        if (uri != null && draft != null) {
             scope.launch {
                 runCatching {
                     withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { PresetExporter.export(draft, it) }
                             ?: error("无法打开导出文件")
                     }
-                }.onFailure { viewModel.reportMessage(it.message ?: "Preset 导出失败") }
+                }.onFailure { viewModel.reportMessage(it.displayMessage()) }
             }
         }
     }
@@ -124,7 +125,7 @@ fun PresetRoute(
                         readPresetBytes(context, uri) to queryFileName(context, uri)
                     }
                 }.onSuccess { (bytes, name) -> viewModel.importPreset(bytes, name) }
-                    .onFailure { viewModel.reportMessage(it.message ?: "Preset 文件读取失败") }
+                    .onFailure { viewModel.reportMessage(it.displayMessage()) }
             }
         }
     }
@@ -148,10 +149,8 @@ fun PresetRoute(
             delete = viewModel::delete,
             exportCurrent = {
                 state.draft?.let { preset ->
-                    viewModel.exportDraft()?.let { bytes ->
-                        pendingExport = bytes
-                        exportLauncher.launch("${preset.name.safeFileName()}.json")
-                    }
+                    pendingExport = preset
+                    exportLauncher.launch("${preset.name.safeFileName()}.json")
                 }
             },
         ),
@@ -204,6 +203,8 @@ private fun PresetCenter(state: PresetUiState, actions: PresetScreenActions) {
                 PresetCard(
                     preset = preset,
                     active = preset.id == state.activePresetId,
+                    switching = preset.id == state.pendingActivationId,
+                    enabled = !state.busy || state.pendingActivationId != null,
                     actions = actions,
                 )
             }
@@ -215,10 +216,13 @@ private fun PresetCenter(state: PresetUiState, actions: PresetScreenActions) {
 private fun PresetCard(
     preset: PresetAsset,
     active: Boolean,
+    switching: Boolean,
+    enabled: Boolean,
     actions: PresetScreenActions,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().testTag("preset-${preset.id}"),
+        enabled = enabled,
         onClick = { actions.openEditor(preset.id) },
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -229,12 +233,14 @@ private fun PresetCard(
             ) {
                 Text(
                     preset.name,
+                    modifier = Modifier.weight(1f),
                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     when {
+                        switching -> "切换中…"
                         active -> "使用中"
                         preset.builtIn -> "内置"
                         else -> ""
@@ -1344,16 +1350,36 @@ private fun PresetAsset.compatibilitySummary(): String {
 }
 
 private fun readPresetBytes(context: Context, uri: Uri): ByteArray {
-    val input = context.contentResolver.openInputStream(uri) ?: error("无法打开 Preset 文件")
-    return input.use { stream ->
-        val output = ByteArrayOutputStream()
+    val asset = context.contentResolver.openAssetFileDescriptor(uri, "r") ?: error("无法打开预设文件")
+    return asset.use {
+        asset.createInputStream().use { readPresetBytes(it, asset.length) }
+    }
+}
+
+internal fun readPresetBytes(stream: java.io.InputStream, length: Long): ByteArray {
+    // Avoid copying the entire input when the provider knows its length. Verify EOF
+    // and enforce the limit even for a pipe or a provider reporting an outdated size.
+    if (length > MAX_PRESET_BYTES) error("预设超过 32 MiB 导入上限")
+    val bytes = ByteArray(length.coerceAtLeast(0).toInt())
+    var total = 0
+    while (total < bytes.size) {
+        val read = stream.read(bytes, total, bytes.size - total)
+        if (read < 0) return bytes.copyOf(total)
+        total += read
+    }
+    val next = stream.read()
+    if (next < 0) return bytes
+    if (total == MAX_PRESET_BYTES) error("预设超过 32 MiB 导入上限")
+    return ByteArrayOutputStream().use { output ->
+        output.write(bytes)
+        output.write(next)
+        total++
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        var total = 0
         while (true) {
             val read = stream.read(buffer)
             if (read < 0) break
             total += read
-            if (total > MAX_PRESET_BYTES) error("Preset 超过 32 MiB 导入上限")
+            if (total > MAX_PRESET_BYTES) error("预设超过 32 MiB 导入上限")
             output.write(buffer, 0, read)
         }
         output.toByteArray()

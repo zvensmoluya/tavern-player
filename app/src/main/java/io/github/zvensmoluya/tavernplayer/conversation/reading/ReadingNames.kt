@@ -6,26 +6,30 @@ internal fun ReadingBook.playerNames(persona: String): List<String> =
 
 // Match on the full book before taking an excerpt. The selected messages may have no player turn.
 internal fun ReadingBook.withPlayerName(persona: String, alias: String, otherNames: String = ""): ReadingBook {
-    if (alias.isBlank()) return this
-    val names = (playerNames(persona) + otherNames.split(',', '，', '、').map { it.trim() })
+    val names = if (alias.isBlank()) emptyList() else (playerNames(persona) + otherNames.split(',', '，', '、').map { it.trim() })
         .filter { it.isNotEmpty() }.distinct().sortedByDescending { it.length }
-    val pattern = Regex((listOf("""\{\{\s*user(?:name)?\s*\}\}""") + names.map(Regex::escape)).joinToString("|"),
+    val pattern = Regex((listOf("""\{\{\s*(char(?:name)?|bot)\s*\}\}""", """\{\{\s*user(?:name)?\s*\}\}""") +
+        names.map(Regex::escape)).joinToString("|"),
         RegexOption.IGNORE_CASE)
-    fun replace(text: String) = pattern.replace(text) { alias }
+    val player = alias.ifBlank { persona }
+    val role = pattern.replace(character) { if (it.groups[1] != null) it.value else player }
+    fun replacement(match: MatchResult) = if (match.groups[1] != null) role else player
+    fun replace(text: String) = pattern.replace(text, ::replacement)
     return copy(
         title = replace(title),
-        character = replace(character),
+        character = role,
         entries = entries.map { entry ->
             entry.copy(
-                speaker = if (entry.player) alias else replace(entry.speaker),
-                paragraphs = entry.paragraphs.map { runs -> runs.replaceNames(pattern, alias) },
+                speaker = if (entry.player && alias.isNotBlank()) alias else replace(entry.speaker),
+                paragraphs = entry.paragraphs.map { runs -> runs.replaceNames(pattern, ::replacement) },
             )
         },
     )
 }
 
 // A name can cross emphasis boundaries. Use the first character's style for the replacement.
-private fun List<ReadingRun>.replaceNames(pattern: Regex, alias: String): List<ReadingRun> {
+private fun List<ReadingRun>.replaceNames(pattern: Regex, replacement: (MatchResult) -> String): List<ReadingRun> {
+    if (isEmpty()) return this
     val text = if (size == 1) first().text else joinToString("") { it.text }
     var match = pattern.find(text) ?: return this
     val result = mutableListOf<ReadingRun>()
@@ -47,7 +51,7 @@ private fun List<ReadingRun>.replaceNames(pattern: Regex, alias: String): List<R
     }
     while (true) {
         advance(match.range.first, keep = true)
-        result += this[index].copy(text = alias)
+        result += this[index].copy(text = replacement(match))
         advance(match.range.last + 1, keep = false)
         match = match.next() ?: break
     }

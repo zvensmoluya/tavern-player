@@ -16,6 +16,15 @@ private val schemaHelper = Regex("""https://(?:cdn|testingcf)\.jsdelivr\.net/gh/
 /** Only parses programs here. Original Schema execution remains in the existing bounded MVU host. */
 class BrowserProgramPreparer(private val loadParser: suspend () -> String) {
     suspend fun prepare(program: BrowserProgram): BrowserProgram = withContext(Dispatchers.Default) {
+        require(program.sources.all {
+            ensureActive()
+            BrowserProgramReader.sha256(it.content) == it.sha256
+        }) { "网页脚本与原文哈希不匹配" }
+        val enabled = program.sources.filter { it.enabled && it.content.isNotEmpty() }
+        if (enabled.isEmpty()) return@withContext program.copy(
+            mvu = null, mvuSourceIds = emptySet(), blockedSourceIds = emptySet(),
+        )
+        ensureActive()
         val parser = loadParser()
         val engine = QuickJs.create(Dispatchers.Default)
         try {
@@ -28,8 +37,8 @@ class BrowserProgramPreparer(private val loadParser: suspend () -> String) {
             var schema: BrowserScriptSource? = null
             var incompatibleBundle = false
             val diagnostics = program.diagnostics.toMutableList()
-            require(program.sources.all { BrowserProgramReader.sha256(it.content) == it.sha256 }) { "网页脚本与原文哈希不匹配" }
-            program.sources.filter { it.enabled }.forEach { source ->
+            enabled.forEach { source ->
+                ensureActive()
                 // Parsing a bundled UI module on a cold WebView startup can take
                 // longer than a small loader. This budget applies only to Acorn.
                 engine.evaluationTimeoutMillis = if (source.content.length >= 256 * 1024) 10_000 else 2_000

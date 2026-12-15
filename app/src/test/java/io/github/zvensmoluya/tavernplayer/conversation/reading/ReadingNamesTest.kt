@@ -22,7 +22,29 @@ class ReadingNamesTest {
         assertEquals(ReadingRun("星\$1", bold = true), renamed.entries.last().paragraphs.first()[1])
         assertEquals(ReadingRun("。", italic = true), renamed.entries.last().paragraphs.first().last())
         assertTrue(book.plainText().contains("小雨"))
-        assertSame(book, book.withPlayerName("Ann+", " "))
+        assertTrue("Ann+、Ann+、Ann+、ANN+" in book.withPlayerName("Ann+", " ").plainText())
+    }
+
+    @Test fun `replies keep aliases for literal names and macros after skipping instructions and unfilled pages`() {
+        val input = ReadingBook("{{char}} · 正文", "守灯人", listOf(
+            ReadingEntry("Rin", true, listOf(listOf(ReadingRun("请继续")))),
+            ReadingEntry("守灯人", false, listOf(listOf(ReadingRun("{{char}}看着 rin 和 {{user}}。")))),
+            ReadingEntry("守灯人", false, emptyList()),
+            ReadingEntry("守灯人", false, listOf(listOf(ReadingRun("未选中。")))),
+        ))
+        assertTrue("守灯人看着 rin 和 Rin。" in input.withPlayerName("Rin", "").plainText())
+        val selected = ReadingSelection(input.withPlayerName("旅人", "星辰"), 0, 2, repliesOnly = true)
+        assertEquals(listOf(1, 2), selected.indices)
+        assertEquals(1, selected.skipped)
+        assertEquals("守灯人 · 正文", selected.output.title)
+        assertEquals("守灯人看着 星辰 和 星辰。", selected.output.plainText())
+        val docx = ByteArrayOutputStream().also { selected.output.writeTo(ReadingFormat.DOCX, it) }
+        val xml = ZipInputStream(docx.toByteArray().inputStream()).use { zip ->
+            buildString { while (zip.nextEntry != null) append(zip.readBytes().decodeToString()) }
+        }
+        val text = xml.replace(Regex("<[^>]+>"), "")
+        assertTrue(selected.output.plainText() in text)
+        assertFalse(listOf("请继续", "rin", "未选中", "{{", "互动内容").any { it in text })
     }
 
     @Test fun `file names and editable files only use the redacted excerpt`() {

@@ -20,6 +20,29 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+/** The shell manages script lifetimes by id and hash. Only frame.create needs the source text. */
+internal class BrowserProgramView(val original: JsonElement) {
+    val sources = (original as? JsonObject)?.get("sources")?.jsonArray.orEmpty()
+    val metadata = if (sources.isEmpty()) original else JsonObject(
+        original.jsonObject + ("sources" to JsonArray(sources.map { JsonObject(it.jsonObject - "content") }))
+    )
+}
+
+internal fun JsonObjectBuilder.putSnapshotChanges(previous: JsonObject, next: JsonObject) {
+    val changes = linkedMapOf<String, JsonElement>()
+    for ((key, value) in next) {
+        if (key == "messages" || value == previous[key]) continue
+        // Only an active-only commit reuses the immutable items. Any content edit or missing
+        // baseline sends the full library, even if several commits were coalesced.
+        if (key == "presetLibrary" && value is JsonObject && value["items"] is JsonObject &&
+            value["items"] === (previous[key] as? JsonObject)?.get("items")
+        ) {
+            put("presetSelection", JsonObject(value - "items"))
+        } else changes[key] = value
+    }
+    put("changes", JsonObject(changes))
+}
+
 /** One visible WebView, with a trusted shell and a different origin for author programs. */
 class BrowserSession(
     private val webView: WebView,
@@ -56,10 +79,11 @@ class BrowserSession(
     @Volatile private var openingCover: OpeningCover? = null
     private var sentAvatars: JsonObject? = null
     private var sentSnapshot: JsonObject? = null
+    private var characterProgram = initial.browserSnapshot["program"]?.let(::BrowserProgramView)
     private var preparingProgram: JsonElement? = null
     private var preparedPresetId: JsonElement? = null
     private var loadedPresetId: JsonElement? = null
-    private var preparedPreset: JsonElement = JsonNull
+    private var preparedPreset = BrowserProgramView(JsonNull)
     private var prepareJob: Job? = null
     private val handled = LinkedHashMap<String, JsonObject>()
     private val inFlight = mutableSetOf<String>()
@@ -146,6 +170,8 @@ class BrowserSession(
             styleVersion++
             if (ready) sendReadingStyle()
         }
+        val program = next.browserSnapshot["program"]
+        if (characterProgram?.original !== program) characterProgram = program?.let(::BrowserProgramView)
         state = next
         avatars = chatAvatars
         links = branchLinks
@@ -173,15 +199,18 @@ class BrowserSession(
                 diagnostics = prepared.diagnostics + "预设内的 MVU 注册不能替换当前会话的角色 Schema，已停用该注册") else prepared
             if (preparingProgram === raw) {
                 loadedPresetId = presetId
-                preparedPreset = json.encodeToJsonElement(checked)
+                preparedPreset = BrowserProgramView(json.encodeToJsonElement(checked))
                 sendSnapshot()
             }
         }
     }
 
     private fun snapshot(): JsonObject = buildJsonObject {
-        state.browserSnapshot.forEach { (key, value) -> put(key, value) }
-        put("presetProgram", preparedPreset)
+        state.browserSnapshot.forEach { (key, value) ->
+            if (key != "program" && key != "presetProgram") put(key, value)
+        }
+        characterProgram?.let { put("program", it.metadata) }
+        put("presetProgram", preparedPreset.metadata)
         put("preparedPresetId", loadedPresetId ?: JsonNull)
         put("generation", state.browserGeneration)
         put("generating", state.running || state.browserGenerating)
@@ -208,7 +237,7 @@ class BrowserSession(
         send(buildJsonObject {
             put("type", if (previous == null) "snapshot" else "delta"); put("epoch", epoch)
             if (previous == null) put("snapshot", next) else {
-                put("changes", JsonObject(next.filter { (key, value) -> key != "messages" && previous[key] != value }))
+                putSnapshotChanges(previous, next)
                 val before = previous["messages"]!!.jsonArray.associateBy { it.jsonObject["turnId"] }
                 val messages = next["messages"]!!.jsonArray
                 put("messages", JsonArray(messages.filter { before[it.jsonObject["turnId"]] != it }))
@@ -317,8 +346,7 @@ class BrowserSession(
         require(kind in setOf("static", "page", "script", "session")) { "无效网页类型" }
         if (kind == "session") require(frames.values.none { it.kind == "session" }) { "会话协调器已存在" }
         val sourceId = args["sourceId"]?.jsonPrimitive?.contentOrNull
-        val source = if (kind == "script") listOfNotNull(state.browserSnapshot["program"], preparedPreset.takeIf { it != JsonNull })
-            .flatMap { it.jsonObject["sources"]?.jsonArray.orEmpty() }
+        val source = if (kind == "script") (characterProgram?.sources.orEmpty() + preparedPreset.sources)
             .firstOrNull { it.jsonObject["id"]?.jsonPrimitive?.content == sourceId && it.jsonObject["enabled"]?.jsonPrimitive?.boolean == true }?.jsonObject
             ?: error("脚本来源未启用") else null
         val message = if (kind == "page" || kind == "static") state.browserSnapshot["messages"]?.jsonArray?.firstOrNull {

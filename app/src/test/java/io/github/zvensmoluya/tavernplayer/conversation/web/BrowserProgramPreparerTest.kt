@@ -19,6 +19,19 @@ class BrowserProgramPreparerTest {
     @get:Rule val folder = TemporaryFolder()
     private val assets = File(requireNotNull(System.getProperty("mvuProbeAssets")))
     private val preparer = BrowserProgramPreparer { File(System.getProperty("webRuntimeAssets"), "programs.js").readText() }
+
+    @Test fun emptyAndDisabledProgramsSkipParserButStillCheckSourceIntegrity() = runBlocking {
+        val noParser = BrowserProgramPreparer { error("No source needs parsing") }
+        assertEquals(BrowserProgram(), noParser.prepare(BrowserProgram()))
+        val disabled = BrowserScriptSource("off", "/off", "old", BrowserProgramReader.sha256("old"), false)
+        val blank = BrowserScriptSource("empty", "/empty", "", BrowserProgramReader.sha256(""), true)
+        val program = BrowserProgram(sources = listOf(disabled, blank), diagnostics = listOf("notice"))
+        assertEquals(program, noParser.prepare(program.copy(mvuSourceIds = setOf("off"), blockedSourceIds = setOf("off"))))
+        val corrupted = program.copy(sources = listOf(disabled.copy(content = "modified")))
+        val error = runCatching { noParser.prepare(corrupted) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException && error.message.orEmpty().contains("哈希"))
+    }
+
     @Test fun upgradesReadSavedHistoryAndOnlyInitializePristineMvuOpenings() = runBlocking {
         val runtime = MvuConversationRuntime { File(assets, "mvu/runtime.js").readText() }
         var oldVersion = true

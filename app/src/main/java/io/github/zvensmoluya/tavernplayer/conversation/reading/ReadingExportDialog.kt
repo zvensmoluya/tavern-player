@@ -8,9 +8,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -19,12 +16,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -49,8 +40,22 @@ internal fun ReadingExportDialog(
     var alias by rememberSaveable { mutableStateOf("") }
     var otherNames by rememberSaveable { mutableStateOf("") }
     var editingName by rememberSaveable { mutableStateOf(false) }
+    var format by rememberSaveable { mutableStateOf(ReadingFormat.DOCX) }
+    var repliesOnly by rememberSaveable { mutableStateOf(false) }
+    var editedTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingTitle by rememberSaveable { mutableStateOf(false) }
+    var filling by rememberSaveable { mutableStateOf<Int?>(null) }
+    var additions by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
     var choosingFormat by rememberSaveable { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(feedback) {
+        if (original == null) return@LaunchedEffect
+        feedback?.let {
+            snackbar.showSnackbar(it)
+            feedback = null
+        }
+    }
     var busy by remember { mutableStateOf(false) }
     var first by rememberSaveable { mutableIntStateOf(0) }
     var last by rememberSaveable { mutableIntStateOf(Int.MAX_VALUE) }
@@ -62,20 +67,28 @@ internal fun ReadingExportDialog(
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { feedback = "预览生成失败，请关闭后重试" }
     }
-    val source = original
-    val full = if (source == null || alias.isEmpty()) source else key(persona, alias, otherNames) {
-        val prepared by produceState<ReadingBook?>(null) {
-            value = withContext(Dispatchers.Default) { source.withPlayerName(persona, alias, otherNames) }
+    val source = remember(original, additions) {
+        original?.let { book ->
+            if (additions.isEmpty()) book else book.copy(entries = book.entries.map { entry ->
+                val text = additions[entry.messageId]
+                if (text == null || entry.paragraphs.isNotEmpty()) entry
+                else entry.copy(paragraphs = text.split(Regex("\n{2,}")).map { listOf(ReadingRun(it)) })
+            })
+        }
+    }
+    val bookTitle = editedTitle ?: if (repliesOnly) "$character · 正文" else title
+    val full = if (source == null) null else key(persona, alias, otherNames, bookTitle, additions) {
+        val draft = remember(source) { source.copy(title = bookTitle) }
+        val prepared by produceState<ReadingBook?>(null, draft) {
+            value = withContext(Dispatchers.Default) { draft.withPlayerName(persona, alias, otherNames) }
         }
         prepared
     }
-    val selection = remember(full, first, last) {
-        if (full == null || full.entries.isEmpty()) null else {
-            val from = first.coerceIn(full.entries.indices)
-            val end = last.coerceIn(from, full.entries.lastIndex)
-            full.copy(entries = full.entries.subList(from, end + 1))
-        }
+    val preview = remember(full, first, last, repliesOnly) {
+        full?.let { ReadingSelection(it, first, last, repliesOnly) }
     }
+    val selection = preview?.output?.takeIf { it.entries.isNotEmpty() }
+    val enabled = !busy && selection != null
     val save = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val file = pendingFile?.let { File(context.cacheDir, "reading/$it") }
         pendingFile = null
@@ -126,11 +139,16 @@ internal fun ReadingExportDialog(
     Dialog(onDismissRequest = { if (!busy) onClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.safeDrawingPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose, enabled = !busy) { PlayerIcon(PlayerSymbol.BACK, "返回") }
-                    Text("导出预览", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(enabled = !busy && selection != null, onClick = {
+                    Text("导出对话", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { export(ReadingFormat.EPUB, open = true) }, enabled = enabled) {
+                        PlayerIcon(PlayerSymbol.BOOK, "用阅读器打开", Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("阅读器")
+                    }
+                    TextButton(enabled = enabled, onClick = {
                         if (selection != null) {
                             try {
                                 context.getSystemService(ClipboardManager::class.java)
@@ -140,47 +158,71 @@ internal fun ReadingExportDialog(
                         }
                     }) { Text("复制文本") }
                 }
-                if ((full == null && feedback == null) || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (full != null && selection == null) Text("这场对话还没有可导出的正文")
-                if (full != null && selection != null) {
-                    val start = first.coerceIn(full.entries.indices)
-                    key(start, last) {
-                        ReadingPreview(selection, start, full.entries.size, alias, !busy,
-                            onName = { editingName = true },
-                            onTrim = { from, to -> first = from; last = to; feedback = null })
-                    }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (preview != null) {
+                    ReadingPreview(
+                        preview = preview, repliesOnly = repliesOnly, alias = alias, enabled = !busy,
+                        trimmed = first > 0 || last != Int.MAX_VALUE,
+                        onMode = { repliesOnly = it; feedback = null },
+                        onName = { editingName = true }, onTitle = { editingTitle = true },
+                        onTrim = { from, to -> first = from; last = to; feedback = null },
+                        additions = additions.keys, onFill = { filling = it }, snackbar = snackbar,
+                    )
                     HorizontalDivider()
-                    Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(onClick = { export(ReadingFormat.EPUB, open = true) },
-                            enabled = !busy, modifier = Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) {
-                            Text("用阅读器打开")
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Row(Modifier.weight(1f).clickable(enabled = !busy) { choosingFormat = true }.heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("文件格式", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("${format.label} · $format", style = MaterialTheme.typography.titleSmall)
+                            }
+                            PlayerIcon(PlayerSymbol.CHEVRON, "选择格式", Modifier.size(18.dp))
                         }
-                        Button(onClick = { choosingFormat = true }, enabled = !busy, modifier = Modifier.weight(1f)) {
-                            Text("保存为…")
+                        Button(onClick = { export(format) }, enabled = enabled, modifier = Modifier.heightIn(min = 46.dp)) {
+                            Text("保存文件")
                         }
                     }
+                } else {
+                    if (original == null && feedback != null) {
+                        Text(feedback.orEmpty(), Modifier.padding(18.dp))
+                    } else LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                feedback?.let { Text(it, Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall) }
             }
         }
     }
-    if (choosingFormat && selection != null) {
+    if (choosingFormat) {
         ScrollableBottomSheet(onDismissRequest = { choosingFormat = false }) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-                Text("保存文件", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge)
-                ReadingFormat.entries.forEach { format ->
+                Text("选择格式", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge)
+                ReadingFormat.entries.forEach { option ->
                     ListItem(
-                        headlineContent = { Text("${format.label} · $format") },
-                        supportingContent = { Text(format.description) },
-                        trailingContent = { PlayerIcon(PlayerSymbol.CHEVRON) },
+                        headlineContent = { Text("${option.label} · $option") },
+                        supportingContent = { Text(option.description) },
+                        trailingContent = { if (option == format) PlayerIcon(PlayerSymbol.CHECK, "已选") },
                         modifier = Modifier.clickable {
+                            format = option
                             choosingFormat = false
-                            export(format)
+                            feedback = null
                         },
                     )
                 }
             }
+        }
+    }
+    if (editingTitle) ExportTextDialog("导出标题", bookTitle, singleLine = true, onDismiss = { editingTitle = false }) {
+        editedTitle = it
+        editingTitle = false
+        feedback = null
+    }
+    val index = filling
+    if (index != null && source != null && index in source.entries.indices) {
+        val id = source.entries[index].messageId
+        ExportTextDialog("补写第 ${index + 1} 条", additions[id].orEmpty(), singleLine = false, onDismiss = { filling = null }) { text ->
+            additions = if (text.isEmpty()) additions - id else additions + (id to text)
+            filling = null
+            feedback = null
         }
     }
     if (editingName && source != null) {
@@ -196,86 +238,17 @@ internal fun ReadingExportDialog(
 }
 
 @Composable
-private fun ColumnScope.ReadingPreview(
-    book: ReadingBook,
-    start: Int,
-    total: Int,
-    alias: String,
-    enabled: Boolean,
-    onName: () -> Unit,
-    onTrim: (Int, Int) -> Unit,
-) {
-    val state = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val count = book.entries.size
-    val whole = count == total
-    val atEnd by remember { derivedStateOf { state.firstVisibleItemIndex == count ||
-        (state.canScrollBackward && !state.canScrollForward) } }
-    val missing = remember(book) {
-        book.entries.indices.filter { index ->
-            book.entries[index].paragraphs.all { it.singleOrNull()?.text == "〔互动内容〕" }
+private fun ExportTextDialog(title: String, initial: String, singleLine: Boolean, onDismiss: () -> Unit, onApply: (String) -> Unit) {
+    var text by rememberSaveable { mutableStateOf(initial) }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
+        OutlinedTextField(value = text, onValueChange = { text = it }, modifier = Modifier.fillMaxWidth(),
+            singleLine = singleLine, minLines = if (singleLine) 1 else 4, maxLines = if (singleLine) 1 else 10,
+            supportingText = { Text("只用于本次导出，不更改对话") })
+    }, confirmButton = {
+        TextButton(enabled = text.isNotBlank() || (!singleLine && initial.isNotEmpty()), onClick = { onApply(text.trim()) }) {
+            Text(if (text.isBlank() && !singleLine && initial.isNotEmpty()) "清除补写" else "应用到预览")
         }
-    }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (whole) "全部 $count 条" else if (count == 1) "第 ${start + 1} 条" else "第 ${start + 1}–${start + count} 条",
-            Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-        if (!whole) {
-            TextButton(enabled = enabled, onClick = { onTrim(0, Int.MAX_VALUE) }) { Text("恢复全文") }
-        } else if (state.canScrollForward || state.canScrollBackward) {
-            TextButton(onClick = { scope.launch { state.scrollToItem(if (atEnd) 0 else count) } }) {
-                Text(if (atEnd) "看开头" else "看末尾")
-            }
-        }
-        TextButton(onClick = onName, enabled = enabled, modifier = Modifier.widthIn(max = 140.dp)) {
-            Text(if (alias.isEmpty()) "替换名字" else "化名 · $alias", maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-    HorizontalDivider()
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = state, contentPadding = PaddingValues(vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(book.title, style = MaterialTheme.typography.headlineSmall)
-                Text("与${book.character}的对话", style = MaterialTheme.typography.bodySmall)
-                if (missing.isNotEmpty()) {
-                    TextButton(onClick = { scope.launch { state.scrollToItem(missing.first() + 1) } }) {
-                        Text("${missing.size} 条互动页未能提取正文 · 查看")
-                    }
-                }
-            }
-        }
-        itemsIndexed(book.entries) { index, entry ->
-            val number = start + index + 1
-            var menu by remember { mutableStateOf(false) }
-            Column(Modifier.padding(start = if (entry.player) 16.dp else 0.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(entry.speaker, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary)
-                    Text("第 $number 条", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (count > 1) Box {
-                        IconButton(onClick = { menu = true }, enabled = enabled) {
-                            PlayerIcon(PlayerSymbol.MORE, "截取片段，第 $number 条")
-                        }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            if (index > 0) DropdownMenuItem(text = { Text("从这条开始") },
-                                onClick = { menu = false; onTrim(start + index, start + count - 1) })
-                            if (index < count - 1) DropdownMenuItem(text = { Text("到这条结束") },
-                                onClick = { menu = false; onTrim(start, start + index) })
-                        }
-                    }
-                }
-                entry.paragraphs.forEach { runs ->
-                    Text(remember(runs) { buildAnnotatedString {
-                        runs.forEach { run -> withStyle(SpanStyle(
-                            fontWeight = if (run.bold) FontWeight.Bold else null,
-                            fontStyle = if (run.italic) FontStyle.Italic else null,
-                        )) { append(run.text) } }
-                    } }, style = MaterialTheme.typography.bodyLarge)
-                }
-            }
-        }
-    }
+    }, dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
 }
 
 @Composable

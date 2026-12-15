@@ -45,6 +45,12 @@ class PresetImporter(
             return rejected("MALFORMED_JSON", "Preset JSON 无法解析：${error.message.orEmpty()}", sourceName)
         }
 
+        return import(raw, sourceName, sourceBytes.sha256())
+    }
+
+    /** Reuse the parsed reset point and the original file identity when restoring a preset. */
+    fun import(source: JsonObject, sourceName: String, sourceSha256: String): PresetImportResult {
+        val raw = source
         val hasDefinitionPool = raw["prompts"] is JsonArray
         val hasPromptOrder = raw["prompt_order"] is JsonArray
         val hasLegacyPrompts = LEGACY_PROMPT_FIELDS.keys.any(raw::containsKey)
@@ -91,7 +97,6 @@ class PresetImporter(
             )
             detectPreservedCapabilities(raw, diagnostics)
 
-            val sourceSha256 = sourceBytes.sha256()
             val draft = PresetAsset(
                 id = idFactory(),
                 sourceSha256 = sourceSha256,

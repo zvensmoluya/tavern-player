@@ -3,17 +3,20 @@ package io.github.zvensmoluya.tavernplayer.storage
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 internal object AtomicFileStore {
-    fun writeUtf8(target: File, value: String) {
+    fun writeUtf8(target: File, value: String) = write(target) { it.write(value.toByteArray(Charsets.UTF_8)) }
+
+    fun write(target: File, writeContent: (OutputStream) -> Unit) {
         target.parentFile?.mkdirs()
         val temporary = File(target.parentFile, ".${target.name}.${UUID.randomUUID()}.tmp")
         try {
             FileOutputStream(temporary).use { output ->
-                output.write(value.toByteArray(Charsets.UTF_8))
+                writeContent(output)
                 output.flush()
                 output.fd.sync()
             }

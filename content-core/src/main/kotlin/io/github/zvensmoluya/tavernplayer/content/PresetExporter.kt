@@ -1,9 +1,11 @@
 package io.github.zvensmoluya.tavernplayer.content
 
+import java.io.BufferedWriter
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -11,7 +13,15 @@ import kotlinx.serialization.json.intOrNull
 
 /** Merges edited fields into the complete imported ST OpenAI / Chat Completion source. */
 object PresetExporter {
-    fun export(preset: PresetAsset): ByteArray = exportToJson(preset).toString().encodeToByteArray()
+    fun export(preset: PresetAsset): ByteArray =
+        ByteArrayOutputStream().apply { export(preset, this) }.toByteArray()
+
+    /** Write in source order. The caller owns the stream. */
+    fun export(preset: PresetAsset, output: OutputStream) {
+        val writer = output.bufferedWriter(Charsets.UTF_8)
+        writer.writeJson(exportToJson(preset), sortKeys = false)
+        writer.flush()
+    }
 
     fun exportToJson(preset: PresetAsset): JsonObject {
         val root = preset.source.toMutableMap()
@@ -67,7 +77,16 @@ object PresetExporter {
 
     fun fingerprint(preset: PresetAsset): String = fingerprint(exportToJson(preset))
 
-    internal fun fingerprint(json: JsonElement): String = canonicalJson(json).encodeToByteArray().sha256()
+    /** Hash already merged JSON without building a second tree or a canonical JSON string. */
+    fun fingerprint(json: JsonElement): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val sink = object : OutputStream() {
+            override fun write(value: Int) = digest.update(value.toByte())
+            override fun write(bytes: ByteArray, off: Int, len: Int) = digest.update(bytes, off, len)
+        }
+        sink.bufferedWriter(Charsets.UTF_8).use { it.writeJson(json, sortKeys = true) }
+        return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+    }
 
     private fun exportPrompt(prompt: PresetPromptDefinition): JsonObject {
         val raw = prompt.raw.toMutableMap()
@@ -203,17 +222,52 @@ private fun MutableMap<String, JsonElement>.putPresetText(
     }
 }
 
-private fun canonicalJson(element: JsonElement): String = when (element) {
-    JsonNull -> "null"
-    is JsonPrimitive -> element.toString()
-    is JsonArray -> element.joinToString(prefix = "[", postfix = "]", separator = ",", transform = ::canonicalJson)
-    is JsonObject -> element.entries.sortedBy(Map.Entry<String, JsonElement>::key).joinToString(
-        prefix = "{",
-        postfix = "}",
-        separator = ",",
-    ) { (key, value) -> "${JsonPrimitive(key)}:${canonicalJson(value)}" }
+// JsonElement.toString() preserves number spellings such as 1.00 and 1e+3. Keep those
+// exact bytes for existing fingerprints and unknown extension fields during export.
+private fun BufferedWriter.writeJson(element: JsonElement, sortKeys: Boolean) {
+    when (element) {
+        is JsonPrimitive -> if (element.isString) writeQuoted(element.content) else write(element.content)
+        is JsonArray -> {
+            write('['.code)
+            element.forEachIndexed { index, value ->
+                if (index > 0) write(','.code)
+                writeJson(value, sortKeys)
+            }
+            write(']'.code)
+        }
+        is JsonObject -> {
+            write('{'.code)
+            val entries = if (sortKeys) element.entries.sortedBy { it.key } else element.entries
+            entries.forEachIndexed { index, (key, value) ->
+                if (index > 0) write(','.code)
+                writeQuoted(key)
+                write(':'.code)
+                writeJson(value, sortKeys)
+            }
+            write('}'.code)
+        }
+    }
 }
 
-private fun ByteArray.sha256(): String = MessageDigest.getInstance("SHA-256")
-    .digest(this)
-    .joinToString("") { byte -> "%02x".format(byte) }
+private val controlEscapes = Array(32) { code ->
+    JsonPrimitive(code.toChar().toString()).toString().removeSurrounding("\"")
+}
+
+// A single script can be several MiB. Write unescaped spans directly from the original string.
+private fun BufferedWriter.writeQuoted(value: String) {
+    write('"'.code)
+    var start = 0
+    for (index in value.indices) {
+        val escape = when (val char = value[index]) {
+            '"' -> "\\\""
+            '\\' -> "\\\\"
+            in '\u0000'..'\u001f' -> controlEscapes[char.code]
+            else -> continue
+        }
+        if (index > start) write(value, start, index - start)
+        write(escape)
+        start = index + 1
+    }
+    if (start < value.length) write(value, start, value.length - start)
+    write('"'.code)
+}

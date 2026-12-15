@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
 import { tavernEvents, mvuEvents, iframeEvents, settledHistoryEvent } from './host.mjs';
+import { applyPresetSelection } from './session.mjs';
 import { segmentMarkdown } from './markdown.mjs';
 import { patchChildren } from './dom-patch.mjs';
 import { applyDisplayChanges } from './displayed-message.mjs';
@@ -8,7 +9,7 @@ import { MAX_FRAME_HEIGHT } from './resize-observer.mjs';
 const messagesNode = document.getElementById('messages'), actionsNode = document.getElementById('actions');
 const cover = document.getElementById('opening-cover');
 const pending = new Map(), frames = new Map(), rows = new Map(), scriptFrames = new Map(), eventAcks = new Map();
-let sequence = 0, epoch = null, snapshot = null, flags = {}, shown = 50, programKey = '';
+let sequence = 0, epoch = null, snapshot = null, flags = {}, shown = 50, appliedPrograms = null;
 // 'latest' follows the tail, 'reply' stops at the new byline, null leaves scrolling to the reader.
 let follow = null, followFrame = null;
 let measuredViewportHeight = window.innerHeight;
@@ -518,17 +519,20 @@ async function render() {
 
 async function updateScripts() {
   if (flags.running || flags.browserGenerating) return;
-  const key = JSON.stringify([snapshot.program, snapshot.preparedPresetId, snapshot.presetProgram]);
-  if (key === programKey) return;
-  programKey = key;
+  // Deltas keep unchanged objects. A fresh full snapshot goes through the id/hash checks
+  // below and keeps matching frames, including their listeners and live globals.
+  const { program, presetProgram, preparedPresetId } = snapshot;
+  if (appliedPrograms && appliedPrograms.program === program && appliedPrograms.presetProgram === presetProgram &&
+      appliedPrograms.preparedPresetId === preparedPresetId) return;
+  appliedPrograms = null;
   const wanted = new Map();
-  for (const program of [snapshot.program, snapshot.presetProgram]) {
-    if (!program) continue;
-    if (program.diagnostics?.length) notice(program.diagnostics.join('\n'));
-    for (const source of program.sources ?? []) if (source.enabled && !program.mvuSourceIds?.includes(source.id) && !program.blockedSourceIds?.includes(source.id)) wanted.set(source.id, source);
+  for (const current of [program, presetProgram]) {
+    if (!current) continue;
+    if (current.diagnostics?.length) notice(current.diagnostics.join('\n'));
+    for (const source of current.sources ?? []) if (source.enabled && !current.mvuSourceIds?.includes(source.id) && !current.blockedSourceIds?.includes(source.id)) wanted.set(source.id, source);
   }
   for (const [id, item] of scriptFrames) {
-    if (wanted.get(id)?.sha256 !== item.hash || (id.startsWith('preset:') && item.presetId !== snapshot.preparedPresetId)) {
+    if (wanted.get(id)?.sha256 !== item.hash || (id.startsWith('preset:') && item.presetId !== preparedPresetId)) {
       dispose(item.frame); item.node.remove(); scriptFrames.delete(id);
     }
   }
@@ -537,9 +541,10 @@ async function updateScripts() {
     frame.element.className = 'script-surface';
     document.body.append(frame.element);
     document.getElementById('scripts').append(node);
-    const item = { frame, node, hash: source.sha256, presetId: snapshot.preparedPresetId };
+    const item = { frame, node, hash: source.sha256, presetId: preparedPresetId };
     scriptFrames.set(id, item); scriptButtons(item, source.buttons ?? []);
   }
+  appliedPrograms = { program, presetProgram, preparedPresetId };
 }
 function scriptButtons(item, buttons) {
   item.node.querySelectorAll('button').forEach(b => b.remove());
@@ -637,7 +642,7 @@ async function apply(packet) {
   const previous = snapshot, oldFlags = flags;
   const entered = packet.epoch !== epoch;
   if (entered) {
-    epoch = packet.epoch; shown = 50; historyEnd = null; lastAnchor = null; programKey = '';
+    epoch = packet.epoch; shown = 50; historyEnd = null; lastAnchor = null; appliedPrograms = null;
     readingOpening = !!packet.flags.startAtOpening && !packet.flags.anchor;
     setFollow(readingOpening ? null : 'latest');
     if (readingOpening) scrollToPosition(0);
@@ -647,13 +652,14 @@ async function apply(packet) {
   }
   if (packet.type === 'delta') {
     if (!snapshot) throw new Error('Missing initial conversation snapshot');
+    const changes = applyPresetSelection(snapshot.presetLibrary, packet.changes, packet.presetSelection);
     let ordered = snapshot.messages;
     if (packet.messages.length || packet.order) {
       const messages = new Map(snapshot.messages.map(m => [m.turnId, m]));
       for (const message of packet.messages) messages.set(message.turnId, message);
       ordered = (packet.order ?? snapshot.messages.map(message => message.turnId)).map(id => messages.get(id));
     }
-    snapshot = { ...snapshot, ...packet.changes, messages: ordered };
+    snapshot = { ...snapshot, ...changes, messages: ordered };
   } else snapshot = packet.snapshot;
   if (entered && readingOpening && snapshot.messages.length > shown) historyEnd = shown;
   if (!entered && previous && readingOpening && snapshot.messages.length > previous.messages.length &&
@@ -678,11 +684,12 @@ async function apply(packet) {
   flags = packet.flags;
   await ensureCoordinator();
   if (packet.type === 'delta') post(coordinator, { type: 'delta', changes: packet.changes, messages: packet.messages,
+    presetSelection: packet.presetSelection,
     ...(!packet.order || (packet.order.length === previous.messages.length && packet.order.every((id, index) => id === previous.messages[index].turnId))
       ? {} : { order: packet.order }) });
   else post(coordinator, { type: 'snapshot', snapshot });
   notice(flags.notice);
-  const draftOnly = packet.type === 'delta' && !packet.messages.length && !packet.order &&
+  const draftOnly = packet.type === 'delta' && !packet.messages.length && !packet.order && !packet.presetSelection &&
     Object.keys(packet.changes).every(key => key === 'draft' || key === 'revision') && JSON.stringify(oldFlags) === JSON.stringify(flags);
   if (!draftOnly || avatarsChanged) await render();
   publishMessageFacts(snapshot);

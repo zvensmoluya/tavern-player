@@ -58,6 +58,29 @@ class PresetScreenTest {
     }
 
     @Test
+    fun `center shows the pending activation but accepts another selection`() {
+        val custom = editablePreset()
+        var opened: String? = null
+        compose.setContent {
+            TavernPlayerTheme {
+                PresetScreen(
+                    state = PresetUiState(
+                        presets = listOf(BuiltInPresets.default, custom),
+                        activePresetId = custom.id,
+                        busy = true,
+                        pendingActivationId = BuiltInPresets.DEFAULT_ID,
+                    ),
+                    actions = PresetScreenActions(openEditor = { opened = it }),
+                )
+            }
+        }
+        compose.onNodeWithText("切换中…").assertIsDisplayed()
+        compose.onNodeWithTag("importPreset").assertIsNotEnabled()
+        compose.onNodeWithTag("preset-custom").assertIsEnabled().performClick()
+        assertEquals(custom.id, opened)
+    }
+
+    @Test
     fun `editor keeps changes local until explicit save and edits prompt and regex state`() {
         var state by mutableStateOf(
             PresetUiState(

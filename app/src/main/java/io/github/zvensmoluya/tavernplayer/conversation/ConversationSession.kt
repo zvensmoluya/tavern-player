@@ -10,7 +10,9 @@ import io.github.zvensmoluya.tavernplayer.connections.ConnectionRepository
 import io.github.zvensmoluya.tavernplayer.connections.CredentialStatus
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.BrowserProgram
+import io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
+import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import io.github.zvensmoluya.tavernplayer.worldbooks.GlobalWorldBook
 import io.github.zvensmoluya.tavernplayer.content.mvuProgram
 import io.github.zvensmoluya.tavernplayer.presets.ActivePresetSource
@@ -151,8 +153,12 @@ class ConversationSession(
 ) {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
     private val presetRepository = presetSource as? PresetRepository
-    private var currentLibrary = presetRepository?.library?.value?.browserView
-    private var currentPreset = presetSource.captureActive()
+    private var sessionPreset = presetRepository?.library?.value?.let { SessionPreset(it.activePreset, it.browserView) }
+        ?: SessionPreset(presetSource.activePreset.value, null)
+    private val currentPreset get() = sessionPreset.asset
+    private var presetRefresh: Job? = null
+    private val presetRefreshMutex = Mutex()
+    @Volatile private var displayRevision = 0L
     private var record: ConversationRecord = fallbackRecord(characterAsset, persona, currentPreset)
     private val displayCache = record.selectedMessages().associate { it.id to it.content }.toMutableMap()
     private val displayReasoningCache = record.selectedMessages()
@@ -161,8 +167,7 @@ class ConversationSession(
     private val _uiState = MutableStateFlow(
         record.toUiState(
             loadingConnections = true,
-            activePreset = currentPreset,
-            presetLibrary = currentLibrary,
+            activePreset = sessionPreset,
             displayContents = displayCache,
             displayReasoning = displayReasoningCache,
         ),
@@ -237,16 +242,15 @@ class ConversationSession(
                 ?: presetSource.activePreset.map { it to null }
             var initial = true
             changes.collect { (active, library) ->
-                val changed = initial || currentPreset.id != active.id || currentPreset.contentSha256 != active.contentSha256
+                val previous = sessionPreset
+                if (active !== previous.asset || library !== previous.library) sessionPreset = SessionPreset(active, library)
+                val refresh = initial || sessionPreset.changesDisplay(previous)
                 initial = false
-                currentLibrary = library
-                currentPreset = active.snapshot()
                 _uiState.update {
                     it.copy(activePresetId = active.id, activePresetName = active.name,
-                        browserSnapshot = if (library == null) it.browserSnapshot
-                            else JsonObject(it.browserSnapshot + ("presetLibrary" to library)))
+                        browserSnapshot = JsonObject(it.browserSnapshot + sessionPreset.browserFields(it.character)))
                 }
-                if (!_uiState.value.running && changed) refreshDisplayCache(currentPreset)
+                if (refresh) schedulePresetRefresh()
             }
         }
     }
@@ -736,7 +740,7 @@ class ConversationSession(
                     message = if (needsModel) "已回到这条消息，配置模型后可重试这一轮" else null,
                     trace = if (rewind) null else state.lastTrace)
             }
-            refreshDisplayCache(capturedPreset)
+            refreshDisplayCache()
             if (shouldGenerate) {
                 generate(checkNotNull(connection), idGenerator(), appendAssistantTurn = true, preset = capturedPreset)
             }
@@ -1042,8 +1046,7 @@ class ConversationSession(
                 val state = _uiState.value
                 _uiState.value = record.toUiState(
                     loadingConnections = state.loadingConnections,
-                    activePreset = currentPreset,
-                    presetLibrary = currentLibrary,
+                    activePreset = sessionPreset,
                     readyConnections = state.readyConnections,
                     selectedConnectionId = state.selectedConnectionId,
                     displayContents = displayCache,
@@ -1318,7 +1321,7 @@ class ConversationSession(
                 previewJob = null
                 if (storageFailure == null) try {
                     persistNow()
-                    refreshDisplayCache(currentPreset)
+                    refreshDisplayCache()
                 } catch (error: Exception) { reportStorageFailure(error) }
             }
             assistantBuffer.setLength(0)
@@ -1653,8 +1656,7 @@ class ConversationSession(
         _uiState.value = record.toUiState(
             input = record.draft,
             loadingConnections = current.loadingConnections,
-            activePreset = currentPreset,
-            presetLibrary = currentLibrary,
+            activePreset = sessionPreset,
             readyConnections = current.readyConnections,
             selectedConnectionId = current.selectedConnectionId,
             retryAvailable = retryAvailable,
@@ -1686,7 +1688,7 @@ class ConversationSession(
                 ),
             )
         }
-        scope.launch { refreshDisplayCache(currentPreset) }
+        scope.launch { refreshDisplayCache() }
     }
 
     private fun abortBeforeStreaming(message: String) {
@@ -1696,16 +1698,33 @@ class ConversationSession(
                 message = message,
             )
         }
-        scope.launch { refreshDisplayCache(currentPreset) }
+        scope.launch { refreshDisplayCache() }
     }
 
-    private suspend fun refreshDisplayCache(preset: PresetAsset = currentPreset) {
+    private fun schedulePresetRefresh() {
+        // Never make the library collector wait for a previous preset to finish the history.
+        val revision = ++displayRevision
+        presetRefresh?.cancel()
+        presetRefresh = scope.launch {
+            // An in-flight request keeps its captured preset. Its terminal projection usually
+            // consumes the new choice already, unless the choice changed during that projection.
+            uiState.first { it.generationPhase == GenerationPhase.IDLE }
+            presetRefreshMutex.withLock {
+                if (revision == displayRevision) refreshDisplayCache(revision)
+            }
+        }
+    }
+
+    private suspend fun refreshDisplayCache(revision: Long = ++displayRevision) {
+        val preset = currentPreset
         val snapshot = record
         val messages = snapshot.selectedMessages()
         val modelId = _uiState.value.selectedConnection?.selectedModel.orEmpty()
         val rendered = withContext(projectionDispatcher) {
             val character = snapshot.promptCharacter
             messages.mapIndexed { index, message ->
+                ensureActive()
+                if (revision != displayRevision) return@withContext null
                 // 消息变量宏按当前楼层选中候选自己的变量取值；没有来源时沿用原路径。
                 val messageVariables = snapshot.turns[index].selected.displayVariables()
                 val content = compiler.projectDisplayText(
@@ -1725,6 +1744,8 @@ class ConversationSession(
                     messageVariables = messageVariables,
                 ) as TextExpansionResult.Success
                 val reasoning = message.reasoning.map { block ->
+                    ensureActive()
+                    if (revision != displayRevision) return@withContext null
                     (compiler.projectReasoningText(
                         text = block.text,
                         projection = RegexProjection.DISPLAY,
@@ -1742,9 +1763,9 @@ class ConversationSession(
                 }
                 RenderedMessage(message.id, content.text, reasoning)
             }
-        }
-        if (record.id != snapshot.id) return
-        if (!_uiState.value.running && currentPreset.contentSha256 != preset.contentSha256) return
+        } ?: return
+        if (revision != displayRevision || record.id != snapshot.id) return
+        if (record.turns !== snapshot.turns && record.selectedMessages() != messages) return
         rendered.forEach { message ->
             displayCache[message.id] = message.content
             displayReasoningCache[message.id] = message.reasoning
@@ -1956,11 +1977,38 @@ private fun ConversationRecord.findVariant(id: String): MessageVariant? = turns.
     .flatMap { it.variants.asSequence() }
     .firstOrNull { it.id == id }
 
+// Keep the bridge and the menu on the same preset, even while old messages are being
+// reformatted. Script parsing and hashing are independent of drafts and stream updates.
+private class SessionPreset(val asset: PresetAsset, val library: JsonObject?) {
+    private val program = runCatching { BrowserProgramReader.preset(asset.source) }
+        .getOrElse { BrowserProgram(diagnostics = listOf("当前预设的脚本格式无法装载")) }
+    private val encodedProgram = Json.encodeToJsonElement(BrowserProgram.serializer(), program)
+    // Reasoning goes through storage rules before display rules in projectReasoningText.
+    private val displayRules = asset.regexScripts.filter {
+        !it.disabled && (it.markdownOnly || (!it.promptOnly && RegexPlacement.REASONING in it.placements))
+    }
+
+    fun changesDisplay(previous: SessionPreset): Boolean =
+        asset.controlSettings.showThoughts != previous.asset.controlSettings.showThoughts ||
+            displayRules != previous.displayRules
+
+    fun browserFields(character: CharacterSnapshot): JsonObject = buildJsonObject {
+        library?.let { put("presetLibrary", it) }
+        put("presetId", asset.id)
+        put("presetHash", asset.contentSha256)
+        put("presetProgram", encodedProgram)
+        val era = listOfNotNull(character.browserProgram, program).firstNotNullOfOrNull { source ->
+            source.sources.firstOrNull { it.enabled && it.id !in source.blockedSourceIds &&
+                it.sha256 == "a0768dd0c855dac07cc6e2da51abfdff733d8e2745dcec2f37ef392035b438ed" }
+        }
+        put("era146ScriptId", era?.id)
+    }
+}
+
 private fun ConversationRecord.toUiState(
     input: String = draft,
     loadingConnections: Boolean,
-    activePreset: PresetAsset,
-    presetLibrary: JsonObject?,
+    activePreset: SessionPreset,
     readyConnections: List<StoredConnection> = emptyList(),
     selectedConnectionId: String? = null,
     retryAvailable: Boolean = false,
@@ -1973,17 +2021,7 @@ private fun ConversationRecord.toUiState(
     browserSnapshot = buildJsonObject {
         BrowserConversation.snapshot(this@toUiState).forEach { (key, value) -> put(key, value) }
         put("program", Json.encodeToJsonElement(BrowserProgram.serializer(), character.browserProgram ?: BrowserProgram()))
-        presetLibrary?.let { put("presetLibrary", it) }
-        put("presetId", activePreset.id)
-        put("presetHash", activePreset.contentSha256)
-        val presetProgram = runCatching { io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader.preset(activePreset.source) }
-            .getOrElse { BrowserProgram(diagnostics = listOf("当前预设的脚本格式无法装载")) }
-        put("presetProgram", Json.encodeToJsonElement(BrowserProgram.serializer(), presetProgram))
-        val era = listOfNotNull(character.browserProgram, presetProgram).firstNotNullOfOrNull { program ->
-            program.sources.firstOrNull { it.enabled && it.id !in program.blockedSourceIds &&
-                it.sha256 == "a0768dd0c855dac07cc6e2da51abfdff733d8e2745dcec2f37ef392035b438ed" }
-        }
-        put("era146ScriptId", era?.id)
+        activePreset.browserFields(character).forEach { (key, value) -> put(key, value) }
     },
     conversationId = id,
     character = character,
@@ -2023,8 +2061,8 @@ private fun ConversationRecord.toUiState(
     input = input,
     readyConnections = readyConnections,
     selectedConnectionId = selectedConnectionId,
-    activePresetId = activePreset.id,
-    activePresetName = activePreset.name,
+    activePresetId = activePreset.asset.id,
+    activePresetName = activePreset.asset.name,
     loadingConnections = loadingConnections,
     retryAvailable = retryAvailable,
     regenerateAvailable = turns.lastOrNull()?.role == MessageRole.ASSISTANT &&

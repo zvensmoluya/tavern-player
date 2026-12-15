@@ -26,7 +26,7 @@ internal fun ReadingBook.writeDocx(output: OutputStream) {
         writer.write("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>""")
         writer.paragraph(listOf(ReadingRun(title, bold = true)), headingSize = 36)
         for (entry in entries) {
-            writer.paragraph(listOf(ReadingRun(entry.speaker, bold = true)), headingSize = 24)
+            if (entry.speaker.isNotBlank()) writer.paragraph(listOf(ReadingRun(entry.speaker, bold = true)), headingSize = 24)
             for (paragraph in entry.paragraphs) writer.paragraph(paragraph)
         }
         writer.write("</w:body></w:document>")

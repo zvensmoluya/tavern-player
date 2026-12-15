@@ -2,10 +2,9 @@ import { parse, parseFragment } from 'parse5';
 import parseCss from 'postcss/lib/parse';
 import { segmentMarkdown } from './markdown.mjs';
 
-const narrative = new Set(['story', 'plot', 'now_plot', 'maintext', 'narrative']);
-const blocks = new Set([...narrative, ...'p div section article main aside blockquote h1 h2 h3 h4 h5 h6 ul ol li dl dt dd table tr header footer figure figcaption details summary'.split(' ')]);
+const narrative = /(?:^|[_-])(?:story|plot|body|content|maintext|main_text|narrative|narration|prose|paragraph|revised|chapter|text|response|reply|scene)$/i;
+const blocks = new Set('p div section article main aside blockquote h1 h2 h3 h4 h5 h6 ul ol li dl dt dd table tr header footer figure figcaption details summary'.split(' '));
 const inline = new Set('a b strong i em u s del span small mark code abbr time label q td th sup sub'.split(' '));
-const interaction = '〔互动内容〕';
 const attr = (node, name) => node.attrs?.find(a => a.name === name)?.value;
 const hasChildren = (node, predicate) => predicate(node) || node.childNodes?.some(child => hasChildren(child, predicate));
 
@@ -18,7 +17,7 @@ function readableStyle(css) {
       !/transparent|font-size\s*:\s*0(?:[a-z%]*\s*(?:!important)?\s*$)/i.test(decl));
 }
 
-// DISPLAY rules can add a styled panel only to recent turns. For uncertain CSS,
+// The saved message itself may contain HTML panels. For uncertain CSS,
 // exclude the entire subtree at the selector's first tag/class/id, preserving its
 // siblings. Don't guess at global rules, sibling selectors or external CSS.
 function scopedStyles(tree) {
@@ -57,34 +56,64 @@ function blockedByStyle(node, scoped) {
     attr(node, 'class')?.toLowerCase().split(/\s+/).some(name => scoped.has('.' + name));
 }
 
-const hiddenTags = new Set(['think', 'thinking', 'reasoning', 'analysis', 'draft', 'review', 'dice_calculation',
-  'action', 'script', 'template', 'updatevariable']);
+const privateSection = /(?:^|[_-])(?:think|thinking|reasoning|analysis|draft|original|review|action|actions|options?|summary|record|discuss|state|status|memory|notes?|metadata|instructions?|update|json_?patch|updatevariable|dice_calculation|user_input|user_text)(?:$|[_-])/i;
 function hidden(node) {
-  return hiddenTags.has(node.tagName) ||
+  const tag = node.tagName;
+  return (privateSection.test(tag) && !(tag === 'summary' && node.parentNode?.tagName === 'details')) ||
+    ['script', 'template', 'textarea', 'noscript', 'iframe', 'object', 'form', 'select', 'button'].includes(tag) ||
     attr(node, 'hidden') !== undefined || attr(node, 'aria-hidden')?.toLowerCase() === 'true' ||
     /(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*0(?:[;\s!]|$))/i.test(attr(node, 'style') ?? '');
 }
 
-// Markdown may split an inline hidden element across paragraphs, losing its closing tag.
-// Remove those exact source ranges before formatting, leaving the surrounding Markdown intact.
-function withoutHiddenSource(source) {
+// Remove private ranges before Markdown can split a tag across paragraphs.
+// Unwrap prose by its source offsets, including a final section cut off mid-reply.
+function readingSource(source) {
   if (!source.includes('<')) return source;
+  source = source.replace(/<\/?(?:正文|故事正文)>/g, '\n\n');
+  // Unpaired conversation macros are not HTML containers.
+  const lower = source.toLowerCase();
+  source = source.replace(/<(user|char|bot)>/gi, (match, name) =>
+    lower.includes('</' + name.toLowerCase() + '>') ? match : '{{' + name.toLowerCase() + '}}');
   const tree = parseFragment(source, { sourceCodeLocationInfo: true });
   const ranges = [];
   let scoped;
   function visit(n) {
     const loc = n.sourceCodeLocation;
-    if (loc && hidden(n)) ranges.push([loc.startOffset, loc.endOffset]);
-    else {
-      if (loc && (inline.has(n.tagName) || narrative.has(n.tagName)) && loc.startLine !== loc.endLine) {
-        if (scoped === undefined) scoped = scopedStyles(tree);
-        if (blockedByStyle(n, scoped)) {
-          ranges.push([loc.startOffset, loc.endOffset, interaction]);
+    const tag = n.tagName;
+    if (loc && n.nodeName === '#comment') {
+      const raw = source.slice(loc.startOffset, loc.endOffset);
+      if (raw.startsWith('<![CDATA[') && narrative.test(n.parentNode?.tagName)) {
+        const text = raw.slice(9).replace(/\]\]>$/, '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+        ranges.push([loc.startOffset, loc.endOffset, text]);
+      } else ranges.push([loc.startOffset, loc.endOffset]);
+      return;
+    }
+    if (loc?.startTag) {
+      const { startTag, endTag } = loc;
+      const prose = narrative.test(tag);
+      const unknown = !prose && !blocks.has(tag) && !inline.has(tag) &&
+        !['style', 'link', 'br', 'hr', 'img', 'pre', 'tbody', 'thead', 'tfoot', 'col', 'colgroup', 'input'].includes(tag);
+      const selfClosing = source.slice(startTag.startOffset, startTag.endOffset).endsWith('/>');
+      if (hidden(n) || unknown) {
+        if (selfClosing && unknown && !endTag && !hidden(n)) {
+          ranges.push([loc.startOffset, startTag.endOffset]);
+        } else {
+          ranges.push([loc.startOffset, loc.endOffset]);
           return;
         }
+      } else if (prose || (inline.has(tag) && loc.startLine !== loc.endLine)) {
+        if (scoped === undefined) scoped = scopedStyles(tree);
+        if (blockedByStyle(n, scoped)) {
+          ranges.push([loc.startOffset, loc.endOffset]);
+          return;
+        }
+        if (prose) {
+          ranges.push([startTag.startOffset, startTag.endOffset, '\n\n']);
+          if (endTag) ranges.push([endTag.startOffset, endTag.endOffset, '\n\n']);
+        }
       }
-      n.childNodes?.forEach(visit);
     }
+    n.childNodes?.forEach(visit);
   }
   visit(tree);
   let end = 0, text = '';
@@ -92,57 +121,25 @@ function withoutHiddenSource(source) {
     if (from >= end) text += source.slice(end, from) + replacement;
     end = Math.max(end, to);
   }
-  return text + source.slice(end);
-}
-
-// Some recent-turn templates inject the story into a reader page with an external
-// stylesheet. Only recover text blocks shared with a marked narrative in
-// the message. Never append the original message or the page's UI as a fallback.
-function pageStory(body, scoped, content) {
-  const source = parseFragment(withoutHiddenSource(content));
-  const candidates = new Map(), result = [];
-  function collect(root, styles, page, accept) {
-    let buffer = '';
-    function flush() {
-      const text = buffer.trim();
-      // The Markdown fence parser expands tabs and strips whitespace on blank lines.
-      if (text && text !== interaction) accept(text.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n'), text);
-      buffer = '';
-    }
-    function visit(node, inStory) {
-      if (node.nodeName === '#text') {
-        if (inStory) buffer += node.value;
-        return;
-      }
-      const tag = node.tagName;
-      if (hidden(node) || blockedByStyle(node, styles)) return;
-      if (tag === 'br') { buffer += '\n'; return; }
-      const block = narrative.has(tag) || ['body', 'main', 'article', 'section', 'div', 'p', 'blockquote'].includes(tag);
-      if (tag && !block && !['span', 'b', 'strong', 'em', 'i'].includes(tag)) return;
-      if (block) flush();
-      const marker = !inStory ? '' : tag === 'b' || tag === 'strong' ? '**' : tag === 'em' || tag === 'i' ? '*' : '';
-      buffer += marker;
-      for (const child of node.childNodes ?? []) visit(child, inStory || narrative.has(tag));
-      buffer += marker;
-      if (block) flush();
-    }
-    visit(root, page);
-    flush();
+  text += source.slice(end);
+  // A truncated reasoning prefix can have only its closing marker left.
+  end = 0;
+  for (const match of text.matchAll(/<\/(?:think(?:ing)?|reasoning|analysis|draft)\s*>/gi)) {
+    end = match.index + match[0].length;
   }
-  collect(source, scopedStyles(source), false, key => candidates.set(key, (candidates.get(key) ?? 0) + 1));
-  collect(body, scoped, true, (key, text) => {
-    if (candidates.get(key)) {
-      candidates.set(key, candidates.get(key) - 1);
-      for (const paragraph of paragraphs(text)) result.push(paragraph);
-    }
-  });
-  return result;
+  if (end > 0) text = text.slice(end);
+  const start = text.indexOf('<-begin-response->');
+  if (start >= 0) text = text.slice(start + '<-begin-response->'.length).split('<-end-response->')[0];
+  return text.replace(/<\/?[a-z][\w-]*$/i, '');
 }
 
-export function paragraphs(display, changes = {}, incomplete = false, content = '') {
+// Input is the selected stored message, never HTML generated by an active display preset.
+export function paragraphs(content, changes = {}, incomplete = false) {
+  return readParagraphs(content, changes, incomplete, true);
+}
+
+function readParagraphs(content, changes, incomplete, allowFences) {
   const result = [];
-  const controls = new Set();
-  let recoveredStory = false;
   let scoped;
   let runs = [];
   function write(text, bold = false, italic = false) {
@@ -159,12 +156,6 @@ export function paragraphs(display, changes = {}, incomplete = false, content = 
     }
     runs = [];
   }
-  function placeholder(label) {
-    end();
-    write(label);
-    end();
-    if (label === interaction) controls.add(result.at(-1));
-  }
   function walk(node, replacements, bold = false, italic = false) {
     if (node.nodeName === '#text') {
       const text = Object.hasOwn(replacements, node.value) ? replacements[node.value] : node.value;
@@ -174,10 +165,24 @@ export function paragraphs(display, changes = {}, incomplete = false, content = 
     }
     const tag = node.tagName;
     if (hidden(node)) return;
-    if (blockedByStyle(node, scoped)) { placeholder(interaction); return; }
+    if (blockedByStyle(node, scoped)) return;
     if (tag === 'br') { write('\n'); return; }
-    if (['img', 'svg', 'canvas', 'iframe', 'audio', 'video', 'form', 'input', 'button', 'select', 'textarea', 'pre'].includes(tag)) {
-      placeholder(tag === 'img' ? '〔图片〕' : interaction); return;
+    if (tag === 'pre') {
+      // A fenced fragment may be prose even when it has no HTML document or body.
+      // Reparse only expressly labelled reading formats, once. Never print code as a fallback.
+      const code = node.childNodes[0];
+      if (allowFences && node.childNodes.length === 1 && code?.tagName === 'code' &&
+          /\blanguage-(?:html|text|plaintext|md|markdown)(?:\s|$)/i.test(attr(code, 'class') ?? '') &&
+          !hidden(code) && !blockedByStyle(code, scoped) && code.childNodes.every(n => n.nodeName === '#text')) {
+        end();
+        const text = code.childNodes.map(n => n.value).join('');
+        for (const paragraph of readParagraphs(text, replacements, incomplete, false)) result.push(paragraph);
+      }
+      return;
+    }
+    if (['img', 'svg', 'canvas', 'iframe', 'audio', 'video', 'form', 'input', 'button', 'select', 'textarea'].includes(tag)) {
+      if (tag === 'img') { end(); write('〔图片〕'); end(); }
+      return;
     }
     if (tag === 'details' && attr(node, 'open') === undefined) {
       const summary = node.childNodes.find(child => child.tagName === 'summary');
@@ -185,34 +190,29 @@ export function paragraphs(display, changes = {}, incomplete = false, content = 
       return;
     }
     if (tag === 'summary' && node.parentNode?.tagName !== 'details') return;
-    if (tag && !blocks.has(tag) && !inline.has(tag) && !['body', 'tbody', 'thead', 'tfoot'].includes(tag)) return;
-    if (blocks.has(tag)) end();
+    const block = blocks.has(tag) || narrative.test(tag);
+    if (tag && !block && !inline.has(tag) && !['tbody', 'thead', 'tfoot'].includes(tag)) return;
+    if (block) end();
     if (tag === 'li') write('• ');
     for (const child of node.childNodes ?? []) walk(child, replacements,
       bold || tag === 'strong' || tag === 'b' || /^h[1-6]$/.test(tag), italic || tag === 'em' || tag === 'i');
     if (tag === 'td' || tag === 'th') write(' ');
-    if (blocks.has(tag)) end();
+    if (block) end();
   }
-  for (const part of segmentMarkdown(withoutHiddenSource(display), incomplete)) {
-    if (part.kind === 'pending') { placeholder(interaction); continue; }
+  const parts = /^\s*(?:<!doctype\s+html\b|<html\b|<body\b)/i.test(content)
+    ? [{ kind: 'page', text: content }]
+    : segmentMarkdown(readingSource(content), incomplete);
+  for (const part of parts) {
+    if (part.kind === 'pending') continue;
     const page = part.kind === 'page';
     const tree = page ? parse(part.text) : parseFragment(part.text);
     const html = page && tree.childNodes.find(n => n.tagName === 'html');
     const body = page ? html?.childNodes.find(n => n.tagName === 'body') : tree;
-    const before = result.length;
     const external = hasChildren(tree, n => n.tagName === 'link' && attr(n, 'rel')?.toLowerCase().includes('stylesheet'));
     scoped = scopedStyles(tree);
-    if (body && scoped && !(html && (hidden(html) || blockedByStyle(html, scoped)))) {
-      if (!external) walk(body, page ? {} : changes);
-      else if (page && content && !incomplete) {
-        const story = pageStory(body, scoped, content);
-        if (story.length) recoveredStory = true;
-        for (const paragraph of story) result.push(paragraph);
-      }
-    }
+    if (!body || external || !scoped || (html && (hidden(html) || blockedByStyle(html, scoped)))) continue;
+    walk(body, page ? {} : changes);
     end();
-    if (!scoped || ((external || page) && before === result.length)) placeholder(interaction);
   }
-  // Don't surround a recovered story with markers for its settings and action panels.
-  return recoveredStory ? result.filter(paragraph => !controls.has(paragraph)) : result;
+  return result;
 }

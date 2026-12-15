@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -202,6 +203,16 @@ class PresetImporterTest {
         assertFalse(root["stream_openai"]!!.jsonPrimitive.boolean)
         assertEquals(3, root["n"]!!.jsonPrimitive.content.toInt())
         assertTrue(root["prompt_order"]!!.jsonArray.hasGlobalOrder(100001))
+    }
+
+    @Test
+    fun restoreReusesParsedExtensionsAndKeepsOriginalFileHash() {
+        val original = (importer.import(complexPreset(), "Initial.json") as PresetImportResult.Ready).preset
+        val restored = importer.import(original.source, "Initial.json", original.sourceSha256) as PresetImportResult.Ready
+        val roundTrip = importer.import(original.source.toString().encodeToByteArray(), "Initial.json") as PresetImportResult.Ready
+
+        assertEquals(roundTrip.preset.copy(sourceSha256 = original.sourceSha256), restored.preset)
+        assertSame(original.source.getValue("future_root"), restored.preset.source.getValue("future_root"))
     }
 
     @Test

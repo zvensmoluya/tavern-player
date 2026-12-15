@@ -83,6 +83,7 @@ import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.presets.PresetViewModel
+import io.github.zvensmoluya.tavernplayer.presets.PresetUiState
 
 data class BranchLinks(
     val current: ConversationSummary? = null,
@@ -115,7 +116,7 @@ fun ChatRoute(
         state = state,
         conversationTitle = conversationTitle ?: state.character.name,
         links = links, focusInput = focusInput, onFocused = onFocused, startAtOpening = startAtOpening,
-        presets = presetState.presets,
+        presetState = presetState,
         showChatAvatars = showChatAvatars,
         browserEnvironment = viewModel.browserEnvironment,
         worldBookLibrary = worldBookLibrary,
@@ -138,6 +139,7 @@ fun ChatRoute(
             rename = onRename,
             openModels = onOpenModels,
             selectPreset = presetViewModel::activate,
+            clearPresetError = presetViewModel::clearActivationError,
             openPresets = onOpenPresets,
             onWorldBookEntryMode = viewModel::setWorldBookEntryMode,
             onWorldBookEntryContent = viewModel::setWorldBookEntryContent,
@@ -164,6 +166,7 @@ data class ChatScreenActions(
     val back: () -> Unit = {},
     val rename: () -> Unit = {},
     val selectPreset: (String) -> Unit = {},
+    val clearPresetError: () -> Unit = {},
     val openPresets: () -> Unit = {},
     val editMessage: (messageId: String, sourceText: String, mode: MessageEditMode) -> Unit = { _, _, _ -> },
     val onWorldBookEntryMode: (String, String, WorldBookEntryMode?) -> Unit = { _, _, _ -> },
@@ -181,7 +184,7 @@ data class ChatScreenActions(
 fun ChatScreen(
     state: ChatUiState,
     actions: ChatScreenActions,
-    presets: List<PresetAsset> = emptyList(),
+    presetState: PresetUiState = PresetUiState(),
     worldBookLibrary: WorldBookRepository? = null,
     browserEnvironment: io.github.zvensmoluya.tavernplayer.conversation.web.BrowserEnvironment? = null,
     browserInvoke: suspend (BrowserActor, String, String, kotlinx.serialization.json.JsonObject) -> kotlinx.serialization.json.JsonObject = { _, _, _, _ -> error("网页宿主未连接") },
@@ -205,6 +208,21 @@ fun ChatScreen(
     var editingMessageId by remember(state.conversationId) { mutableStateOf<String?>(null) }
     var pathsTurn by remember(state.conversationId) { mutableStateOf<String?>(null) }
     val modelFeedback = remember { SnackbarHostState() }
+    var requestedPreset by remember(state.conversationId) { mutableStateOf<String?>(null) }
+    val pending = presetState.pendingActivationId
+    val switchingTo = presetState.presets.firstOrNull { it.id == pending }
+    val canChoosePreset = !state.busy && (!presetState.busy || pending != null)
+    LaunchedEffect(pending, requestedPreset, state.activePresetId, presetState.activationError) {
+        val error = presetState.activationError
+        if (error != null) {
+            modelFeedback.showSnackbar(error)
+            actions.clearPresetError()
+            requestedPreset = null
+        } else if (requestedPreset != null && pending == null && requestedPreset == state.activePresetId) {
+            modelFeedback.showSnackbar("已切换到 ${state.activePresetName}")
+            requestedPreset = null
+        }
+    }
     var requestedConnection by remember(state.conversationId) { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedConnection, state.selectedConnectionId) {
         val id = requestedConnection ?: return@LaunchedEffect
@@ -254,8 +272,8 @@ fun ChatScreen(
                                 onClick = { moreMenu = false; modelPickerVisible = true },
                             )
                             DropdownMenuItem(
-                                text = { ChatMenuLabel("预设", state.activePresetName) },
-                                modifier = Modifier.testTag("choosePreset"), enabled = !state.busy,
+                                text = { ChatMenuLabel("预设", switchingTo?.let { "正在切换到 ${it.name}" } ?: state.activePresetName) },
+                                modifier = Modifier.testTag("choosePreset"), enabled = canChoosePreset,
                                 onClick = { moreMenu = false; presetPickerVisible = true },
                             )
                             if (state.conversationId != null) {
@@ -369,10 +387,12 @@ fun ChatScreen(
     }
     if (presetPickerVisible) {
         PresetPicker(
-            presets = presets,
+            presets = presetState.presets,
             selectedId = state.activePresetId,
-            enabled = !state.busy,
+            pendingId = pending,
+            enabled = canChoosePreset,
             onSelect = {
+                requestedPreset = it
                 actions.selectPreset(it)
                 presetPickerVisible = false
             },
@@ -614,6 +634,7 @@ internal fun PresetPicker(
     onSelect: (String) -> Unit,
     onManage: () -> Unit,
     onDismiss: () -> Unit,
+    pendingId: String? = null,
 ) {
     ScrollableBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -632,10 +653,12 @@ internal fun PresetPicker(
                         onClick = { onSelect(preset.id) },
                     ) {
                         Column(Modifier.padding(14.dp)) {
-                            Text(
-                                preset.name,
-                                fontWeight = if (preset.id == selectedId) FontWeight.Bold else FontWeight.Normal,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(preset.name, Modifier.weight(1f),
+                                    fontWeight = if (preset.id == selectedId) FontWeight.Bold else FontWeight.Normal)
+                                if (preset.id == pendingId) Text("切换中", style = MaterialTheme.typography.labelMedium)
+                                else if (preset.id == selectedId) PlayerIcon(PlayerSymbol.CHECK, "当前预设", Modifier.size(18.dp))
+                            }
                             Text(
                                 "${preset.prompts.count { !it.marker }} 个快速项 · ${preset.regexScripts.size} Regex · " +
                                     if (preset.generationSettings.isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)) {

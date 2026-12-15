@@ -31,6 +31,7 @@ import io.github.zvensmoluya.tavernplayer.connections.ModelCache
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.*
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
+import io.github.zvensmoluya.tavernplayer.presets.PresetUiState
 import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -320,13 +321,16 @@ class ChatScreenTest {
         var manageCalled = false
         val first = BuiltInPresets.default
         val second = first.copy(id = "second-preset", name = "Focused", builtIn = false)
+        var active by mutableStateOf(first)
+        var pending by mutableStateOf<String?>(null)
         compose.setContent {
             TavernPlayerTheme {
                 ChatScreen(
-                    state = state().copy(activePresetId = first.id, activePresetName = first.name),
-                    presets = listOf(first, second),
+                    state = state().copy(activePresetId = active.id, activePresetName = active.name),
+                    presetState = PresetUiState(presets = listOf(first, second),
+                        pendingActivationId = pending, busy = pending != null),
                     actions = actions(
-                        selectPreset = { selected = it },
+                        selectPreset = { selected = it; pending = it },
                         openPresets = { manageCalled = true },
                     ),
                 )
@@ -337,6 +341,14 @@ class ChatScreenTest {
         compose.onNodeWithTag("choosePreset").performClick()
         compose.onNodeWithTag("quick-preset-second-preset").performClick()
         assertEquals("second-preset", selected)
+        compose.onNodeWithText("已切换到 Focused").assertDoesNotExist()
+        compose.onNodeWithTag("chatMore").performClick()
+        compose.onNodeWithTag("choosePreset").performClick()
+        compose.onNodeWithText("切换中").assertIsDisplayed()
+        compose.onNodeWithTag("quick-preset-${first.id}").performClick()
+        assertEquals(first.id, selected)
+        compose.runOnIdle { pending = null }
+        compose.onNodeWithText("已切换到 ${active.name}").assertIsDisplayed()
 
         compose.onNodeWithTag("chatMore").performClick()
         compose.onNodeWithTag("choosePreset").performClick()

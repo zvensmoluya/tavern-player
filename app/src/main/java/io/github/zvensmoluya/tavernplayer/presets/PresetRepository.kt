@@ -9,6 +9,7 @@ import io.github.zvensmoluya.tavernplayer.content.PresetImporter
 import io.github.zvensmoluya.tavernplayer.content.PresetInitialState
 import io.github.zvensmoluya.tavernplayer.storage.AtomicFileStore
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
@@ -20,26 +21,39 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 
 @Serializable
 private data class PresetLibraryManifest(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    val revision: String? = null,
     val activePresetId: String = BuiltInPresets.DEFAULT_ID,
     val presets: List<PresetAsset> = emptyList(),
 )
 
-data class PresetLibraryState(
+// A new manifest atomically invalidates any selection made against the previous one.
+// Existing libraries have no revision until their first content change.
+@Serializable
+private data class PresetSelection(val revision: String?, val activePresetId: String)
+
+class PresetLibraryState internal constructor(
     val presets: List<PresetAsset>,
     val activePresetId: String,
     val version: Long = 0,
+    private val browserItems: Lazy<JsonObject> = lazy {
+        buildJsonObject { presets.forEach { put(it.id, it.browserItem()) } }
+    },
 ) {
+    // Active-only changes keep both the normalized assets and the helper's immutable views.
+    internal fun withActive(id: String) = PresetLibraryState(presets, id, version + 1, browserItems)
+
     internal val browserView by lazy {
         buildJsonObject {
             put("version", version)
             put("activeId", activePresetId)
-            putJsonObject("items") { presets.forEach { put(it.id, it.browserItem()) } }
+            put("items", browserItems.value)
         }
     }
 
@@ -79,10 +93,11 @@ class PresetNameConflictException(name: String) : PresetRepositoryException("Pre
 class InvalidPresetNameException : PresetRepositoryException("Preset 名称不能为空")
 
 /**
- * App-private global Preset library. The atomic manifest is the source of truth and contains the
- * active id, formal assets, and their complete parsed ST source trees. Imported connection fields
+ * The manifest holds the complete assets and the active ID at the last content change.
+ * Only a selection made against that revision can override it. Imported connection fields
  * and extensions remain inert data unless a separate supported runtime explicitly consumes them.
  */
+@OptIn(ExperimentalSerializationApi::class)
 class PresetRepository(
     filesDir: File,
     private val importer: PresetImporter = PresetImporter(),
@@ -91,21 +106,23 @@ class PresetRepository(
 ) : ActivePresetSource {
     private val root = File(filesDir, "tavern/presets")
     private val manifestFile = File(root, MANIFEST_FILE)
+    private val selectionFile = File(root, "selection.json")
+    private var manifestRevision: String? = null
     private val mutex = Mutex()
     private val json = Json {
         encodeDefaults = true
         ignoreUnknownKeys = true
     }
 
-    private val initial = run {
+    private val _library = MutableStateFlow(run {
         root.mkdirs()
         AtomicFileStore.cleanupTemporaryFiles(root)
         loadState()
-    }
-    private val _library = MutableStateFlow(initial)
+    })
     val library: StateFlow<PresetLibraryState> = _library.asStateFlow()
-    private val _activePreset = MutableStateFlow(initial.activePreset)
+    private val _activePreset = MutableStateFlow(_library.value.activePreset)
     override val activePreset: StateFlow<PresetAsset> = _activePreset.asStateFlow()
+    override fun captureActive(): PresetAsset = _library.value.activePreset.snapshot()
 
     fun get(presetId: String): PresetAsset? =
         _library.value.presets.firstOrNull { it.id == presetId }?.snapshot()
@@ -122,7 +139,7 @@ class PresetRepository(
                         }
                         if (duplicate != null) {
                             if (_library.value.activePresetId != duplicate.id) {
-                                persistAndPublish(storedPresets(), duplicate.id)
+                                persistSelection(duplicate.id)
                             }
                             PresetLibraryImportResult.Saved(
                                 preset = duplicate.snapshot(),
@@ -130,7 +147,7 @@ class PresetRepository(
                                 diagnostics = result.diagnostics,
                             )
                         } else {
-                            val users = storedPresets()
+                            val users = _library.value.presets
                             val name = allocateName(result.preset.name, _library.value.presets)
                             val preset = normalize(
                                 result.preset.copy(
@@ -155,7 +172,7 @@ class PresetRepository(
         mutex.withLock {
             val preset = findRequired(presetId)
             if (_library.value.activePresetId != presetId) {
-                persistAndPublish(storedPresets(), presetId)
+                persistSelection(presetId)
             }
             preset.snapshot()
         }
@@ -176,7 +193,7 @@ class PresetRepository(
                     builtIn = existing.builtIn,
                 ),
             )
-            val stored = storedPresets().map { current -> if (current.id == saved.id) saved else current }
+            val stored = _library.value.presets.map { current -> if (current.id == saved.id) saved else current }
             persistAndPublish(stored, _library.value.activePresetId)
             saved.snapshot()
         }
@@ -191,19 +208,17 @@ class PresetRepository(
             val requested = requestedName.trim().takeIf(String::isNotEmpty) ?: throw InvalidPresetNameException()
             if (hasNameConflict(requested)) throw PresetNameConflictException(requested)
             val source = PresetExporter.exportToJson(preset.copy(name = requested))
-            val fingerprint = PresetExporter.fingerprint(preset.copy(name = requested, source = source))
-            val copied = normalize(
-                preset.snapshot().copy(
-                    id = uniqueId(),
-                    sourceSha256 = fingerprint,
-                    contentSha256 = fingerprint,
-                    name = requested,
-                    source = source,
-                    initialState = PresetInitialState(source),
-                    builtIn = false,
-                ),
+            val fingerprint = PresetExporter.fingerprint(source)
+            val copied = preset.snapshot().copy(
+                id = uniqueId(),
+                sourceSha256 = fingerprint,
+                contentSha256 = fingerprint,
+                name = requested,
+                source = source,
+                initialState = PresetInitialState(source),
+                builtIn = false,
             )
-            persistAndPublish(storedPresets() + copied, copied.id)
+            persistAndPublish(_library.value.presets + copied, copied.id)
             copied.snapshot()
         }
     }
@@ -211,7 +226,7 @@ class PresetRepository(
     fun initialVersion(presetId: String): PresetAsset {
         val existing = findRequiredSnapshot(presetId)
         val initial = existing.initialState ?: PresetInitialState(existing.source)
-        val restored = when (val result = importer.import(initial.source.toString().encodeToByteArray(), "${existing.name}.json")) {
+        val restored = when (val result = importer.import(initial.source, "${existing.name}.json", existing.sourceSha256)) {
             is PresetImportResult.Ready -> result.preset
             is PresetImportResult.Rejected -> error(result.diagnostics.firstOrNull()?.message ?: "无法恢复 Preset 初始设置")
         }
@@ -231,7 +246,7 @@ class PresetRepository(
         mutex.withLock {
             val preset = findRequired(presetId)
             if (preset.builtIn) throw BuiltInPresetMutationException()
-            val users = storedPresets().filterNot { it.id == presetId }
+            val users = _library.value.presets.filterNot { it.id == presetId }
             val nextActive = if (_library.value.activePresetId == presetId) {
                 BuiltInPresets.DEFAULT_ID
             } else {
@@ -273,14 +288,16 @@ class PresetRepository(
                             ) } ?: PresetAsset(id, "", "", name, emptyList(), emptyList())
                             val created = base.applyBrowserPatch(args.getValue("patch").jsonObject)
                             require(created.promptOrder.isNotEmpty()) { "预设需要有效的提示词顺序" }
-                            created.copy(sourceSha256 = PresetExporter.fingerprint(created))
+                            created
                         }
                     }
-                    presets = if (target == null) presets + saved else presets.map { if (it.id == id) saved else it }
+                    val normalized = normalize(saved).let { if (target == null) it.copy(sourceSha256 = it.contentSha256) else it }
+                    presets = if (target == null) presets + normalized else presets.map { if (it.id == id) normalized else it }
                 }
                 else -> error("未知的预设操作")
             }
-            persistAndPublish(presets, active)
+            if (operation == "load") persistSelection(active)
+            else persistAndPublish(presets, active)
             val after = _library.value
             buildJsonObject {
                 put("id", id)
@@ -300,8 +317,6 @@ class PresetRepository(
 
     private fun findRequired(presetId: String): PresetAsset =
         _library.value.presets.firstOrNull { it.id == presetId } ?: throw PresetNotFoundException(presetId)
-
-    private fun storedPresets(): List<PresetAsset> = _library.value.presets.map(PresetAsset::snapshot)
 
     private fun hasNameConflict(name: String, excludingId: String? = null): Boolean {
         val key = name.nameKey()
@@ -326,43 +341,59 @@ class PresetRepository(
         error("无法生成唯一 Preset ID")
     }
 
-    private fun persistAndPublish(presets: List<PresetAsset>, requestedActiveId: String) {
-        val normalized = normalizeLoaded(presets)
-        val knownIds = normalized.mapTo(mutableSetOf(), PresetAsset::id)
-        val activeId = requestedActiveId.takeIf(knownIds::contains) ?: BuiltInPresets.DEFAULT_ID
-        val manifest = PresetLibraryManifest(
-            activePresetId = activeId,
-            presets = normalized,
-        )
-        root.mkdirs()
-        AtomicFileStore.writeUtf8(manifestFile, json.encodeToString(manifest))
-        publish(normalized, activeId)
+    private fun persistSelection(id: String) {
+        val state = _library.value.withActive(id)
+        val selection = PresetSelection(manifestRevision, id)
+        AtomicFileStore.writeUtf8(selectionFile, json.encodeToString(selection))
+        publish(state)
     }
 
-    private fun publish(presets: List<PresetAsset>, activeId: String) {
-        val builtIn = presets.firstOrNull { it.id == BuiltInPresets.DEFAULT_ID } ?: BuiltInPresets.default
-        val users = presets.filter { it.id != BuiltInPresets.DEFAULT_ID }
-        val state = PresetLibraryState(
-            presets = listOf(builtIn) + users.sortedWith(PRESET_ORDER),
-            activePresetId = activeId,
-            version = _library.value.version + 1,
+    private fun persistAndPublish(presets: List<PresetAsset>, requestedActiveId: String) {
+        val state = libraryState(presets, requestedActiveId, _library.value.version + 1)
+        val manifest = PresetLibraryManifest(
+            revision = UUID.randomUUID().toString(),
+            activePresetId = state.activePresetId,
+            presets = state.presets,
         )
+        AtomicFileStore.write(manifestFile) { json.encodeToStream(manifest, it) }
+        manifestRevision = manifest.revision
+        publish(state)
+    }
+
+    private fun publish(state: PresetLibraryState) {
         _library.value = state
         _activePreset.value = state.activePreset
     }
 
-    private fun loadState(): PresetLibraryState {
-        root.mkdirs()
-        val manifest = manifestFile.takeIf(File::isFile)?.let { file ->
-            runCatching { json.decodeFromString<PresetLibraryManifest>(file.readText()) }.getOrNull()
+    private inline fun <reified T> readJson(file: File): T? {
+        if (!file.isFile) return null
+        return try {
+            file.inputStream().buffered().use { json.decodeFromStream<T>(it) }
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: IOException) {
+            null
         }
+    }
+
+    private fun loadState(): PresetLibraryState {
+        val manifest = readJson<PresetLibraryManifest>(manifestFile)
+        manifestRevision = manifest?.revision
         val presets = normalizeLoaded(manifest?.presets.orEmpty())
-        val knownIds = presets.mapTo(mutableSetOf(), PresetAsset::id)
-        val activeId = manifest?.activePresetId?.takeIf(knownIds::contains) ?: BuiltInPresets.DEFAULT_ID
+        val selection = readJson<PresetSelection>(selectionFile)
+        val active = selection?.takeIf { choice ->
+            choice.revision == manifestRevision && presets.any { it.id == choice.activePresetId }
+        }?.activePresetId ?: manifest?.activePresetId
+        return libraryState(presets, active, version = 0)
+    }
+
+    private fun libraryState(presets: List<PresetAsset>, requestedActiveId: String?, version: Long): PresetLibraryState {
+        val activeId = requestedActiveId?.takeIf { id -> presets.any { it.id == id } } ?: BuiltInPresets.DEFAULT_ID
         return PresetLibraryState(
             presets = listOf(presets.first { it.id == BuiltInPresets.DEFAULT_ID }) +
                 presets.filter { it.id != BuiltInPresets.DEFAULT_ID }.sortedWith(PRESET_ORDER),
             activePresetId = activeId,
+            version = version,
         )
     }
 
@@ -395,7 +426,7 @@ class PresetRepository(
             source = source,
             initialState = preset.initialState ?: PresetInitialState(source),
         )
-        return draft.copy(contentSha256 = PresetExporter.fingerprint(draft))
+        return draft.copy(contentSha256 = PresetExporter.fingerprint(source))
     }
 
     private companion object {

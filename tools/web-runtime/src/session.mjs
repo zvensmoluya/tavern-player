@@ -6,6 +6,17 @@ import toPath from 'lodash/toPath.js';
 
 const clone = value => JSON.parse(JSON.stringify(value));
 
+// A selection packet shares the receiver's own items. Shell, committed state and optimistic
+// state each keep their separate copy, and a late packet cannot undo a newer write receipt.
+export function applyPresetSelection(library, changes, selection) {
+  if (!selection || changes.presetLibrary) return changes;
+  if (!library) throw new Error('Missing initial preset library');
+  const { version, activeId } = selection;
+  if (version <= library.version) return changes;
+  if (!Object.hasOwn(library.items, activeId)) throw new Error('Unknown preset selection');
+  return { ...changes, presetLibrary: { ...library, version, activeId } };
+}
+
 /** One author session: live objects and callbacks never pass through JSON or the native bridge. */
 export function createSession(initial) {
   let base = clone(initial), state = clone(initial), failed = null, queue = Promise.resolve();
@@ -31,7 +42,7 @@ export function createSession(initial) {
   // instead of serializing and cloning them again on every draft or streaming notification.
   function receiveDelta(delta) {
     function apply(current) {
-      const changes = clone(delta.changes ?? {});
+      const changes = applyPresetSelection(current.presetLibrary, clone(delta.changes ?? {}), delta.presetSelection);
       if (changes.presetLibrary?.version < base.presetLibrary?.version) delete changes.presetLibrary;
       if (!delta.messages?.length && !delta.order) return { ...current, ...changes };
       const messages = new Map(current.messages.map(message => [message.turnId, message]));
@@ -139,8 +150,10 @@ export function createSession(initial) {
     for (const [name, provider] of globalOwners) if (provider === owner) { unset(globals, name); globalOwners.delete(name); }
     for (const waiter of [...waiters]) if (waiter.owner === owner) { waiters.splice(waiters.indexOf(waiter), 1); waiter.reject(new Error('Runtime disposed')); }
     owners.delete(owner); owner.targets.clear(); owner.changed = null;
+    // Retiring a preset can close many frames. Only discarded writes need a rollback.
+    const pendingCount = pending.length;
     for (let index = pending.length - 1; index >= 0; index--) if (pending[index].owner === owner) pending.splice(index, 1);
-    rebuild();
+    if (pending.length !== pendingCount) rebuild();
   }
   function stop(error) {
     if (failed) return;

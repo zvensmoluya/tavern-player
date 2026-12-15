@@ -6,11 +6,11 @@ import androidx.lifecycle.viewModelScope
 import io.github.zvensmoluya.tavernplayer.content.CompatibilityDiagnostic
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
-import io.github.zvensmoluya.tavernplayer.content.PresetExporter
 import io.github.zvensmoluya.tavernplayer.content.PresetPromptDefinition
 import io.github.zvensmoluya.tavernplayer.content.PresetReasoningEffort
 import io.github.zvensmoluya.tavernplayer.content.PresetVerbosity
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +24,8 @@ data class PresetUiState(
     val draft: PresetAsset? = null,
     val dirty: Boolean = false,
     val busy: Boolean = false,
+    val pendingActivationId: String? = null,
+    val activationError: String? = null,
     val importDiagnostics: List<CompatibilityDiagnostic> = emptyList(),
     val message: String? = null,
 ) {
@@ -34,14 +36,11 @@ data class PresetUiState(
 class PresetViewModel(
     private val repository: PresetRepository,
 ) : ViewModel() {
-    private val initial = repository.library.value
-    private val _uiState = MutableStateFlow(
-        PresetUiState(
-            presets = initial.presets,
-            activePresetId = initial.activePresetId,
-        ),
-    )
+    private val _uiState = MutableStateFlow(repository.library.value.let { initial ->
+        PresetUiState(presets = initial.presets, activePresetId = initial.activePresetId)
+    })
     val uiState: StateFlow<PresetUiState> = _uiState.asStateFlow()
+    private var editAfterActivation = false
 
     init {
         viewModelScope.launch {
@@ -50,7 +49,7 @@ class PresetViewModel(
                     val selected = current.selectedPresetId?.takeIf { id -> library.presets.any { it.id == id } }
                     val refreshedDraft = when {
                         selected == null -> null
-                        current.dirty -> current.draft
+                        current.dirty || current.presets === library.presets -> current.draft
                         else -> library.presets.firstOrNull { it.id == selected }?.snapshot()
                     }
                     current.copy(
@@ -64,28 +63,50 @@ class PresetViewModel(
         }
     }
 
-    fun openEditor(presetId: String) {
-        val preset = repository.get(presetId) ?: return
-        if (_uiState.value.busy) return
-        _uiState.update { it.copy(busy = true, message = null) }
+    fun openEditor(presetId: String) = requestActivation(presetId, edit = true)
+
+    fun activate(presetId: String) = requestActivation(presetId, edit = false)
+
+    fun clearActivationError() {
+        _uiState.update { it.copy(activationError = null) }
+    }
+
+    private fun requestActivation(presetId: String, edit: Boolean) {
+        val state = _uiState.value
+        val switching = state.pendingActivationId != null
+        if (!switching && (state.busy || !edit && presetId == repository.library.value.activePresetId)) return
+
+        editAfterActivation = edit
+        _uiState.update { it.copy(busy = true, pendingActivationId = presetId, activationError = null, message = null) }
+        if (switching) return
+
+        // Finish the atomic write already in progress, then apply only the latest tap.
+        // Selecting the previously active preset while writing is also a new request.
         viewModelScope.launch {
-            runCatching { repository.activate(presetId) }
-                .onSuccess { active ->
-                    _uiState.update {
-                        it.copy(
-                            selectedPresetId = active.id,
-                            draft = active,
-                            dirty = false,
-                            busy = false,
-                            message = null,
-                        )
+            while (true) {
+                val target = _uiState.value.pendingActivationId ?: return@launch
+                val result = runCatching { repository.activate(target) }
+                val error = result.exceptionOrNull()
+                if (error is CancellationException) throw error
+                if (_uiState.value.pendingActivationId != target) continue
+                _uiState.update { current ->
+                    val ready = current.copy(busy = false, pendingActivationId = null)
+                    if (error != null) {
+                        val message = "切换预设失败，${error.displayMessage()}"
+                        ready.copy(message = message, activationError = message.takeUnless { editAfterActivation })
+                    } else {
+                        val active = result.getOrThrow()
+                        if (editAfterActivation) ready.copy(selectedPresetId = active.id, draft = active, dirty = false)
+                        else ready.copy(message = "已切换到 ${active.name}")
                     }
                 }
-                .onFailure { error -> _uiState.update { it.copy(busy = false, message = error.displayMessage()) } }
+                return@launch
+            }
         }
     }
 
     fun cancelEditor() {
+        editAfterActivation = false
         _uiState.update { it.copy(selectedPresetId = null, draft = null, dirty = false, message = null) }
     }
 
@@ -192,16 +213,6 @@ class PresetViewModel(
         }
     }
 
-    fun activate(presetId: String) {
-        if (_uiState.value.busy || presetId == _uiState.value.activePresetId) return
-        _uiState.update { it.copy(busy = true, message = null) }
-        viewModelScope.launch {
-            runCatching { repository.activate(presetId) }
-                .onSuccess { preset -> _uiState.update { it.copy(busy = false, message = "已切换到 ${preset.name}") } }
-                .onFailure { error -> _uiState.update { it.copy(busy = false, message = error.displayMessage()) } }
-        }
-    }
-
     fun saveAs(name: String) {
         val draft = _uiState.value.draft ?: return
         if (_uiState.value.busy) return
@@ -282,17 +293,6 @@ class PresetViewModel(
         }
     }
 
-    fun exportDraft(): ByteArray? {
-        val draft = _uiState.value.draft ?: return null
-        return runCatching { PresetExporter.export(draft) }
-            .onFailure { error -> _uiState.update { it.copy(message = error.displayMessage()) } }
-            .getOrNull()
-    }
-
-    fun exportPreset(presetId: String): ByteArray? = runCatching { repository.exportPreset(presetId) }
-        .onFailure { error -> _uiState.update { it.copy(message = error.displayMessage()) } }
-        .getOrNull()
-
     fun reportMessage(message: String) {
         _uiState.update { it.copy(message = message) }
     }
@@ -303,4 +303,8 @@ class PresetViewModel(
     }
 }
 
-private fun Throwable.displayMessage(): String = message?.takeIf(String::isNotBlank) ?: "Preset 操作失败"
+internal fun Throwable.displayMessage(): String = when (this) {
+    is OutOfMemoryError -> "应用可用内存不足，请重启应用后重试"
+    is CancellationException -> throw this
+    else -> message?.takeIf(String::isNotBlank) ?: "预设操作失败"
+}

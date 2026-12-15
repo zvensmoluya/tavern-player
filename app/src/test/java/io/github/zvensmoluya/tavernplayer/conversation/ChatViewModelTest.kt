@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -1560,6 +1561,100 @@ class ChatViewModelTest {
             androidx.lifecycle.ViewModelStore().apply { put("first", first); put("second", second); clear() }
             directory.deleteRecursively()
         }
+    }
+
+    private fun observingCompiler(onRule: () -> Unit): PromptCompiler {
+        val rules = object : RegexExecutionStrategy {
+            override fun <T> execute(timeoutMillis: Long, block: () -> T): RegexExecutionResult<T> {
+                onRule()
+                return ImmediateRegexExecutionStrategy.execute(timeoutMillis, block)
+            }
+        }
+        return PromptCompiler(regexEngine = CharacterRegexEngine(executionStrategy = rules))
+    }
+
+    private fun displayPreset(id: String, display: String) = DemoConversationContent.preset.copy(
+        id = id, name = id, contentSha256 = "hash-$id",
+        regexScripts = listOf(RegexDefinition("display", "Display", "alpha", display,
+            placements = setOf(RegexPlacement.AI_OUTPUT), markdownOnly = true)),
+        source = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"extensions":{"tavern_helper":{"variables":{"selected":"$id"}}}}"""
+        ).jsonObject,
+    )
+
+    @Test
+    fun `rapid preset changes publish the latest program immediately and drop obsolete display work`() = runTest {
+        val source = FixedPresetSource()
+        var calls = 0
+        val session = ConversationSession(repository(), observingCompiler { calls++ },
+            FakeGenerator { _, _ -> error("Changing presets must not generate") }, presetSource = source,
+            characterAsset = DemoConversationContent.character.copy(firstMessage = "alpha"),
+            projectionDispatcher = StandardTestDispatcher(testScheduler))
+        fun checkSelection(id: String) {
+            val state = session.uiState.value
+            assertEquals(id, state.activePresetId)
+            assertEquals(id, state.activePresetName)
+            val snapshot = state.browserSnapshot
+            assertEquals(JsonPrimitive(id), snapshot["presetId"])
+            assertEquals(JsonPrimitive("hash-$id"), snapshot["presetHash"])
+            assertEquals(JsonPrimitive(id), snapshot.getValue("presetProgram").jsonObject
+                .getValue("variables").jsonObject["selected"])
+        }
+        try {
+            testScheduler.runCurrent()
+            calls = 0
+            source.set(displayPreset("first", "discarded"))
+            source.set(displayPreset("second", "latest"))
+            checkSelection("second")
+            assertEquals("alpha", session.uiState.value.messages.single().displayContent)
+            session.updateInput("draft")
+            // Changing just the script metadata while projection is queued must not drop that work.
+            source.set(displayPreset("third", "latest"))
+            testScheduler.runCurrent()
+            checkSelection("third")
+            assertEquals("latest", session.uiState.value.messages.single().displayContent)
+            assertEquals("draft", session.uiState.value.input)
+            assertEquals(1, calls)
+            source.set(displayPreset("fourth", "latest").copy(generationSettings =
+                DemoConversationContent.preset.generationSettings.copy(maxOutputTokens = 321)))
+            testScheduler.runCurrent()
+            checkSelection("fourth")
+            assertEquals(1, calls)
+        } finally { session.close().join() }
+    }
+
+    @Test
+    fun `switch during final display refresh keeps the generation preset but displays the new rules`() = runTest {
+        val source = FixedPresetSource(displayPreset("first", "before"))
+        var onRule: () -> Unit = {}
+        val generator = FakeGenerator { _, _ ->
+            flow {
+                emit(GenerationEvent.TextDelta("alpha"))
+                emit(GenerationEvent.Finished("stop"))
+            }
+        }
+        val session = ConversationSession(repository(), observingCompiler { onRule() }, generator,
+            presetSource = source, projectionDispatcher = StandardTestDispatcher(testScheduler))
+        try {
+            testScheduler.runCurrent()
+            onRule = {
+                val state = session.uiState.value
+                if (state.generationPhase == GenerationPhase.FINISHING &&
+                    state.messages.last().status == ChatMessageStatus.COMPLETE) {
+                    onRule = {}
+                    source.set(displayPreset("second", "after"))
+                }
+            }
+            session.updateInput("test")
+            session.send()
+            testScheduler.runCurrent()
+            val state = session.uiState.value
+            assertEquals(GenerationPhase.IDLE, state.generationPhase)
+            assertEquals("second", state.activePresetId)
+            assertEquals("first", state.messages.last().metadata?.presetId)
+            assertEquals("alpha", state.messages.last().message.content)
+            assertEquals("after", state.messages.last().displayContent)
+        } finally { session.close().join() }
     }
 
     @Test
