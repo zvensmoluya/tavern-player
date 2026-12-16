@@ -19,6 +19,7 @@ import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
 import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
+import io.github.zvensmoluya.tavernplayer.content.WorldBookPosition
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,6 +62,92 @@ class PromptCompilerTest {
         assertTrue(result.plan.diagnostics.any { it.code == "TOKEN_COUNT_ESTIMATED" })
         assertTrue(result.plan.trace.any { it.stage == "depth-injection" && it.sourceIds == listOf("tone") })
         assertFalse(result.plan.messages.any { "unused" in it.content })
+    }
+
+    @Test
+    fun `turn guidance is a literal request only passage between the player and post history rules`() {
+        val base = baseInput()
+        val guidance = "beacon {{incvar::counter}} {{user}}\n<%= ignored %>"
+        val input = base.copy(
+            character = base.character.copy(
+                worldBooks = listOf(WorldBookDefinition("book", entries = listOf(
+                    WorldBookEntryDefinition("key", keys = listOf("beacon"), content = "triggered"),
+                    WorldBookEntryDefinition("outlet", constant = true, position = WorldBookPosition.OUTLET,
+                        outletName = "unused", content = "beacon"),
+                ))),
+                regexScripts = listOf(RegexDefinition("hide", "hide", "beacon", "replaced",
+                    placements = setOf(RegexPlacement.USER_INPUT), promptOnly = true)),
+            ),
+            preset = base.preset.copy(
+                controlSettings = base.preset.controlSettings.copy(namesBehavior = PresetNamesBehavior.CONTENT, squashSystemMessages = true),
+                prompts = base.preset.prompts.map { if (it.identifier == "tone") it.copy(injectionDepth = 0) else it },
+            ),
+        )
+        val original = (compiler.compile(input) as CompilationResult.Success).plan
+        val plan = (compiler.compile(input.copy(turnGuidance = guidance)) as CompilationResult.Success).plan
+        val note = plan.messages.single { it.origin.stage == "turn-guidance" }
+        val index = plan.messages.indexOf(note)
+        assertEquals("旅人: 我想住一晚。", plan.messages[index - 1].content)
+        assertTrue(plan.messages[index + 1].content.contains("保持克制"))
+        assertEquals(MessageRole.USER, note.role)
+        assertEquals(null, note.authorName)
+        assertTrue(note.required)
+        assertTrue(note.content.startsWith("【本轮提示】"))
+        assertTrue(note.content.endsWith("\n$guidance"))
+        assertEquals(listOf(ContextPassage("本轮提示", note.content)), note.contextPassages())
+        assertEquals(original.messages, plan.messages - note)
+        assertEquals(original.runtimeState, plan.runtimeState)
+        assertEquals(listOf("outlet"), plan.activatedWorldBookEntries)
+        assertEquals(original.worldBookInjections, plan.worldBookInjections)
+    }
+
+    @Test
+    fun `repeated history inserts turn guidance once and later requests do not inherit it`() {
+        val base = baseInput()
+        val input = base.copy(
+            preset = base.preset.copy(promptOrder = listOf(PromptOrderEntry("chatHistory")) + base.preset.promptOrder),
+            turnGuidance = "描写窗外的雨声。",
+        )
+        val plan = (compiler.compile(input) as CompilationResult.Success).plan
+        val note = plan.messages.single { it.origin.stage == "turn-guidance" }
+        val position = plan.messages.indexOf(note)
+        assertEquals(plan.messages.indexOfLast { it.origin.stage == "chat-history" } + 1, position)
+        assertEquals(listOf("jailbreak"), plan.messages[position + 1].origin.sourceIds)
+        val next = (compiler.compile(base.copy(
+            history = base.history + ConversationMessage("rain", MessageRole.ASSISTANT, "雨滴敲击着窗台。", "米拉") +
+                ConversationMessage("user-2", MessageRole.USER, "早上好。", "旅人"),
+            runtimeState = plan.runtimeState, turnGuidance = " \n ",
+        )) as CompilationResult.Success).plan
+        assertFalse(next.messages.any { it.origin.stage == "turn-guidance" || input.turnGuidance in it.content })
+    }
+
+    @Test
+    fun `guidance cannot be sent alone if preset omits history or hides the current player text`() {
+        val base = baseInput()
+        val hideInput = RegexDefinition("hide", "hide", "(?s).*", "", placements = setOf(RegexPlacement.USER_INPUT), promptOnly = true)
+        for (input in listOf(
+            base.copy(history = emptyList()),
+            base.copy(history = base.history + ConversationMessage("answer", MessageRole.ASSISTANT, "有空房。", "米拉")),
+            base.copy(history = base.history + ConversationMessage("empty", MessageRole.USER, "   ", "旅人")),
+            base.copy(preset = base.preset.copy(promptOrder = base.preset.promptOrder.filterNot { it.identifier == "chatHistory" })),
+            base.copy(preset = base.preset.copy(regexScripts = listOf(hideInput))),
+        )) {
+            val result = compiler.compile(input.copy(turnGuidance = "描写窗外的雨声。")) as CompilationResult.Failure
+            assertTrue(result.diagnostics.any { it.code == "TURN_GUIDANCE_MISSING_INPUT" })
+            assertTrue(compiler.compile(input) is CompilationResult.Success)
+        }
+    }
+
+    @Test
+    fun `provider reclipping keeps both player text and turn guidance or fails explicitly`() {
+        val input = baseInput().copy(turnGuidance = "写得更紧凑。")
+        val plan = (compiler.compile(input) as CompilationResult.Success).plan
+        val mandatory = plan.messages.filterNot { it.origin.stage == "dialogue-example" || "opening" in it.origin.sourceIds }
+        val limit = DefaultTokenAccounting().count(mandatory, input.modelId).tokens
+        val clipped = (compiler.compile(input.copy(maxInputTokens = limit)) as CompilationResult.Success).plan
+        assertEquals(mandatory, clipped.messages)
+        val failed = compiler.compile(input.copy(maxInputTokens = limit - 1)) as CompilationResult.Failure
+        assertTrue(failed.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" && "本轮提示" in it.message })
     }
 
     @Test

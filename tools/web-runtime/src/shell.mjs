@@ -254,6 +254,8 @@ function richText(html) {
 const SANITIZE = { ADD_TAGS: ['style'], FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'base', 'meta', 'link'],
   FORBID_ATTR: ['srcdoc'] };
 let chatAvatars = {};
+// Shell-only metadata stays outside the author session's snapshot and deltas.
+let turnGuidance = new Map();
 function renderByline(row, message) {
   const avatar = chatAvatars[message.role];
   if (!row.header) {
@@ -333,7 +335,8 @@ function revealSegment(row, segment) {
 }
 // 未变的段由调用方直接复用，新节点只接在段列表尾部，顺序不会被这段整理打乱。
 function placeRow(row) {
-  const order = [row.before, row.header, row.reasoning, ...row.segments.map(segment => segment.node), row.status, row.after, row.paths].filter(Boolean);
+  const order = [row.before, row.header, row.reasoning, ...row.segments.map(segment => segment.node),
+    row.guidance, row.status, row.after, row.paths].filter(Boolean);
   let position = 0;
   for (const node of order) {
     if (row.element.children[position] !== node) row.element.insertBefore(node, row.element.children[position] ?? null);
@@ -381,9 +384,22 @@ async function buildSegment(row, message, part, kind, previous) {
   row.frames.push(frame); node.append(frame.element);
   return segment;
 }
-async function renderRow(row, message) {
+function guidanceDetails(value) {
+  const details = document.createElement('details'), summary = document.createElement('summary'), text = document.createElement('div');
+  details.className = 'turn-guidance';
+  summary.textContent = '本轮提示';
+  summary.addEventListener('click', pauseFollow);
+  text.textContent = value;
+  details.append(summary, text);
+  return details;
+}
+async function renderRow(row, message, guidance) {
   row.message = message;
   if (row.forced) { row.forced = false; clearRow(row); }
+  if (row.guidanceText !== guidance) {
+    row.guidanceText = guidance;
+    row.guidance = guidance ? guidanceDetails(guidance) : null;
+  }
   renderByline(row, message);
   const reasoning = message.reasoning ?? [], reasoningKey = JSON.stringify(reasoning);
   if (!reasoning.length) {
@@ -485,8 +501,9 @@ async function render() {
     if (!row) { row = newRow(); rows.set(message.turnId, row); }
     row.frames.forEach(frame => { frame.messageId = message.message_id; });
     row.element.dataset.role = message.role;
-    if (row.lastRenderedMessage !== message || row.forced) {
-      await renderRow(row, message); row.lastRenderedMessage = message;
+    const guidance = message.role === 'user' ? turnGuidance.get(message.id) : undefined;
+    if (row.lastRenderedMessage !== message || row.forced || row.guidanceText !== guidance) {
+      await renderRow(row, message, guidance); row.lastRenderedMessage = message;
     } else if (row.avatarSrc !== chatAvatars[message.role]) renderByline(row, message);
     renderLinks(row, message);
     row.element.querySelector('header button').disabled = flags.busy || message.role === 'system';
@@ -681,6 +698,7 @@ async function apply(packet) {
     shown += snapshot.messages.length - previous.messages.length;
   const avatarsChanged = packet.avatars !== undefined;
   if (avatarsChanged || packet.type === 'snapshot') chatAvatars = packet.avatars ?? {};
+  if (packet.turnGuidance !== undefined || packet.type === 'snapshot') turnGuidance = new Map(Object.entries(packet.turnGuidance ?? {}));
   flags = packet.flags;
   await ensureCoordinator();
   if (packet.type === 'delta') post(coordinator, { type: 'delta', changes: packet.changes, messages: packet.messages,
@@ -691,7 +709,7 @@ async function apply(packet) {
   notice(flags.notice);
   const draftOnly = packet.type === 'delta' && !packet.messages.length && !packet.order && !packet.presetSelection &&
     Object.keys(packet.changes).every(key => key === 'draft' || key === 'revision') && JSON.stringify(oldFlags) === JSON.stringify(flags);
-  if (!draftOnly || avatarsChanged) await render();
+  if (!draftOnly || avatarsChanged || packet.turnGuidance !== undefined) await render();
   publishMessageFacts(snapshot);
   if (!previous) { lifecycle(tavernEvents.CHAT_CHANGED, [snapshot.conversationId]); return; }
   const generation = snapshot.generation, prior = previous.generation;

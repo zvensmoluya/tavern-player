@@ -113,17 +113,18 @@ class RoomConversationRepositoryTest {
         val root = folder.newFolder()
         val (old, empty) = ConversationRepository(root, compiler).use { repo ->
             val first = create(repo)
-            val saved = repo.save(first.copy(turns = first.turns + playerReply("continue", "继续") +
+            val saved = repo.save(first.copy(draft = "升级前草稿", turns = first.turns + playerReply("continue", "继续") +
                 playerReply("choice", "别开门")), first)
             saved to create(repo)
         }
-        // Reproduce the v1 summary schema before running both migrations.
+        // Reproduce the v1 schema before applying the full migration chain.
         android.database.sqlite.SQLiteDatabase.openDatabase(File(root, "tavern/conversation.db").path, null,
             android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { db ->
             for (field in listOf("rootId", "parentId", "parentTurnId", "localTurnId", "temporaryTitle", "rewritten", "titleStart"))
                 db.execSQL("ALTER TABLE conversation_summary DROP COLUMN $field")
             db.execSQL("ALTER TABLE conversation_summary DROP COLUMN title")
             db.execSQL("ALTER TABLE conversation_summary DROP COLUMN number")
+            db.execSQL("ALTER TABLE conversation_draft DROP COLUMN guidance")
             db.version = 1
         }
         ConversationRepository(root, compiler, context = ApplicationProvider.getApplicationContext()).use { repo ->
@@ -298,9 +299,12 @@ class RoomConversationRepositoryTest {
             val head = repository.store.dao.head(original.id)
             val summary = repository.store.dao.summaries()
             val variants = repository.store.dao.variants(original.turns.first().id)
-            repository.saveDraft(original.withDraft("one").withDraft("two"))
+            val changed = original.withDraft("one", "提示一").withDraft("two")
+            repository.saveDraft(changed.withDraft("two", "提示二"))
+            repository.saveDraft(changed)
             repository.saveDraft(original.withDraft("stale"))
             assertEquals("two", repository.get(original.id)!!.draft)
+            assertEquals("提示二", repository.get(original.id)!!.draftGuidance)
             assertEquals(head, repository.store.dao.head(original.id))
             assertEquals(summary, repository.store.dao.summaries())
             assertEquals(variants, repository.store.dao.variants(original.turns.first().id))
@@ -327,13 +331,15 @@ class RoomConversationRepositoryTest {
             fun writes(): List<String> = db.query("SELECT name FROM write_audit").use { cursor ->
                 buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
             }
-            repository.saveDraft(record.withDraft("typing"))
+            repository.saveDraft(record.withDraft("typing", "guidance"))
             assertEquals(listOf("conversation_draft"), writes())
             db.execSQL("DELETE FROM write_audit")
             val last = record.turns.last()
             val changed = record.copy(turns = record.turns.dropLast(1) + last.copy(variants = listOf(last.selected.copy(
                 message = last.selected.message.copy(content = "Changed tail", sourceText = "Changed tail")))))
-            assertEquals("typing", repository.save(changed, record).draft)
+            val saved = repository.save(changed, record)
+            assertEquals("typing", saved.draft)
+            assertEquals("guidance", saved.draftGuidance)
             assertEquals(1, writes().count { it == "variant" })
             assertEquals(1, writes().count { it == "conversation_turn" })
             assertFalse(writes().any { it in setOf("generation", "generation_part", "runtime_operation", "conversation_draft") })

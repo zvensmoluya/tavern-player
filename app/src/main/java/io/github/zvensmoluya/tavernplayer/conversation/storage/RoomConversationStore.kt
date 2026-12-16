@@ -14,7 +14,7 @@ import java.util.concurrent.Callable
 class RoomConversationStore(context: Context, filesDir: File, databaseOverride: ConversationDatabase? = null) : AutoCloseable {
     val file = File(filesDir, "tavern/conversation.db").also { it.parentFile!!.mkdirs() }
     val database = databaseOverride ?: Room.databaseBuilder(context.applicationContext, ConversationDatabase::class.java, file.absolutePath)
-        .addMigrations(conversationTitleMigration, conversationBranchMigration)
+        .addMigrations(conversationTitleMigration, conversationBranchMigration, conversationGuidanceMigration)
         .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING).build()
     val dao = database.conversations()
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
@@ -76,7 +76,7 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
             turns = dao.turns(id).map { readTurn(it, plans, reader) }, runtimeState = reader.runtime(head.runtime),
             createdAtEpochMillis = metadata.getValue("createdAtEpochMillis").jsonPrimitive.long,
             updatedAtEpochMillis = metadata.getValue("updatedAtEpochMillis").jsonPrimitive.long,
-            draft = draft.text, draftSeq = draft.seq, commitRevision = head.revision,
+            draft = draft.text, draftGuidance = draft.guidance, draftSeq = draft.seq, commitRevision = head.revision,
             choiceDraft = draft.choice?.let { json.decodeFromString(it) },
             nativeDraftOrigin = draft.nativeOrigin?.let { json.decodeFromString(it) },
             worldBookState = reader.value(head.worldBook),
@@ -138,7 +138,7 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
         val revision = (oldHead?.revision ?: -1) + 1
         val existingDraft = dao.draft(record.id)
         val saved = if (existingDraft != null && existingDraft.seq > record.draftSeq) record.copy(
-            commitRevision = revision, draft = existingDraft.text, draftSeq = existingDraft.seq,
+            commitRevision = revision, draft = existingDraft.text, draftGuidance = existingDraft.guidance, draftSeq = existingDraft.seq,
             choiceDraft = existingDraft.choice?.let { json.decodeFromString(it) },
             nativeDraftOrigin = existingDraft.nativeOrigin?.let { json.decodeFromString(it) }) else record.copy(commitRevision = revision)
         val codec = Codec()
@@ -215,7 +215,8 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
     }
     private fun putDraft(record: ConversationRecord) {
         val row = DraftRow(record.id, record.draftSeq, record.draft,
-            record.choiceDraft?.let { json.encodeToString(it) }, record.nativeDraftOrigin?.let { json.encodeToString(it) })
+            record.choiceDraft?.let { json.encodeToString(it) }, record.nativeDraftOrigin?.let { json.encodeToString(it) },
+            record.draftGuidance)
         if (dao.draft(record.id) != row) dao.put(row)
     }
 

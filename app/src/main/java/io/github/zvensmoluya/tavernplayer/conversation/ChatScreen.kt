@@ -121,6 +121,7 @@ fun ChatRoute(
         browserInvoke = viewModel::invokeBrowser,
         actions = ChatScreenActions(
             updateInput = viewModel::updateInput,
+            updateTurnGuidance = viewModel::updateTurnGuidance,
             send = { if (state.selectedConnection == null) onOpenModels() else viewModel.send() },
             cancel = viewModel::cancel,
             retry = viewModel::retry,
@@ -175,6 +176,7 @@ data class ChatScreenActions(
     val readSavedPlan: suspend (String) -> GenerationPlan? = { null },
     val borrowBook: (GlobalWorldBook, () -> Unit) -> Unit = { _, _ -> },
     val removeBorrowedBook: (String) -> Unit = {},
+    val updateTurnGuidance: (String) -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class)

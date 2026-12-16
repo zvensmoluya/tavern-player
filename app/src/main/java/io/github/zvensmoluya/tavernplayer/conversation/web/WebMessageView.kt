@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -33,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
@@ -208,6 +211,18 @@ private fun SavedMessages(state: ChatUiState, avatars: ChatAvatars, modifier: Mo
                     }
                     Text(item.message.content, style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Serif,
                         color = MaterialTheme.colorScheme.onBackground)
+                    if (player && item.turnGuidance.isNotBlank()) {
+                        var expanded by rememberSaveable(item.message.id) { mutableStateOf(false) }
+                        TextButton(onClick = { expanded = !expanded }) {
+                            PlayerIcon(PlayerSymbol.CHEVRON, if (expanded) "收起" else "展开",
+                                Modifier.size(16.dp).rotate(if (expanded) 90f else 0f))
+                            Text("本轮提示")
+                        }
+                        if (expanded) SelectionContainer {
+                            Text(item.turnGuidance, style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     item.replyNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }

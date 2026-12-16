@@ -105,6 +105,26 @@ class ChatScreenTest {
         compose.onNodeWithText("欢迎来到旅店。").assertIsDisplayed()
         compose.onNodeWithText("仅可阅读历史 · 已有历史缺少 MVU 检查点").assertIsDisplayed()
         compose.onAllNodesWithTag("sendMessage").assertCountEquals(0)
+        compose.onNodeWithTag("turnGuidance").assertDoesNotExist()
+    }
+
+    @Test fun `saved messages keep sent guidance collapsed until the player opens it`() {
+        val player = ChatMessageState(
+            message(role = MessageRole.USER, content = "我撑起伞。"),
+            turnGuidance = "描写街上的雨声。",
+        )
+        val screen = state(messages = listOf(player)).copy(readOnlyReason = "仅有已保存的文字")
+        compose.setContent { TavernPlayerTheme { ChatScreen(screen, actions()) } }
+
+        val toggle = compose.onNodeWithText("本轮提示")
+        val guidance = compose.onNodeWithText(player.turnGuidance)
+        compose.onNodeWithText(player.message.content).assertIsDisplayed()
+        guidance.assertDoesNotExist()
+        toggle.assertIsDisplayed().performClick()
+        guidance.assertIsDisplayed()
+        toggle.performClick()
+        guidance.assertDoesNotExist()
+        compose.onNodeWithText(player.message.content).assertIsDisplayed()
     }
 
     @Test fun `save retry stays available while business actions are blocked`() {
@@ -113,6 +133,7 @@ class ChatScreenTest {
         compose.setContent { TavernPlayerTheme { ChatScreen(state = screen, actions = actions().copy(retrySave = { retries++ })) } }
         compose.onNodeWithTag("retrySave").assertIsDisplayed().performClick()
         compose.onNodeWithTag("sendMessage").assertIsNotEnabled()
+        compose.onNodeWithTag("turnGuidance").assertIsNotEnabled()
         assertEquals(1, retries)
     }
 
@@ -155,6 +176,73 @@ class ChatScreenTest {
 
         assertEquals("", input)
         assertTrue(sent)
+    }
+
+    @Test
+    fun `guidance needs a nonblank message and is absent from the next draft`() {
+        var screen by mutableStateOf(state())
+        val sent = mutableListOf<Pair<String, String>>()
+        compose.setContent {
+            TavernPlayerTheme {
+                ChatScreen(screen, actions(
+                    updateInput = { screen = screen.copy(input = it) },
+                    updateTurnGuidance = { screen = screen.copy(turnGuidance = it) },
+                    send = {
+                        sent.add(screen.input to screen.turnGuidance)
+                        screen = screen.copy(input = "", turnGuidance = "")
+                    },
+                ))
+            }
+        }
+
+        val guidance = compose.onNodeWithTag("turnGuidance")
+        val send = compose.onNodeWithTag("sendMessage")
+        send.assertIsNotEnabled()
+        guidance.assertIsDisplayed().performClick()
+        compose.onNodeWithText("随正文发送，只影响本轮回复", substring = true).assertIsDisplayed()
+        compose.onNodeWithTag("turnGuidanceInput").assertIsFocused().performTextReplacement("让雨停下来。")
+        compose.onNodeWithText("完成").performClick()
+        assertEquals("已填写", guidance.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        send.assertIsNotEnabled()
+        compose.onNodeWithTag("chatInput").performTextReplacement(" \n ")
+        send.assertIsNotEnabled()
+        compose.onNodeWithTag("chatInput").performTextReplacement("我撑起伞。")
+        send.assertIsEnabled().performClick()
+        assertEquals(listOf("我撑起伞。" to "让雨停下来。"), sent)
+        assertEquals("未填写", guidance.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        send.assertIsNotEnabled()
+    }
+
+    @Test
+    fun `editing and clearing guidance across composer sizes leaves the message untouched`() {
+        val draft = "走到窗前。\n打开窗户。\n我望向远处。"
+        var screen by mutableStateOf(state(input = draft))
+        compose.setContent {
+            TavernPlayerTheme {
+                ChatScreen(screen, actions(
+                    updateInput = { screen = screen.copy(input = it) },
+                    updateTurnGuidance = { screen = screen.copy(turnGuidance = it) },
+                ))
+            }
+        }
+
+        val guidance = compose.onNodeWithTag("turnGuidance")
+        val editor = compose.onNodeWithTag("turnGuidanceInput")
+        guidance.performClick()
+        editor.performTextReplacement("多写一些环境细节。")
+        compose.onNodeWithText("完成").performClick()
+        compose.onNodeWithTag("expandChatInput").performClick()
+        guidance.assertIsDisplayed().performClick()
+        editor.assertTextEquals("多写一些环境细节。").performTextReplacement("多写一些声音。")
+        compose.onNodeWithText("完成").performClick()
+        compose.onNodeWithTag("collapseChatInput").performClick()
+        guidance.performClick()
+        editor.assertTextEquals("多写一些声音。")
+        compose.onNodeWithText("清空").performClick()
+        compose.onNodeWithText("完成").performClick()
+        assertEquals("", screen.turnGuidance)
+        compose.onNodeWithTag("chatInput").assertTextEquals(draft)
+        compose.onNodeWithTag("sendMessage").assertIsEnabled()
     }
 
     @Config(sdk = [35], qualifiers = "w411dp-h891dp")
@@ -220,11 +308,12 @@ class ChatScreenTest {
     @Test
     fun `waiting for a send keeps the editor open until the draft is consumed`() {
         val draft = "第一行\n第二行\n第三行"
-        var screen by mutableStateOf(state(input = draft))
+        var screen by mutableStateOf(state(input = draft).copy(turnGuidance = "慢一点。"))
         compose.setContent {
             TavernPlayerTheme {
                 ChatScreen(screen, actions(
                     updateInput = { screen = screen.copy(input = it) },
+                    updateTurnGuidance = { screen = screen.copy(turnGuidance = it) },
                     send = { screen = screen.copy(message = "正在等待角色状态保存…") },
                 ))
             }
@@ -233,10 +322,18 @@ class ChatScreenTest {
         compose.onNodeWithTag("sendMessage").performClick()
         compose.onNodeWithText("正在等待角色状态保存…").assertIsDisplayed()
         compose.onNodeWithTag("chatInput").performTextClearance()
+        compose.onNodeWithTag("turnGuidance").performClick()
+        compose.onNodeWithText("清空").performClick()
+        compose.onNodeWithText("完成").performClick()
         compose.onNodeWithTag("collapseChatInput").assertIsDisplayed()
         compose.onNodeWithTag("chatInput").performTextReplacement(draft)
+        compose.onNodeWithTag("turnGuidance").performClick()
+        compose.onNodeWithTag("turnGuidanceInput").performTextReplacement("快一点。")
+        compose.onNodeWithText("完成").performClick()
         compose.onNodeWithTag("sendMessage").performClick()
-        compose.runOnIdle { screen = screen.copy(input = "", message = null, generationPhase = GenerationPhase.ACTIVE) }
+        compose.runOnIdle { screen = screen.copy(input = "") }
+        compose.onNodeWithTag("collapseChatInput").assertIsDisplayed()
+        compose.runOnIdle { screen = screen.copy(turnGuidance = "", message = null, generationPhase = GenerationPhase.ACTIVE) }
         compose.onNodeWithTag("collapseChatInput").assertDoesNotExist()
         compose.onNodeWithTag("cancelGeneration").assertIsDisplayed()
     }
@@ -255,6 +352,7 @@ class ChatScreenTest {
 
         compose.onNodeWithTag("expandChatInput").performClick()
         compose.onNodeWithTag("chatInput").performTextReplacement("下一条草稿")
+        compose.onNodeWithTag("turnGuidance").assertIsEnabled()
         compose.onNodeWithTag("sendMessage").assertDoesNotExist()
         compose.onNodeWithTag("cancelGeneration").assertIsDisplayed().performClick()
         compose.onNodeWithTag("cancelGeneration").assertIsNotEnabled()
@@ -285,6 +383,7 @@ class ChatScreenTest {
         assertTrue("发送按钮应与输入框处在同一行", send.top < input.bottom && send.bottom > input.top)
         assertTrue("发送按钮必须留在可见区内", send.top >= window.top - 0.5f && send.bottom <= window.bottom + 0.5f)
         compose.onNodeWithTag("chatInput").assertIsDisplayed()
+        compose.onNodeWithTag("turnGuidance").assertIsDisplayed()
         compose.onNodeWithTag("sendMessage").assertIsDisplayed()
     }
 
@@ -524,6 +623,7 @@ class ChatScreenTest {
 
     private fun actions(
         updateInput: (String) -> Unit = {},
+        updateTurnGuidance: (String) -> Unit = {},
         send: () -> Unit = {},
         cancel: () -> Unit = {},
         retry: () -> Unit = {},
@@ -537,6 +637,7 @@ class ChatScreenTest {
         editMessage: (String, String, MessageEditMode) -> Unit = { _, _, _ -> },
     ) = ChatScreenActions(
         updateInput = updateInput,
+        updateTurnGuidance = updateTurnGuidance,
         send = send,
         cancel = cancel,
         retry = retry,

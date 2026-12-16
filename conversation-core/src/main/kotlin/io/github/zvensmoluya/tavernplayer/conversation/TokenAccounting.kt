@@ -236,8 +236,12 @@ class ContextBudgeter(
             CompilationDiagnostic(
                 DiagnosticSeverity.ERROR,
                 "MANDATORY_CONTEXT_OVERFLOW",
-                if (working.any { it.required }) "始终注入的世界书内容与必选提示合计超过本轮容量，无法发送；请减少始终注入的内容或增加上下文容量"
-                else "必选 Prompt（${count.tokens} tokens）超过本轮输入预算 $inputLimit（context $contextLimit，回复预留 $outputTokens）",
+                when {
+                    working.any { it.origin.stage == TURN_GUIDANCE_STAGE } ->
+                        "本轮提示与其他必选内容合计超过输入预算，请缩短提示或正文，或增加上下文容量。"
+                    working.any { it.required } -> "始终注入的世界书内容与必选提示合计超过本轮容量，无法发送；请减少始终注入的内容或增加上下文容量"
+                    else -> "必选 Prompt（${count.tokens} tokens）超过本轮输入预算 $inputLimit（context $contextLimit，回复预留 $outputTokens）"
+                },
             )
         } else {
             null

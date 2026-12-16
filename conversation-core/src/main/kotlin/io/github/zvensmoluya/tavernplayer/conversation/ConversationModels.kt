@@ -224,6 +224,7 @@ data class NormalGenerationInput(
     val evaluationZoneId: ZoneId = ZoneId.systemDefault(),
     val chatRangeResolutionPass: Int = 0,
     val ejsRenderer: (EjsTemplateRequest) -> String = { throw EjsRenderRequired(it) },
+    val turnGuidance: String = "",
 )
 
 @Serializable
@@ -359,6 +360,8 @@ data class MessageVariant(
     val browserHead: ConversationRuntimeState? = null,
     val browserDisplayChanges: Map<String, String> = emptyMap(),
     val replyIssue: ReplyIssue? = null,
+    /** 仅供回看和重做本轮，不能放进 ConversationMessage 或作者页面的消息快照。 */
+    val turnGuidance: String = "",
 )
 
 @Serializable
@@ -394,6 +397,7 @@ data class ConversationRecord(
     val executionMode: ConversationExecutionMode = ConversationExecutionMode.LEGACY_NATIVE,
     val commitRevision: Long = 0,
     val draftSeq: Long = 0,
+    val draftGuidance: String = "",
 )
 
 @Serializable
@@ -411,8 +415,10 @@ data class ConversationPlayerChoiceCommit(
 data class ConversationChoiceDraft(val variantId: String, val commitId: String, val text: String)
 
 /** 用户改写草稿后，它成为普通输入；未改写的选择草稿不能悄悄带到另一候选。 */
-fun ConversationRecord.withDraft(value: String): ConversationRecord =
-    copy(draft = value, draftSeq = draftSeq + if (draft == value) 0 else 1, choiceDraft = choiceDraft?.takeIf { it.text == value }, nativeDraftOrigin = nativeDraftOrigin?.takeIf { it.text == value })
+fun ConversationRecord.withDraft(value: String, guidance: String = draftGuidance): ConversationRecord =
+    copy(draft = value, draftGuidance = guidance,
+        draftSeq = draftSeq + if (draft == value && draftGuidance == guidance) 0 else 1,
+        choiceDraft = choiceDraft?.takeIf { it.text == value }, nativeDraftOrigin = nativeDraftOrigin?.takeIf { it.text == value })
 
 fun ConversationRecord.reconcileChoiceDraft(): ConversationRecord {
     nativeDraftOrigin?.let { origin ->

@@ -305,13 +305,17 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
         editor.assertDoesNotExist()
     }
 
-    @Test fun expandingAndCollapsingDraftKeepsReadingPositionAndInputFocus() {
+    private fun useChatWindowInsets() {
         // 与 MainActivity 的键盘避让方式一致，避免测试窗口平移整个页面。
         compose.runOnUiThread {
             @Suppress("DEPRECATION")
             compose.activity.window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             if (android.os.Build.VERSION.SDK_INT >= 30) compose.activity.enableEdgeToEdge()
         }
+    }
+
+    @Test fun expandingAndCollapsingDraftKeepsReadingPositionAndInputFocus() {
+        useChatWindowInsets()
         val graph = AppGraph(InstrumentationRegistry.getInstrumentation().targetContext)
         val passage = "暮色落在河面上。船夫把最后一捆芦苇搬上岸，解开了系在木桩上的缆绳。\n\n" +
             "见你走近，他停下手里的活，朝对岸指了指。\n\n「等那边的灯亮了，我就开船。」\n\n"
@@ -360,6 +364,63 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
             assertEquals(draft + "灯亮了。", record.value.draft)
             assertEquals(reading, web.scrollY)
         }
+    }
+
+    @Test fun nativeTurnGuidanceCanBeReviewedSeparatelyFromSentText() {
+        useChatWindowInsets()
+        val graph = AppGraph(InstrumentationRegistry.getInstrumentation().targetContext)
+        val body = "我望向对岸。"
+        val guidance = "放慢节奏。\n<em>只描写水面</em>"
+        val record = androidx.compose.runtime.mutableStateOf(ConversationRecord(
+            id = "guidance", character = CharacterAsset("card", name = "船夫").snapshot(),
+            persona = Persona("p", "旅人"), turns = emptyList(), createdAtEpochMillis = 1,
+            updatedAtEpochMillis = 1, executionMode = ConversationExecutionMode.BROWSER))
+        compose.setContent {
+            val chat = record.value
+            val state = ChatUiState(conversationId = chat.id, character = chat.character,
+                input = chat.draft, turnGuidance = chat.draftGuidance, browserSnapshot = BrowserConversation.snapshot(chat),
+                messages = chat.turns.map { ChatMessageState(it.selected.message, turnGuidance = it.selected.turnGuidance) })
+            TavernPlayerTheme {
+                ChatScreen(state, ChatScreenActions(
+                    updateInput = { record.value = record.value.withDraft(it) },
+                    updateTurnGuidance = { record.value = record.value.withDraft(record.value.draft, it) },
+                    send = {
+                        val message = ConversationMessage("user", MessageRole.USER, state.input, chat.persona.name)
+                        val variant = MessageVariant("variant", message, turnGuidance = state.turnGuidance)
+                        val turn = ConversationTurn("turn", message.role, listOf(variant))
+                        record.value = chat.copy(turns = listOf(turn)).withDraft("", "")
+                    }, cancel = {}, retry = {}, selectConnection = {}, reset = {}, openModels = {}),
+                    browserEnvironment = graph.browserEnvironment)
+            }
+        }
+        val web = compose.runOnIdle { compose.activity.window.decorView.allViews.filterIsInstance<WebView>().single() }
+        fun evaluate(script: String): JsonElement {
+            val ready = java.util.concurrent.CountDownLatch(1)
+            val result = AtomicReference<String>()
+            compose.runOnUiThread { web.evaluateJavascript(script) { result.set(it); ready.countDown() } }
+            check(ready.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            return Json.parseToJsonElement(result.get())
+        }
+        compose.onNodeWithTag("chatInput").performTextReplacement(body)
+        compose.onNodeWithTag("turnGuidance").performClick()
+        compose.onNodeWithTag("turnGuidanceInput").performTextReplacement(guidance)
+        compose.onNodeWithText("完成").performClick()
+        compose.onNodeWithTag("chatInput").assertTextEquals(body)
+        compose.onNodeWithTag("sendMessage").performClick()
+        compose.runOnIdle {
+            assertEquals(body, record.value.turns.single().selected.message.content)
+            assertFalse(BrowserConversation.snapshot(record.value).toString().contains("放慢节奏"))
+        }
+        val details = "document.querySelector('article[data-role=user] > .turn-guidance')"
+        compose.waitUntil(20_000) { evaluate("!!$details") == JsonPrimitive(true) }
+        assertEquals(JsonPrimitive(body), evaluate("document.querySelector('.message-segment').innerText"))
+        assertEquals(JsonPrimitive("本轮提示"), evaluate("$details.querySelector('summary').textContent"))
+        assertEquals(JsonPrimitive(false), evaluate("$details.open"))
+        val toggle = "$details.querySelector('summary').click(); $details.open"
+        assertEquals(JsonPrimitive(true), evaluate(toggle))
+        assertEquals(JsonPrimitive(guidance), evaluate("$details.querySelector('div').innerText"))
+        assertEquals(JsonPrimitive(0), evaluate("$details.querySelector('div').childElementCount"))
+        assertEquals(JsonPrimitive(false), evaluate(toggle))
     }
 
     @Test fun chatMenuStartsAndStopsResourcePreparation() {

@@ -75,6 +75,7 @@ data class ChatMessageState(
     val turnId: String = message.id,
     val hidden: Boolean = false,
     val displayChanges: Map<String, String> = emptyMap(),
+    val turnGuidance: String = "",
 )
 
 
@@ -121,6 +122,7 @@ data class ChatUiState(
     val message: String? = null,
     val lastTrace: GenerationTraceState? = null,
     val conversationState: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
+    val turnGuidance: String = "",
 ) {
     val running: Boolean get() = !browserOperationRunning && generationPhase != GenerationPhase.IDLE
     val browserGenerating: Boolean get() = browserOperationRunning && generationPhase != GenerationPhase.IDLE
@@ -179,6 +181,7 @@ class ConversationSession(
     private var pendingEraAction: Job? = null
     private var browserGenerationId: String? = null
     private var pendingBrowserDraft: String? = null
+    private var pendingBrowserGuidance: String? = null
     private var generationJob: Job? = null
     private var persistenceJob: Job? = null
     private var persistenceDirty = false
@@ -282,20 +285,35 @@ class ConversationSession(
 
     suspend fun readSavedPlan(variantId: String): GenerationPlan? = conversationRepository?.readPlan(variantId)
 
-    fun updateInput(value: String) {
+    fun updateInput(value: String) = updateDraft(text = value)
+
+    fun updateTurnGuidance(value: String) = updateDraft(guidance = value)
+
+    private fun updateDraft(text: String? = null, guidance: String? = null) {
         if (_uiState.value.readOnlyReason != null) return
         if (_uiState.value.browserOperationRunning) {
-            pendingBrowserDraft = value
-            _uiState.update { it.copy(input = value) }
+            if (text != null) pendingBrowserDraft = text
+            if (guidance != null) pendingBrowserGuidance = guidance
+            _uiState.update { it.copy(input = text ?: it.input, turnGuidance = guidance ?: it.turnGuidance) }
             return
         }
         if (_uiState.value.loadingConversation || _uiState.value.preparingTurn) return
-        record = record.withDraft(value)
+        record = record.withDraft(text ?: record.draft, guidance ?: record.draftGuidance)
         _uiState.update { state ->
-            state.copy(input = value, message = null, browserSnapshot = JsonObject(state.browserSnapshot + mapOf(
-                "draft" to JsonPrimitive(value), "revision" to JsonPrimitive(BrowserConversation.revision(record)))))
+            state.copy(input = record.draft, turnGuidance = record.draftGuidance, message = null,
+                browserSnapshot = JsonObject(state.browserSnapshot + mapOf(
+                    "draft" to JsonPrimitive(record.draft), "revision" to JsonPrimitive(BrowserConversation.revision(record)))))
         }
         schedulePersist()
+    }
+
+    private fun applyPendingDraft() {
+        if (pendingBrowserDraft == null && pendingBrowserGuidance == null) return
+        val text = pendingBrowserDraft
+        val guidance = pendingBrowserGuidance
+        pendingBrowserDraft = null
+        pendingBrowserGuidance = null
+        updateDraft(text, guidance)
     }
 
     /**
@@ -409,13 +427,14 @@ class ConversationSession(
         val selection = eraSelection(state) ?: return state.busy
         if (pendingEraAction?.isActive == true) return true
         if (!state.busy && savedEraSelection.value == selection) return false
+        fun sameDraft(ui: ChatUiState) = draft == null || (ui.input == draft && ui.turnGuidance == state.turnGuidance)
         pendingEraAction = scope.launch {
             _uiState.update { it.copy(message = "正在等待角色状态保存…") }
             val ready = withTimeoutOrNull(30_000) {
                 uiState.combine(savedEraSelection) { ui, saved ->
                     val current = eraSelection(ui)
                     when {
-                        current != selection || ui.storageFailed || (draft != null && ui.input != draft) -> false
+                        current != selection || ui.storageFailed || !sameDraft(ui) -> false
                         saved == selection && !ui.busy -> true
                         else -> null
                     }
@@ -425,7 +444,7 @@ class ConversationSession(
             if (eraSelection(_uiState.value) == selection) {
                 if (ready == null) _uiState.update { it.copy(message = "ERA 尚未完成本轮保存，请检查网页运行提示后重试") }
                 else if (_uiState.value.message == "正在等待角色状态保存…") _uiState.update { it.copy(message = null) }
-                if (ready == true && (draft == null || _uiState.value.input == draft)) action()
+                if (ready == true && sameDraft(_uiState.value)) action()
             }
         }
         return true
@@ -487,6 +506,7 @@ class ConversationSession(
                     MessageVariant(
                         id = idGenerator(),
                         message = userMessage,
+                        turnGuidance = state.turnGuidance.takeUnless(String::isBlank).orEmpty(),
                         runtimeStateBefore = runtimeBeforeInput,
                         projectionRuntimeStateBefore = runtimeBeforeInput,
                         runtimeStateAfter = projected.runtimeState,
@@ -494,7 +514,8 @@ class ConversationSession(
                 ),
             )
             record = record.copy(turns = record.turns + userTurn, runtimeState = projected.runtimeState)
-            syncRecord(input = "", message = null, retryAvailable = false)
+                .withDraft("", guidance = "")
+            syncRecord(message = null, retryAvailable = false)
             withContext(NonCancellable) { persistNow() }
             generate(connection, generationId, appendAssistantTurn = true, preset = capturedPreset)
         }
@@ -547,7 +568,7 @@ class ConversationSession(
                 else parent.turns[index].selected.nativeHead() ?: parent.turns[index + 1].selected.runtimeStateBefore
                     ?: turns.asReversed().firstNotNullOfOrNull { it.selected.nativeHead() } ?: ConversationRuntimeState()
             val timestamp = now()
-            val child = parent.copy(id = childId, turns = turns, runtimeState = head, draft = "", choiceDraft = null,
+            val child = parent.copy(id = childId, turns = turns, runtimeState = head, draft = "", draftGuidance = "", choiceDraft = null,
                 nativeDraftOrigin = null, draftSeq = 0, commitRevision = 0,
                 createdAtEpochMillis = timestamp, updatedAtEpochMillis = timestamp)
             val excerpt = replacement?.message?.content ?: displayCache[parent.turns[index].selected.message.id]
@@ -768,7 +789,7 @@ class ConversationSession(
             delay(1000)
             browserHostMutex.withLock {
                 refreshDisplayCache()
-                syncRecord(input = record.draft)
+                syncRecord()
             }
         }
     }
@@ -832,8 +853,8 @@ class ConversationSession(
                     }
                 }
             } finally {
-                syncRecord(input = record.draft)
-                pendingBrowserDraft?.let { draft -> pendingBrowserDraft = null; updateInput(draft) }
+                syncRecord()
+                applyPendingDraft()
             }
             browserCommandResult(method, args, result)
         }
@@ -864,7 +885,7 @@ class ConversationSession(
                 }
             } finally {
                 _uiState.update { it.copy(browserOperationRunning = false) }
-                pendingBrowserDraft?.let { draft -> pendingBrowserDraft = null; updateInput(draft) }
+                applyPendingDraft()
             }
         }
         val result = browserCommandResult("era.settled", args, JsonNull)
@@ -899,7 +920,7 @@ class ConversationSession(
                     catch (error: Exception) { throw BrowserPersistenceException(error) }
                     if (method != "regex.replace" && (!method.startsWith("messages.") || args["refresh"]?.jsonPrimitive?.content != "none")) refreshDisplayCache()
                     if (regexChanged) scheduleBrowserRegexRefresh()
-                    syncRecord(input = record.draft)
+                    syncRecord()
                 }
             }
         }
@@ -1074,7 +1095,9 @@ class ConversationSession(
         _uiState.update { it.copy(preparingTurn = false) }
         val evaluationInstant = Instant.ofEpochMilli(now())
         val evaluationZoneId = ZoneId.systemDefault()
-        val history = if (appendAssistantTurn) record.promptMessages() else record.copy(turns = record.turns.dropLast(1)).promptMessages()
+        val requestRecord = if (appendAssistantTurn) record else record.copy(turns = record.turns.dropLast(1))
+        // 发送、重试和重新生成只取对应玩家发言的提示。历史正文和正在起草的下一轮都不携带它。
+        val player = requestRecord.turns.lastOrNull()?.takeIf { it.role == MessageRole.USER }?.selected
         val runtimeBeforeGeneration = if (appendAssistantTurn) {
             record.runtimeState
         } else {
@@ -1088,7 +1111,8 @@ class ConversationSession(
             character = record.character,
             worldBookState = record.worldBookState,
             persona = record.persona,
-            history = history,
+            history = requestRecord.promptMessages(),
+            turnGuidance = player?.takeUnless { it.browserHidden }?.turnGuidance.orEmpty(),
             preset = preset,
             runtimeState = runtimeBeforeGeneration.copy(
                 lastGenerationType = if (appendAssistantTurn) "normal" else "regenerate",
@@ -1611,7 +1635,7 @@ class ConversationSession(
                 _uiState.update { it.copy(message = "候选未切换：${error.userMessage()}") }
             } finally {
                 _uiState.update { it.copy(browserOperationRunning = false) }
-                pendingBrowserDraft?.let { draft -> pendingBrowserDraft = null; updateInput(draft) }
+                applyPendingDraft()
             }
         }
     }
@@ -1642,9 +1666,6 @@ class ConversationSession(
     }
 
     private fun syncRecord(
-        // 草稿归属会话：刷新只把它读回界面，只有 updateInput 才会用输入框内容改写它，
-        // 否则网页刚写入的草稿会被尚未同步的旧输入框文本覆盖。
-        input: String = record.draft,
         retryAvailable: Boolean = _uiState.value.retryAvailable,
         message: String? = _uiState.value.message,
         trace: GenerationTraceState? = _uiState.value.lastTrace,
@@ -1652,9 +1673,7 @@ class ConversationSession(
         if (deferPublication) return
         val current = _uiState.value
         if (savedEraSelection.value?.variant != record.turns.lastOrNull()?.selected?.id) savedEraSelection.value = null
-        record = record.withDraft(input)
         _uiState.value = record.toUiState(
-            input = record.draft,
             loadingConnections = current.loadingConnections,
             activePreset = sessionPreset,
             readyConnections = current.readyConnections,
@@ -1778,7 +1797,8 @@ class ConversationSession(
         val basisEpoch = epoch
         val before = persistedRecord?.takeIf { it.id == proposed.id }
         val candidate = proposed.copy(commitRevision = before?.commitRevision ?: proposed.commitRevision,
-            draftSeq = if (before != null && (before.draft != proposed.draft || before.choiceDraft != proposed.choiceDraft ||
+            draftSeq = if (before != null && (before.draft != proposed.draft || before.draftGuidance != proposed.draftGuidance ||
+                before.choiceDraft != proposed.choiceDraft ||
                 before.nativeDraftOrigin != proposed.nativeDraftOrigin)) maxOf(proposed.draftSeq, before.draftSeq + 1) else proposed.draftSeq)
         try {
             val saved = conversationRepository?.save(candidate, before, finishStream = finishStream)
@@ -1787,7 +1807,7 @@ class ConversationSession(
             persistedRecord = saved
             pendingCommit = null
             storageFailure = null
-            if (record.id == saved.id && record.draftSeq > candidate.draftSeq) saved.copy(draft = record.draft,
+            if (record.id == saved.id && record.draftSeq > candidate.draftSeq) saved.copy(draft = record.draft, draftGuidance = record.draftGuidance,
                 draftSeq = record.draftSeq, choiceDraft = record.choiceDraft, nativeDraftOrigin = record.nativeDraftOrigin) else saved
         } catch (error: Exception) {
             if (error is CancellationException) throw error
@@ -2006,7 +2026,6 @@ private class SessionPreset(val asset: PresetAsset, val library: JsonObject?) {
 }
 
 private fun ConversationRecord.toUiState(
-    input: String = draft,
     loadingConnections: Boolean,
     activePreset: SessionPreset,
     readyConnections: List<StoredConnection> = emptyList(),
@@ -2056,9 +2075,11 @@ private fun ConversationRecord.toUiState(
             turnId = turn.id,
             hidden = variant.browserHidden,
             displayChanges = variant.browserDisplayChanges,
+            turnGuidance = variant.turnGuidance,
         )
     },
-    input = input,
+    input = draft,
+    turnGuidance = draftGuidance,
     readyConnections = readyConnections,
     selectedConnectionId = selectedConnectionId,
     activePresetId = activePreset.asset.id,

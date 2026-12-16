@@ -1,6 +1,6 @@
 # 会话存储与事务实现
 
-更新于 2026-12-12。对应[性能设计](performance-design.md)中的 Room、统一会话协调与流式事务。
+更新于 2026-12-16。对应[性能设计](performance-design.md)中的 Room、统一会话协调与流式事务。
 
 ## 生产路径
 
@@ -8,13 +8,13 @@
 
 ViewModel 选择当前 Session、转发输入与处理销毁。切换期间可同时持有正在生成的会话与正在浏览的会话。同一对话只对应一个 Session，持有唯一可写 record、已提交基线、草稿、生成缓冲、待提交结果和业务版本。原生与网页操作共用提交锁。数据库只保存和读取数据，不执行模型、规则或作者代码。
 
-Room 2.8.4 使用 KSP 生成 DAO，开启 WAL。schema 1、2 保存在 `app/schemas`。1 → 2 在原库的会话摘要上新增标题与编号，按角色、创建时间、ID 为已有网页会话编号，从开局已选中的玩家发言回填标题。消息、候选与活动时间保留。选型来源：[Room 发布说明](https://developer.android.com/jetpack/androidx/releases/room)、[KSP 发布记录](https://github.com/google/ksp/releases/tag/2.3.6)。
+Room 2.8.4 使用 KSP 生成 DAO，开启 WAL。schema 1 至 4 保存在 `app/schemas`。1 → 2 在原库的会话摘要上新增标题与编号，按角色、创建时间、ID 为已有网页会话编号，从开局已选中的玩家发言回填标题。2 → 3 增加分支来源。3 → 4 给 `conversation_draft` 新增 `guidance` 列，默认空字符串，已有草稿正文不变。已发提示存入玩家候选的元数据，旧记录缺少该字段时按空提示读取。消息、候选与活动时间保留。选型依据见 [Room 发布说明](https://developer.android.com/jetpack/androidx/releases/room)和 [KSP 发布记录](https://github.com/google/ksp/releases/tag/2.3.6)。
 
 | 数据 | 表及行为 |
 | --- | --- |
 | 会话头 | `conversation_head`：版本、角色/Persona/运行状态/世界书的内容引用 |
 | 列表 | `conversation_summary`：角色 ID、角色内编号、稳定标题、活动时间、消息数、预览、执行模式；列表 Flow 仅观察该表 |
-| 草稿 | `conversation_draft`：正文、来源、单调递增 draftSeq；普通打字不改历史或活动时间 |
+| 草稿 | `conversation_draft` 保存正文、待发提示及草稿来源，两项输入共用递增的 draftSeq，普通打字不改历史或活动时间 |
 | 消息与候选 | `conversation_turn`、`variant`：稳定身份、顺序、选中候选、正文/推理/检查点引用 |
 | 生成诊断 | `generation`、`generation_part`：计划元数据、编排消息、发送正文、未加入条目、轨迹与诊断。发送正文按内容复用。 |
 | 原生操作 | `runtime_operation`：每个操作独立存储，保留已成功的小事务及结束状态 |

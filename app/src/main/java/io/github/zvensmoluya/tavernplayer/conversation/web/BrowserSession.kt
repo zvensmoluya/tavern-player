@@ -78,6 +78,7 @@ class BrowserSession(
     private data class OpeningCover(val file: File, val path: String = "/opening-cover/${UUID.randomUUID()}")
     @Volatile private var openingCover: OpeningCover? = null
     private var sentAvatars: JsonObject? = null
+    private var sentTurnGuidance: JsonObject? = null
     private var sentSnapshot: JsonObject? = null
     private var characterProgram = initial.browserSnapshot["program"]?.let(::BrowserProgramView)
     private var preparingProgram: JsonElement? = null
@@ -249,6 +250,16 @@ class BrowserSession(
             if (sentAvatars != avatars || previous == null) {
                 put("avatars", avatars)
                 sentAvatars = avatars
+            }
+            // snapshot() 也会发给作者程序。本轮提示只随可信消息外壳的展示数据传递。
+            val guidance = buildJsonObject {
+                for (item in state.messages) if (item.message.role == MessageRole.USER && item.turnGuidance.isNotBlank()) {
+                    put(item.message.id, item.turnGuidance)
+                }
+            }
+            if (sentTurnGuidance != guidance || previous == null) {
+                put("turnGuidance", guidance)
+                sentTurnGuidance = guidance
             }
             putJsonObject("flags") {
                 put("busy", state.busy || state.anotherGenerating); put("running", state.running); put("browserGenerating", state.browserGenerating)

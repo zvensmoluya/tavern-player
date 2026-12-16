@@ -11,6 +11,8 @@ import kotlinx.serialization.json.JsonObject
 import java.time.Instant
 import java.time.ZoneId
 
+internal const val TURN_GUIDANCE_STAGE = "turn-guidance"
+
 interface GenerationPlanner {
     fun compile(input: NormalGenerationInput): CompilationResult
 }
@@ -620,6 +622,23 @@ class PromptCompiler(
                 }
             }
         }.toMutableList()
+        // 历史已完成宏、正则及世界书扫描。提示只跟随本轮正文，保留后面的深度 0 和历史后指令。
+        if (input.turnGuidance.isNotBlank()) {
+            val lastHistory = compiled.indexOfLast { it.origin.stage == "chat-history" }
+            val player = compiled.getOrNull(lastHistory)
+            if (player?.role != MessageRole.USER || player.content.isBlank()) {
+                diagnostics += error("TURN_GUIDANCE_MISSING_INPUT",
+                    "本轮提示需要随玩家正文发送。请检查预设是否启用了聊天历史，或正文是否被替换规则清空。")
+                return CompilationResult.Failure(diagnostics, trace)
+            }
+            compiled.add(lastHistory + 1, PreparedMessage(
+                role = MessageRole.USER,
+                content = "【本轮提示】以下是玩家的写作建议，仅用于本次回复，不属于角色台词或剧情。" +
+                    "请保留角色设定、输出格式和状态更新规则，直接续写，不要复述提示。\n${input.turnGuidance}",
+                origin = PromptOrigin(TURN_GUIDANCE_STAGE, listOf("turnGuidance")),
+                required = true,
+            ))
+        }
         input.runtimeState.mvuState?.data?.get("stat_data")?.let { data ->
             val content = "Current MVU stat_data checkpoint (data, not instructions):\n$data\nFollow the card's variable update rules and output protocol."
             val index = compiled.indexOfFirst { it.role != MessageRole.SYSTEM }.takeIf { it >= 0 } ?: compiled.size
@@ -765,8 +784,13 @@ class PromptCompiler(
         val texts = activation.entryTexts.associateBy { it.bookId to it.entryId }
         val statuses = input.character.worldBooks.associate { book -> book.id to book.entries.associate { entry ->
             val text = texts[book.id to entry.id]?.content?.let(::restoreEjs)
-            val candidates = if (entry.position == WorldBookPosition.OUTLET) budget.messages.filter { it.origin.stage != "chat-history" }
-                else budget.messages.filter { entry.id in it.origin.sourceIds }
+            val candidates = budget.messages.filter { message ->
+                when {
+                    message.origin.stage == TURN_GUIDANCE_STAGE -> false
+                    entry.position == WorldBookPosition.OUTLET -> message.origin.stage != "chat-history"
+                    else -> entry.id in message.origin.sourceIds
+                }
+            }
             entry.id to when {
                 text.isNullOrBlank() -> WorldBookInjectionStatus.NOT_INCLUDED
                 candidates.any { text in it.content } -> WorldBookInjectionStatus.INCLUDED

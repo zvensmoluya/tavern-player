@@ -50,7 +50,10 @@ async function open(browser, viewport, displays, options = {}) {
   await page.goto(root + '/web/index.html');
   return { page, created,
     messages: () => snapshot.messages,
-    set: async list => { snapshot = build(list); await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags }); } };
+    set: async (list, turnGuidance) => {
+      snapshot = build(list);
+      await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags, turnGuidance });
+    } };
 }
 
 // The author page runs inside parent.html, so it is the nested frame reached through its own DOM.
@@ -79,6 +82,56 @@ async function rebuilt(page, created) {
 }
 const pages = created => created.filter(item => item.kind === 'page').length;
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+test('turn guidance remains private, literal and expandable across later replies', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const user = message('Look outside.', 0, { role: 'user' });
+    const { page, created, set } = await open(browser, { width: 420, height: 700 }, [user]);
+    await page.waitForSelector('article');
+    const session = page.frame({ name: 'player_author_session' });
+    await session.evaluate(() => {
+      window.received = [];
+      window.addEventListener('message', event => window.received.push(event.data));
+    });
+    const hint = 'Private direction\n**Quietly** <img src="not-an-image"> {{user}}';
+    await set([user], { m0: hint });
+    const first = page.locator('article').first();
+    const summary = first.locator('.turn-guidance > summary');
+    await summary.waitFor();
+    assert.equal(await summary.textContent(), '本轮提示');
+    assert.equal(await first.locator('.message-segment').innerText(), 'Look outside.');
+    assert.equal(await first.locator('.message-edit').count(), 1);
+    assert.equal(await first.locator('.turn-guidance > div').isVisible(), false);
+    await summary.click();
+    assert.equal(await first.locator('.turn-guidance > div').innerText(), hint);
+    assert.equal(await first.locator('.turn-guidance img, .turn-guidance strong').count(), 0);
+
+    const reply = message('It is raining.', 1, { status: 'STREAMING' });
+    const second = message('Open the door.', 2, { role: 'user' });
+    const delta = updates => page.evaluate(data => Player.receive(data), {
+      type: 'delta', epoch, changes: {}, flags: { busy: false, running: false }, messages: [], ...updates,
+    });
+    await delta({ messages: [reply], order: ['t0', 't1'], flags: { busy: true, running: true } });
+    await page.waitForSelector('article .status');
+    assert.equal(await first.locator('.turn-guidance > div').isVisible(), true);
+    await delta({ messages: [{ ...reply, status: 'COMPLETE' }, second], order: ['t0', 't1', 't2'],
+      turnGuidance: { m0: hint, m2: 'Private continuation' } });
+    const last = page.locator('article').nth(2);
+    assert.equal(await last.locator('.message-segment').innerText(), second.display);
+    await last.locator('summary').click();
+    assert.equal(await last.locator('.turn-guidance > div').innerText(), 'Private continuation');
+    assert.equal(await first.locator('.turn-guidance > div').isVisible(), true);
+    await summary.click();
+    assert.equal(await first.locator('.turn-guidance > div').isVisible(), false);
+    assert.equal(created.length, 1);
+    await session.waitForFunction(() => window.received.some(p => p.type === 'delta' && p.order?.length === 3));
+    assert.doesNotMatch(await session.evaluate(() => JSON.stringify(window.received)), /Private|turnGuidance/);
+
+    await delta({ turnGuidance: {} });
+    await page.waitForSelector('article .turn-guidance', { state: 'detached' });
+  } finally { await browser.close(); }
+});
 
 test('history restart deltas remove the old suffix before adding a new reply', async () => {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });

@@ -482,6 +482,77 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `guidance follows its player turn across retries and reopening but never enters later requests`() = runTest {
+        val root = Files.createTempDirectory("turn-guidance").toFile()
+        val plans = mutableListOf<GenerationPlan>()
+        val firstHint = "只在本轮描写窗外的雨"
+        val nextHint = "这次让远方传来钟声"
+        val generator = FakeGenerator { connection, plan ->
+            plans += plan
+            flow {
+                if (plans.size == 1) throw IOException("offline")
+                emit(GenerationEvent.RequestPrepared(GenerationRequestMapper.map(connection, plan).preview))
+                emit(GenerationEvent.TextDelta("他抬起头。"))
+                emit(GenerationEvent.Finished("stop"))
+            }
+        }
+        try {
+            ConversationRepository(root, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher).use { repo ->
+                val game = repo.create(DemoConversationContent.character, DemoConversationContent.persona, DemoConversationContent.preset)
+                val other = repo.create(DemoConversationContent.character, DemoConversationContent.persona, DemoConversationContent.preset)
+                val vm = ChatViewModel(repository(), PromptCompiler(), generator, repo, FixedPresetSource(),
+                    projectionDispatcher = mainDispatcherRule.dispatcher)
+                vm.loadConversation(game.id)
+                vm.updateTurnGuidance(firstHint)
+                vm.send()
+                assertTrue(plans.isEmpty())
+                assertEquals(firstHint, vm.uiState.value.turnGuidance)
+                assertFalse(firstHint in vm.uiState.value.browserSnapshot.toString())
+                val body = "我轻轻推开窗。"
+                vm.updateInput(body)
+                vm.send()
+                assertTrue(vm.uiState.value.retryAvailable)
+                assertEquals("", vm.uiState.value.turnGuidance)
+                assertEquals(body, vm.uiState.value.messages.last().message.sourceText)
+                assertEquals(firstHint, vm.uiState.value.messages.last().turnGuidance)
+                vm.updateInput("我向楼下望去。")
+                vm.updateTurnGuidance(nextHint)
+                vm.retry()
+                vm.loadConversation(other.id)
+                assertEquals("", vm.uiState.value.turnGuidance)
+                vm.loadConversation(game.id)
+                val restored = vm.uiState.value.messages.single { it.message.role == MessageRole.USER }
+                assertEquals(body, restored.displayContent)
+                assertEquals(firstHint, restored.turnGuidance)
+                assertFalse(firstHint in vm.uiState.value.browserSnapshot.toString())
+                assertFalse(nextHint in vm.uiState.value.browserSnapshot.toString())
+                vm.regenerate()
+                assertEquals(nextHint, vm.uiState.value.turnGuidance)
+                assertEquals("我向楼下望去。", vm.uiState.value.input)
+                vm.send()
+                vm.updateInput("我转身离开。")
+                vm.send()
+                assertEquals(5, plans.size)
+                for (protocol in ModelProtocol.entries) {
+                    plans.forEachIndexed { index, plan ->
+                        val preview = GenerationRequestMapper.map(connection().copy(protocol = protocol), plan).preview
+                        val sent = listOfNotNull(preview.systemInstruction) + preview.messages.map { it.content }
+                        val label = "$protocol request $index"
+                        assertEquals(label, index <= 2, sent.any { firstHint in it })
+                        assertEquals(label, index == 3, sent.any { nextHint in it })
+                        assertEquals(label, if (index < 4) 1 else 0, preview.captureText(plan).count { it.title == "本轮提示" })
+                    }
+                }
+                val saved = requireNotNull(repo.get(game.id))
+                assertEquals(listOf(firstHint, nextHint, ""), saved.turns.filter { it.role == MessageRole.USER }.map { it.selected.turnGuidance })
+                assertTrue(saved.promptMessages().none { firstHint in it.content || nextHint in it.content })
+                assertEquals("", saved.draftGuidance)
+                androidx.lifecycle.ViewModelStore().apply { put("test", vm); clear() }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
     fun `switching immediately after editing preserves each conversation draft on disk`() = runTest {
         val directory = Files.createTempDirectory("conversation-draft-switch").toFile()
         try {
@@ -549,6 +620,7 @@ class ChatViewModelTest {
             vm.send()
             assertTrue(vm.uiState.value.running)
             vm.updateInput("下一句")
+            vm.updateTurnGuidance("下一句的提示")
             assertEquals(first.id, vm.replies.generatingId.value)
             vm.loadConversation(second.id)
             assertEquals(second.id, vm.uiState.value.conversationId)
@@ -577,6 +649,7 @@ class ChatViewModelTest {
             assertEquals(PersistedMessageStatus.COMPLETE, saved.status)
             assertEquals("上半句下半句", saved.message.sourceText)
             assertEquals("下一句", conversations.get(first.id)!!.draft)
+            assertEquals("下一句的提示", conversations.get(first.id)!!.draftGuidance)
             vm.loadConversation(first.id)
             assertEquals("上半句下半句", vm.uiState.value.messages.last().message.content)
             assertEquals(setOf(first.id), vm.replies.replyEntries.value.keys)
@@ -1173,12 +1246,15 @@ class ChatViewModelTest {
                 val boundary = vm.uiState.value.messages.last()
                 vm.updateInput("{{setvar::key::owned}}我拿到了钥匙"); vm.send()
                 vm.updateInput("原来的草稿")
+                vm.updateTurnGuidance("原来的本轮提示")
                 vm.branchFromMessage(boundary.message.id)
                 val child = requireNotNull(vm.uiState.value.conversationId)
                 assertNotEquals(original.id, child)
                 val fork = repo.get(child)!!
                 assertFalse(fork.runtimeState.localVariables.containsKey("key"))
                 assertEquals("", fork.draft)
+                assertEquals("", fork.draftGuidance)
+                assertEquals("原来的本轮提示", repo.get(original.id)!!.draftGuidance)
                 assertEquals("原来的草稿", repo.get(original.id)!!.draft)
                 assertEquals(5, repo.get(original.id)!!.turns.size)
                 assertEquals("门外有人", repo.store.dao.summary(child)!!.displayTitle("角色"))

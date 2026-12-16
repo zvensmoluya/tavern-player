@@ -40,6 +40,9 @@ button, #messages > article > header, #actions, #notice, #toast, .status, .runti
 }
 /* Embedded documents need an allocated viewport regardless of their intrinsic width. */
 #messages > article[data-role="user"]:has(iframe) { width: 100%; }
+#messages > article > .turn-guidance { font-family: system-ui, sans-serif; }
+.turn-guidance > summary { padding: 6px 0; touch-action: manipulation; }
+.turn-guidance > div { white-space: pre-wrap; color: var(--ink); }
 #messages > article > header {
   display: flex;
   align-items: center;

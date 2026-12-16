@@ -277,6 +277,14 @@ class ReadingExportAndroidTest {
 
 @RunWith(AndroidJUnit4::class)
 class ReadingPreviewAndroidTest {
+    @Test fun playerGuidanceStaysOutOfExportedText() = runBlocking {
+        val player = ChatMessageState(ConversationMessage("1", MessageRole.USER, "我抬头看着他。", "旅人"),
+            turnGuidance = "本轮请用短句")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val book = prepareReadingBook(context, "测试", "角色", listOf(player))
+        assertEquals("旅人\n我抬头看着他。", book.plainText())
+    }
+
     @Test fun recentReaderPageKeepsTheSameStoryAsEarlierMessages() = runBlocking {
         val messages = List(95) { index ->
             if (index % 2 == 1) return@List ChatMessageState(ConversationMessage("$index", MessageRole.USER, "谁？", "旅人"))

@@ -67,9 +67,16 @@ internal val conversationBranchMigration = object : Migration(2, 3) {
     }
 }
 
+internal val conversationGuidanceMigration = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE conversation_draft ADD COLUMN guidance TEXT NOT NULL DEFAULT ''")
+    }
+}
+
 @Entity(tableName = "conversation_draft", foreignKeys = [ForeignKey(entity = HeadRow::class,
     parentColumns = ["id"], childColumns = ["id"], onDelete = ForeignKey.CASCADE)])
-data class DraftRow(@PrimaryKey val id: String, val seq: Long, val text: String, val choice: String?, val nativeOrigin: String?)
+data class DraftRow(@PrimaryKey val id: String, val seq: Long, val text: String, val choice: String?, val nativeOrigin: String?,
+    @ColumnInfo(defaultValue = "''") val guidance: String = "")
 
 @Entity(tableName = "conversation_turn", indices = [Index(value = ["conversationId", "position"])],
     foreignKeys = [ForeignKey(entity = HeadRow::class, parentColumns = ["id"], childColumns = ["conversationId"], onDelete = ForeignKey.CASCADE)])
@@ -174,5 +181,5 @@ interface ConversationDao {
 
 @Database(entities = [HeadRow::class, ConversationSummary::class, DraftRow::class, TurnRow::class, VariantRow::class,
     BlobRow::class, PlanRow::class, PlanPartRow::class, OperationRow::class, StreamRow::class, ChunkRow::class, ImportRow::class],
-    version = 3, exportSchema = true)
+    version = 4, exportSchema = true)
 abstract class ConversationDatabase : RoomDatabase() { abstract fun conversations(): ConversationDao }
