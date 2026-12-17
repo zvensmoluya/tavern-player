@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -30,6 +31,7 @@ data class GeminiInteractionsRequest(
     val thinkingLevel: String? = null,
     val previousInteractionId: String? = null,
     val store: Boolean? = null,
+    val stopSequences: List<String> = emptyList(),
 )
 
 data class GeminiInteractionsUsage(
@@ -172,9 +174,10 @@ private fun GeminiInteractionsRequest.toJson(): JsonObject = buildJsonObject {
         }
     })
     systemInstruction?.let { put("system_instruction", it) }
-    if (maxOutputTokens != null || seed != null || thinkingLevel != null) {
+    if (maxOutputTokens != null || seed != null || thinkingLevel != null || stopSequences.isNotEmpty()) {
         put("generation_config", buildJsonObject {
             maxOutputTokens?.let { put("max_output_tokens", it) }
+            if (stopSequences.isNotEmpty()) put("stop_sequences", buildJsonArray { stopSequences.forEach { add(it) } })
             seed?.let { put("seed", it) }
             thinkingLevel?.let { put("thinking_level", it) }
         })

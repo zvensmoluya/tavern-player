@@ -6,6 +6,9 @@ import io.github.zvensmoluya.tavernplayer.conversation.mvu.MvuMessageResult
 import io.github.zvensmoluya.tavernplayer.conversation.mvu.MvuConversationRuntime
 import io.github.zvensmoluya.tavernplayer.conversation.ejs.QuickJsEjsRuntime
 import io.github.zvensmoluya.modelgateway.GatewayException
+import io.github.zvensmoluya.modelgateway.ModelProtocol
+import io.github.zvensmoluya.tavernplayer.connections.ConnectionTemplates
+import io.github.zvensmoluya.tavernplayer.connections.isOpenRouter
 import io.github.zvensmoluya.tavernplayer.connections.ConnectionRepository
 import io.github.zvensmoluya.tavernplayer.connections.CredentialStatus
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
@@ -1006,7 +1009,9 @@ class ConversationSession(
                 modelId = connection.selectedModel, modelContextTokens = limits.contextTokens?.toIntSafe(),
                 modelOutputTokens = limits.outputTokens?.toIntSafe(),
             ))
-            val compiled = withContext(projectionDispatcher) { ejsRuntime.compile(compiler, compileInput, mutableMapOf()) }
+            val compiled = withContext(projectionDispatcher) {
+                ejsRuntime.compile(compiler, compileInput.withEntryConditions(connection, "quiet"), mutableMapOf())
+            }
             when (compiled) {
                 is CompilationResult.Success -> compiled.plan
                 is CompilationResult.Failure -> error(compiled.diagnostics.firstOrNull { it.severity == DiagnosticSeverity.ERROR }?.message ?: "辅助生成编排失败")
@@ -1099,6 +1104,25 @@ class ConversationSession(
         }
     }
 
+    private suspend fun NormalGenerationInput.withEntryConditions(connection: StoredConnection, type: String): NormalGenerationInput {
+        if (preset.prompts.none { it.spresetConditionEnabled }) return this
+        val source = when (connection.protocol) {
+            ModelProtocol.ANTHROPIC_MESSAGES -> "claude"
+            ModelProtocol.GEMINI_INTERACTIONS, ModelProtocol.GEMINI_GENERATE_CONTENT ->
+                if (connection.templateId == ConnectionTemplates.vertexExpress.id) "vertexai" else "makersuite"
+            ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES -> {
+                val host = runCatching { java.net.URI(connection.streamEndpoint).host }.getOrNull()
+                when {
+                    connection.isOpenRouter || host == "openrouter.ai" -> "openrouter"
+                    host == "api.deepseek.com" -> "deepseek"
+                    host == "api.openai.com" -> "openai"
+                    else -> "custom"
+                }
+            }
+        }
+        return copy(spresetDecisions = QuickJsSPresetConditions().evaluate(this, source, type))
+    }
+
     private suspend fun generate(
         connection: StoredConnection,
         generationId: String,
@@ -1123,7 +1147,7 @@ class ConversationSession(
         val modelTokenLimits = connection.effectiveTokenLimits()
         val priorRuntime = record.runtimeState
         val lastVisibleTurn = record.turns.lastOrNull()
-        val baseInput = globalBooks.apply(NormalGenerationInput(
+        val generationInput = globalBooks.apply(NormalGenerationInput(
             character = record.character,
             worldBookState = record.worldBookState,
             persona = record.persona,
@@ -1145,6 +1169,8 @@ class ConversationSession(
             evaluationInstant = evaluationInstant,
             evaluationZoneId = evaluationZoneId,
         ))
+        // One decision per generation, including EJS passes and provider-driven re-clips.
+        val baseInput = generationInput.withEntryConditions(connection, generationInput.runtimeState.lastGenerationType)
         var localInputLimit: Int? = null
         val validationDiagnostics = mutableListOf<CompilationDiagnostic>()
         val validationTrace = mutableListOf<CompilationTraceEntry>()

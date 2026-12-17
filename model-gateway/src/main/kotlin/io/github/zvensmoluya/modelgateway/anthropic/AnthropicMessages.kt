@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -49,6 +50,7 @@ data class AnthropicMessagesRequest(
     val temperature: Double? = null,
     val topP: Double? = null,
     val topK: Int? = null,
+    val stopSequences: List<String> = emptyList(),
 )
 
 data class AnthropicUsage(
@@ -238,6 +240,7 @@ private fun AnthropicMessagesRequest.toJson(): JsonObject = buildJsonObject {
     }
     temperature?.let { put("temperature", it) }
     topP?.let { put("top_p", it) }
+    if (stopSequences.isNotEmpty()) put("stop_sequences", buildJsonArray { stopSequences.forEach { add(it) } })
     topK?.let { put("top_k", it) }
 }
 

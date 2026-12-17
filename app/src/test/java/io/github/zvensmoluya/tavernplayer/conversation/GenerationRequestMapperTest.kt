@@ -21,6 +21,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GenerationRequestMapperTest {
+    @Test fun `stop sequences follow provider support and report limits`() {
+        val stops = List(6) { "end$it" }
+        val plan = plan().copy(stopStrings = stops)
+        val chat = GenerationRequestMapper.map(connection(ModelProtocol.OPENAI_CHAT_COMPLETIONS, "gpt-4o"), plan)
+            as PreparedGenerationRequest.Chat
+        assertEquals(stops.take(4), chat.request.stopSequences)
+        assertTrue(chat.preview.omittedPresetControls.any { it.control == "stop" })
+        val unsupported = GenerationRequestMapper.map(connection(ModelProtocol.OPENAI_CHAT_COMPLETIONS, "o4-mini"), plan)
+            as PreparedGenerationRequest.Chat
+        assertTrue(unsupported.request.stopSequences.isEmpty())
+        val gemini = GenerationRequestMapper.map(connection(ModelProtocol.GEMINI_GENERATE_CONTENT), plan)
+            as PreparedGenerationRequest.GenerateContent
+        assertEquals(stops.take(5), gemini.request.stopSequences)
+        val responses = GenerationRequestMapper.map(connection(ModelProtocol.OPENAI_RESPONSES), plan)
+        assertTrue(responses.preview.omittedPresetControls.any { it.control == "stop" })
+        for (protocol in ModelProtocol.entries) {
+            val preview = GenerationRequestMapper.map(connection(protocol), plan.copy(stopStrings = emptyList())).preview
+            assertFalse("stop" in preview.appliedPresetControls || preview.omittedPresetControls.any { it.control == "stop" })
+        }
+    }
+
     @Test fun `request reader preserves every adapters mapped text and source order`() {
         for (protocol in ModelProtocol.entries) {
             val initial = plan(prefill = "预填", reasoningAdapter = protocol.name)

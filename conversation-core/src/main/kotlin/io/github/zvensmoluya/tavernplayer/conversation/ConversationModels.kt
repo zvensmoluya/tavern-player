@@ -225,6 +225,7 @@ data class NormalGenerationInput(
     val chatRangeResolutionPass: Int = 0,
     val ejsRenderer: (EjsTemplateRequest) -> String = { throw EjsRenderRequired(it) },
     val turnGuidance: String = "",
+    val spresetDecisions: SPresetEntryDecisions = SPresetEntryDecisions(),
 )
 
 @Serializable
@@ -300,6 +301,7 @@ data class GenerationPlan(
     @Transient val nativeAdaptation: NativeAdaptation? = null,
     /** Room retained the three detail lists for this variant. The in-memory lists are unloaded. */
     @Transient val deferredPartsVariantId: String? = null,
+    val stopStrings: List<String> = emptyList(),
 )
 
 @Serializable

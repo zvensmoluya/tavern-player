@@ -77,6 +77,27 @@ Preset 编辑与仓库行为：
 
 Prompt 文本与兼容字段、Preset 名称 / 控制格式 / 结构 marker、模型请求参数分别位于独立次级页面。请求参数可逐项开启或关闭；关闭时保留本地值，但从兼容 Provider 请求和 ST 导出中移除。切换 Provider 不反向修改 Preset，Provider 协议必填值由播放器的安全预算补齐并进入诊断。
 
+### SPreset 预设增强
+
+Player 从预设快照读取配置，导入时不执行脚本，无需安装社区加载器。行为对照来自 2026-12-17 查阅的脚本（加载器 SHA-256 前缀 `0e8d40e3`，远端实现 ETag `6af2c142-46dc3`）及本地中性样本。范围限于以下功能。
+
+| 输入 | Player 行为 |
+| --- | --- |
+| `extensions.SPreset` | 使用当前对象。字段缺失时才读取 `SPresetSettings` 提示词正文中的 JSON。该提示词和 `regexes-bindings` 是配置，不发送给模型。导入时把 `role=model` 归为 assistant。 |
+| 预设正则 | 非空 `extensions.regex_scripts` 优先，缺少此字段时兼容顶层 `regex_scripts`。原生列表为空时取 `RegexBinding.regexes` 或旧 `regexes-bindings`，补入 `prompt_order[1].xiaobai_ext.regexBindings.scripts` 中未出现的 ID。导出使用原生列表，删除全部规则时一并清空旧副本。旧库加载时保护从非空原生列表主动删空的记录。 |
+| `MacroNest` | 对提示词按闭合顺序从内向外求值。内层返回值直接作为外层参数，结果中的花括号按字面量保留。沿用 Player 支持的宏、32 层和 1 MiB 限额。 |
+| `spreset_condition_enabled` | 在主生成、重新生成、使用预设的网页辅助生成开始时，分别以 `normal`、`regenerate`、`quiet` 求值 `spreset_condition_script`。布尔值只覆盖本轮 order 开关，原有触发类型仍生效。EJS 补算、上下文和 Provider 重裁剪复用该决定。 |
+| `ChatSquash` | 支持全消息或仅历史、按标签启用和移除标签、角色映射、连续同角色前后缀、字面量或正则分隔、重分段和常用 Clewd 空白指令及内联替换。沿用 JVM 正则语义，不能保证覆盖全部 JS 正则。 |
+| `enable_stop_string` | 合并和停止开关均开启时，纯文本或 JSON 字符串列表按原序去重。即使本轮未命中合并标签也生效。Chat Completions 取前 4 个，Gemini GenerateContent 取前 5 个，Anthropic Messages 和 Gemini Interactions 传递列表。Responses 及匹配 o3、o4 的 Chat 模型省略。裁减和省略写入请求诊断。 |
+
+条目条件在独立 QuickJS 实例中执行，支持返回布尔值的同步或异步函数。只提供 `model`、`source`、`type`、当前 `entry`、`provider` 摘要以及 `chat` 中的 name、mes、is_user、is_system。来源按连接协议和已知服务判断，未知 OpenAI 兼容地址归入 custom。每条最多 250 ms、32 MiB 堆、1 MiB 栈，输入最多 2,097,152 个 UTF-16 代码单元，整批时间预算 2 s。没有宿主桥、网络、凭据或页面环境。异常、超时和非布尔结果只停用该条，诊断不回显异常正文。
+
+消息重组只改本次发送投影。保留本轮提示、强制世界书内容、状态消息、具名消息和推理签名的边界。合并使用有界执行器，超时、分段失败或结果为空时回退原消息并记录诊断。预算按重组后的正文核算，仍按原来源裁剪。前后缀宏只提交最终成功的那次变量和随机数进度。
+
+工具绑定、结构化消息注入、强制后处理、合并后脚本、最终请求和输出处理脚本保留配置，导入发现已启用的功能时提示限制。未接入日志采集、上传或远程更新。
+
+回归入口为 `SPresetTest`、`PresetRepositoryTest`、`SPresetCompilationTest`、`SPresetChatSquashTest`、`QuickJsSPresetConditionsTest`、`GenerationRequestMapperTest` 和 `ProtocolClientsTest`。本地样本测试按 SHA-256 识别四份预设，缺少素材时跳过。功能开关、异常和实际请求字段由独立夹具覆盖。
+
 ## 全局 World Book
 
 接入与验证记录见[全局世界书](archive/global-world-books-20260915.md)。

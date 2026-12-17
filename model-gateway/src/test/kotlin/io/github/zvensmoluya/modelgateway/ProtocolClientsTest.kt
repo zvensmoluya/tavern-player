@@ -156,6 +156,7 @@ class ProtocolClientsTest {
             val events = gateway.chatCompletions.stream(
                 test.target(ModelProtocol.OPENAI_CHAT_COMPLETIONS, "/v1/chat/completions"),
                 ChatCompletionsRequest(
+                    stopSequences = listOf("END", "\nUser:"),
                     model = "chat-model",
                     messages = listOf(
                         ChatMessage(ChatRole.SYSTEM, "system"),
@@ -181,6 +182,7 @@ class ProtocolClientsTest {
             val body = Json.parseToJsonElement(requireNotNull(test.server.takeRequest().body).utf8()).jsonObject
             assertEquals("true", body["stream"].toString())
             assertTrue(body.containsKey("max_completion_tokens"))
+            assertEquals("""["END","\nUser:"]""", body["stop"].toString())
             assertFalse(body.containsKey("max_tokens"))
             assertEquals("1", body["n"].toString())
             assertEquals("42", body["seed"].toString())
@@ -218,6 +220,7 @@ class ProtocolClientsTest {
             val events = gateway.anthropicMessages.stream(
                 test.target(ModelProtocol.ANTHROPIC_MESSAGES, "/v1/messages", AuthScheme.X_API_KEY),
                 AnthropicMessagesRequest(
+                    stopSequences = listOf("END"),
                     model = "claude-test",
                     system = "system",
                     messages = listOf(AnthropicMessage(AnthropicRole.USER, "hi")),
@@ -243,6 +246,7 @@ class ProtocolClientsTest {
             assertEquals("\"adaptive\"", body["thinking"]!!.jsonObject["type"].toString())
             assertEquals("\"high\"", body["output_config"]!!.jsonObject["effort"].toString())
             assertEquals("40", body["top_k"].toString())
+            assertEquals("""["END"]""", body["stop_sequences"].toString())
         }
     }
 
@@ -275,6 +279,7 @@ class ProtocolClientsTest {
             val events = gateway.geminiInteractions.stream(
                 test.target(ModelProtocol.GEMINI_INTERACTIONS, "/v1beta/interactions", AuthScheme.X_GOOG_API_KEY),
                 GeminiInteractionsRequest(
+                    stopSequences = listOf("END"),
                     model = "gemini-test",
                     input = listOf(
                         GeminiInteractionInputStep.UserInput("hi"),
@@ -299,6 +304,7 @@ class ProtocolClientsTest {
             assertEquals("test-secret", request.headers["x-goog-api-key"])
             val body = Json.parseToJsonElement(requireNotNull(request.body).utf8()).jsonObject
             assertTrue(body.containsKey("generation_config"))
+            assertEquals("""["END"]""", body["generation_config"]!!.jsonObject["stop_sequences"].toString())
             assertEquals("false", body["store"].toString())
             assertEquals("7", body["generation_config"]!!.jsonObject["seed"].toString())
             assertEquals("\"high\"", body["generation_config"]!!.jsonObject["thinking_level"].toString())
@@ -327,6 +333,7 @@ class ProtocolClientsTest {
             val events = gateway.geminiGenerateContent.stream(
                 target,
                 GeminiGenerateContentRequest(
+                    stopSequences = listOf("END"),
                     model = "models/gemini-test",
                     contents = listOf(GeminiContent(GeminiContentRole.USER, "hi", "old-sig")),
                     systemInstruction = "system",
@@ -353,6 +360,7 @@ class ProtocolClientsTest {
             val body = Json.parseToJsonElement(requireNotNull(request.body).utf8()).jsonObject
             val config = body["generationConfig"]!!.jsonObject
             assertFalse(body.containsKey("store"))
+            assertEquals("""["END"]""", body["generationConfig"]!!.jsonObject["stopSequences"].toString())
             assertEquals("0.7", config["temperature"].toString())
             assertEquals("32", config["topK"].toString())
             assertEquals("9", config["seed"].toString())

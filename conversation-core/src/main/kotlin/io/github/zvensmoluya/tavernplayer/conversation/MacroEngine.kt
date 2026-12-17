@@ -93,6 +93,48 @@ class MacroTransaction(
 }
 
 class MacroEngine {
+    /** SPreset consumes closing delimiters in source order. Returned braces stay literal. */
+    internal fun evaluateNestedPrompt(
+        text: String,
+        context: MacroContext,
+        transaction: MacroTransaction,
+    ): MacroEvaluation {
+        if ("{{" !in text) return evaluate(text, context, transaction)
+        val diagnostics = mutableListOf<CompilationDiagnostic>()
+        val buffer = StringBuilder()
+        val openings = ArrayDeque<Int>()
+        var cursor = 0
+        while (cursor < text.length) {
+            when {
+                text.startsWith("{{", cursor) -> {
+                    if (openings.size == MAX_DEPTH) {
+                        diagnostics += warning("MACRO_DEPTH_LIMIT", "Macro 嵌套超过 $MAX_DEPTH 层，剩余内容保持原文")
+                        buffer.append(text, cursor, minOf(text.length, cursor + MAX_OUTPUT_CHARS - buffer.length))
+                        break
+                    }
+                    openings.addLast(buffer.length)
+                    buffer.append("{{")
+                    cursor += 2
+                }
+                openings.isNotEmpty() && text.startsWith("}}", cursor) -> {
+                    val start = openings.removeLast()
+                    val body = buffer.substring(start + 2)
+                    buffer.setLength(start)
+                    val value = resolveToken(body.trim(), "{{$body}}", context, transaction, diagnostics, 0, resolvedArgs = true)
+                    buffer.append(value, 0, minOf(value.length, MAX_OUTPUT_CHARS + 1 - buffer.length))
+                    cursor += 2
+                }
+                else -> buffer.append(text[cursor++])
+            }
+            if (buffer.length > MAX_OUTPUT_CHARS) {
+                diagnostics += warning("MACRO_OUTPUT_LIMIT", "Macro 展开结果超过 1 MiB，已截断")
+                buffer.setLength(MAX_OUTPUT_CHARS)
+                break
+            }
+        }
+        return MacroEvaluation(buffer.toString(), diagnostics.distinctBy { it.code to it.sourceId })
+    }
+
     fun evaluate(
         text: String,
         context: MacroContext,
@@ -259,13 +301,14 @@ class MacroEngine {
         transaction: MacroTransaction,
         diagnostics: MutableList<CompilationDiagnostic>,
         depth: Int,
+        resolvedArgs: Boolean = false,
     ): String {
         val parsed = parseMacroToken(token)
         val rawName = parsed.name.lowercase(Locale.ROOT)
         val name = MACRO_ALIASES[rawName] ?: rawName
         val legacyArgument = parsed.legacyArgument
         val rawArgs = parsed.arguments
-        val args = rawArgs.map { resolveDocument(it, context, transaction, diagnostics, depth + 1) }
+        val args = if (resolvedArgs) rawArgs else rawArgs.map { resolveDocument(it, context, transaction, diagnostics, depth + 1) }
 
         if (name in setOf("get_message_variable", "format_message_variable") && args.size == 1 &&
             (args[0] == "stat_data" || args[0].startsWith("stat_data.") || args[0].startsWith("stat_data[")) && context.legacyStateJson != null) {

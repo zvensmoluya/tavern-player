@@ -159,6 +159,7 @@ class ContextBudgeter(
     internal fun budgetCompiled(
         messages: List<BudgetMessage>,
         input: NormalGenerationInput,
+        project: ((List<PreparedMessage>) -> List<PreparedMessage>)? = null,
     ): TokenBudgetResult {
         val contextLimit = contextLimit(input)
         val outputTokens = outputLimit(input)
@@ -209,15 +210,21 @@ class ContextBudgeter(
                 },
             )
         }
-        val parts = accounting.countParts(working, input.modelId)
-        val costs = parts?.messages?.toMutableList()
-        var count = parts?.total() ?: accounting.count(working, input.modelId)
-        var verified = parts == null
+        // Keep the original cut points even if the wire request collapses to a single message.
+        // A transformed request is not additive. Verify the actual projection after trimming.
+        fun recount() = accounting.count(project?.invoke(working.toList()) ?: working, input.modelId)
+        val parts = if (project == null) accounting.countParts(working, input.modelId) else null
+        var count = parts?.total() ?: recount()
+        // For very long histories, estimate the first batch of removals using the unmerged
+        // message costs. Only a full recount of the transformed request can end selection.
+        val estimates = if (project != null && count.tokens > inputLimit) accounting.countParts(working, input.modelId) else parts
+        val costs = estimates?.messages?.toMutableList()
+        var verified = costs == null
 
         while (true) {
             if (count.tokens <= inputLimit) {
                 if (verified) break
-                count = accounting.count(working, input.modelId)
+                count = recount()
                 verified = true
                 if (count.tokens <= inputLimit) break
             }
@@ -237,16 +244,16 @@ class ContextBudgeter(
                 working[removableIndex] = retained
                 candidates[removableIndex] = BudgetMessage(retained)
                 // 替换后原消息成本失效，重新核算含分隔符和消息开销的完整请求。
-                count = accounting.count(working, input.modelId)
+                count = recount()
                 verified = true
             } else {
                 working.removeAt(removableIndex)
                 candidates.removeAt(removableIndex)
                 count = if (costs != null && !verified) count.copy(tokens = count.tokens - costs.removeAt(removableIndex))
-                    else accounting.count(working, input.modelId)
+                    else recount()
             }
         }
-        if (!verified) count = accounting.count(working, input.modelId)
+        if (!verified) count = recount()
 
         val report = TokenAccountingReport(
             inputTokens = count.tokens,

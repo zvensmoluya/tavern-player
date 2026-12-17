@@ -332,14 +332,22 @@ class PromptCompiler(
         compilePrompts(input.copy(character = input.worldBookState.applyCharacterSettings(input.character)))
 
     private fun compilePrompts(input: NormalGenerationInput): CompilationResult {
-        val diagnostics = mutableListOf<CompilationDiagnostic>()
+        val diagnostics = input.spresetDecisions.diagnostics.toMutableList()
         val trace = mutableListOf<CompilationTraceEntry>()
         val definitions = validatePreset(input.preset, diagnostics)
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
 
+        val enabledIds = input.preset.promptOrder.filter { entry ->
+            if (definitions[entry.identifier]?.spresetConditionEnabled != true) return@filter entry.enabled
+            val enabled = input.spresetDecisions.enabled[entry.identifier]
+            if (enabled == null) diagnostics += warning("SPRESET_CONDITION_MISSING", "未取得本轮条件结果，已跳过该条目", entry.identifier)
+            trace += trace("spreset-condition", entry.identifier, "enabled=${enabled == true}")
+            enabled == true
+        }.mapTo(mutableSetOf()) { it.identifier }
         val ordered = orderPrompts(
             input.preset,
             definitions,
+            enabledIds,
             input.runtimeState.lastGenerationType,
             diagnostics,
             trace,
@@ -523,10 +531,6 @@ class PromptCompiler(
         val macroContext = baseContext.copy(outlets = outlets)
 
         val resolved = mutableListOf<ResolvedPrompt>()
-        val enabledIds = input.preset.promptOrder.asSequence()
-            .filter { it.enabled }
-            .map { it.identifier }
-            .toSet()
         ordered.forEach { prompt ->
             when (prompt.identifier) {
                 DIALOGUE_EXAMPLES_MARKER, CHAT_HISTORY_MARKER -> {
@@ -725,8 +729,10 @@ class PromptCompiler(
             if (parts == null) BudgetMessage(prepare(message))
             else mergeMessages(parts.map { BudgetMessage(prepare(it)) }, depth = true)
         }
+        val squash = input.preset.sPreset.chatSquash
+        val shouldSquash = squash.enabled && SPresetChatSquash.matches(prepared.map { it.full }, squash)
         val preparedForTransport = if (input.preset.controlSettings.squashSystemMessages)
-            squashSystemMessages(prepared, trace) else prepared
+            squashSystemMessages(prepared, trace, shouldSquash) else prepared
         val prefill = restoreContent(expand(
             input.preset.controlSettings.assistantPrefill,
             ASSISTANT_PREFILL_SOURCE,
@@ -736,7 +742,27 @@ class PromptCompiler(
         ))
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
 
-        val budget = contextBudgeter.budgetCompiled(preparedForTransport, input)
+        val projectionDiagnostics = mutableListOf<CompilationDiagnostic>()
+        var projected: List<PreparedMessage>? = null
+        var projectionState: MacroTransaction? = null
+        fun project(messages: List<PreparedMessage>): List<PreparedMessage> {
+            if (projectionDiagnostics.any { it.code == "SPRESET_CHAT_SQUASH_SKIPPED" }) {
+                projected = messages
+                return messages
+            }
+            // Budget probes must not advance the final variable/random state.
+            projectionDiagnostics.clear()
+            val probe = transaction.fork()
+            val output = SPresetChatSquash.apply(messages, squash, projectionDiagnostics) {
+                expand(it, "spreset-affix", macroContext, probe, projectionDiagnostics)
+            }
+            projected = output
+            projectionState = probe.takeUnless { output === messages }
+            return output
+        }
+        val budget = contextBudgeter.budgetCompiled(preparedForTransport, input, if (shouldSquash) ::project else null)
+        val messages = projected ?: budget.messages
+        diagnostics += projectionDiagnostics
         diagnostics += budget.diagnostics
         trace += budget.trace
         val firstIncludedMessageId = input.history.indexOfFirst { historyMessage ->
@@ -772,7 +798,11 @@ class PromptCompiler(
             diagnostics += it
             return CompilationResult.Failure(diagnostics, trace)
         }
-        budget.messages.forEach { message ->
+        projectionState?.let {
+            transaction.commitFrom(it)
+            trace += CompilationTraceEntry("spreset-chat-squash", emptyList(), "${budget.messages.size} -> ${messages.size}")
+        }
+        messages.forEach { message ->
             trace += CompilationTraceEntry(
                 stage = "final-message",
                 sourceIds = message.origin.sourceIds,
@@ -789,7 +819,7 @@ class PromptCompiler(
         val texts = activation.entryTexts.associateBy { it.bookId to it.entryId }
         val statuses = input.character.worldBooks.associate { book -> book.id to book.entries.associate { entry ->
             val text = texts[book.id to entry.id]?.content?.let(::restoreEjs)
-            val candidates = budget.messages.filter { message ->
+            val candidates = messages.filter { message ->
                 when {
                     message.origin.stage == TURN_GUIDANCE_STAGE -> false
                     entry.position == WorldBookPosition.OUTLET -> message.origin.stage != "chat-history"
@@ -805,7 +835,7 @@ class PromptCompiler(
         } }
         return CompilationResult.Success(
             GenerationPlan(
-                messages = budget.messages,
+                messages = messages,
                 maxOutputTokens = budget.report.reservedOutputTokens,
                 declaredContextTokens = budget.report.contextLimit,
                 assistantPrefill = prefill,
@@ -813,6 +843,7 @@ class PromptCompiler(
                 presetName = input.preset.name,
                 presetContentSha256 = input.preset.contentSha256,
                 generationSettings = input.preset.generationSettings.copy(),
+                stopStrings = input.preset.sPreset.stopStrings,
                 diagnostics = diagnostics.distinctBy { Triple(it.code, it.sourceId, it.message) },
                 trace = trace.map { it.copy(content = it.content?.let(::restoreContent)) },
                 runtimeState = nextRuntime,
@@ -973,12 +1004,17 @@ class PromptCompiler(
     private fun orderPrompts(
         preset: Preset,
         definitions: Map<String, PromptDefinition>,
+        enabledIds: Set<String>,
         lastGenerationType: String,
         diagnostics: MutableList<CompilationDiagnostic>,
         trace: MutableList<CompilationTraceEntry>,
     ): List<PromptDefinition> = buildList {
         preset.promptOrder.forEach { entry ->
             val prompt = definitions[entry.identifier]
+            if (prompt?.isSPresetMetadata == true) {
+                trace += trace("prompt-order", entry.identifier, "SPreset metadata skipped")
+                return@forEach
+            }
             if (prompt == null) {
                 diagnostics += warning(
                     "MISSING_PROMPT_DEFINITION_SKIPPED",
@@ -996,7 +1032,7 @@ class PromptCompiler(
                 else -> PresetGenerationTrigger.NORMAL
             }
             val triggered = trigger in prompt.triggers
-            if (entry.enabled && triggered) {
+            if (entry.identifier in enabledIds && triggered) {
                 add(prompt)
                 trace += trace("prompt-order", prompt.identifier, "included")
             } else if (prompt.identifier == MAIN_MARKER) {
@@ -1043,11 +1079,12 @@ class PromptCompiler(
         }
         var candidate = dynamic
         var expansionContext = context
+        val nested = input.preset.sPreset.macroNest
         if (
             prompt.identifier == MAIN_MARKER && prompt.identifier in enabledIds &&
             input.character.systemPrompt.isNotBlank() && !prompt.forbidOverrides
         ) {
-            val original = expand(prompt.content, prompt.identifier, context, transaction, diagnostics)
+            val original = expand(prompt.content, prompt.identifier, context, transaction, diagnostics, nested)
             candidate = input.character.systemPrompt
             expansionContext = context.copy(original = original)
             trace += trace("character-override", prompt.identifier, "main overridden by Character Snapshot")
@@ -1055,12 +1092,12 @@ class PromptCompiler(
             prompt.identifier == JAILBREAK_MARKER && prompt.identifier in enabledIds &&
             input.character.postHistoryInstructions.isNotBlank() && !prompt.forbidOverrides
         ) {
-            val original = expand(prompt.content, prompt.identifier, context, transaction, diagnostics)
+            val original = expand(prompt.content, prompt.identifier, context, transaction, diagnostics, nested)
             candidate = input.character.postHistoryInstructions
             expansionContext = context.copy(original = original)
             trace += trace("character-override", prompt.identifier, "post-history instruction applied")
         }
-        val content = expand(candidate, prompt.identifier, expansionContext, transaction, diagnostics)
+        val content = expand(candidate, prompt.identifier, expansionContext, transaction, diagnostics, nested)
         val entryIds = when (prompt.identifier) {
             WORLD_INFO_BEFORE_MARKER -> world.filter { it.position == WorldBookPosition.BEFORE_CHARACTER && !it.literal }.flatMap(WorldBookInjection::entryIds)
             WORLD_INFO_AFTER_MARKER -> world.filter { it.position == WorldBookPosition.AFTER_CHARACTER }.flatMap(WorldBookInjection::entryIds)
@@ -1225,12 +1262,18 @@ class PromptCompiler(
     private fun squashSystemMessages(
         messages: List<BudgetMessage>,
         trace: MutableList<CompilationTraceEntry>,
+        preserveBoundaries: Boolean,
     ): List<BudgetMessage> = buildList {
+        fun canMerge(index: Int): Boolean {
+            val message = messages[index].full
+            return message.role == MessageRole.SYSTEM && (!preserveBoundaries ||
+                (!message.required && message.origin.stage in setOf("prompt", "world-book")))
+        }
         var start = 0
         while (start < messages.size) {
             var end = start + 1
-            if (messages[start].full.role == MessageRole.SYSTEM) {
-                while (end < messages.size && messages[end].full.role == MessageRole.SYSTEM) {
+            if (canMerge(start)) {
+                while (end < messages.size && canMerge(end)) {
                     trace += CompilationTraceEntry("system-squash", messages[end].full.origin.sourceIds,
                         "merged with preceding system message", MessageRole.SYSTEM)
                     end++
@@ -1294,8 +1337,10 @@ class PromptCompiler(
         context: MacroContext,
         transaction: MacroTransaction,
         diagnostics: MutableList<CompilationDiagnostic>,
+        nested: Boolean = false,
     ): String {
-        val result = macroEngine.evaluate(text, context, transaction)
+        val result = if (nested) macroEngine.evaluateNestedPrompt(text, context, transaction)
+            else macroEngine.evaluate(text, context, transaction)
         diagnostics += result.diagnostics.map { it.copy(sourceId = it.sourceId ?: sourceId) }
         return result.text
     }
@@ -1394,6 +1439,15 @@ private fun NormalGenerationInput.usesFirstIncludedMessageIdMacro(): Boolean = s
         for (trim in regex.trimStrings) yield(trim)
     }
     for (prompt in preset.prompts) yield(prompt.content)
+    val squash = preset.sPreset.chatSquash
+    if (squash.enabled) {
+        yield(squash.userPrefix)
+        yield(squash.userSuffix)
+        yield(squash.charPrefix)
+        yield(squash.charSuffix)
+        yield(squash.prefixSystem)
+        yield(squash.suffixSystem)
+    }
     for (message in history) {
         yield(message.content)
         for (reasoning in message.reasoning) yield(reasoning.text)

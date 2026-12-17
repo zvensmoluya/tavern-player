@@ -1,0 +1,167 @@
+package io.github.zvensmoluya.tavernplayer.content
+
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+class SPresetTest {
+    private val importer = PresetImporter { "preset" }
+
+    private fun preset(
+        extensions: String = "{}",
+        settings: String = "",
+        bindings: String = "",
+        xiaobai: String = "[]",
+    ): PresetAsset {
+        val json = """
+            {
+                "prompts":[
+                    {"identifier":"main","role":"model","content":"hello",
+                     "spreset_condition_enabled":true,"spreset_condition_script":"({model}) => !!model"},
+                    {"identifier":"SPresetSettings","content":${JsonPrimitive(settings)}},
+                    {"identifier":"regexes-bindings","content":${JsonPrimitive(bindings)}}
+                ],
+                "prompt_order":[{},{"character_id":100001,"order":[{"identifier":"main","enabled":true}],
+                    "xiaobai_ext":{"regexBindings":{"scripts":$xiaobai}}}],
+                "extensions":$extensions
+            }
+        """
+        return (importer.import(json.encodeToByteArray()) as PresetImportResult.Ready).preset
+    }
+
+    private fun roundTrip(preset: PresetAsset) = (importer.import(PresetExporter.export(preset)) as PresetImportResult.Ready).preset
+
+    @Test
+    fun localCommunityPresetsKeepTheirNativeRuleOrderWithoutActivatingOptionalFeatures() {
+        val expected = mapOf(
+            "e5f18f99d2cf646564bf7031db7873c81330acb082091fd986e0ea1f8d4f2a81" to 29,
+            "2c3a24a50aec709ca754478f26244f5650b2614e3d6f9da131c21c9a354bfc73" to 9,
+            "914f62ad4543747f3395542e032c6c8b9f8282505c0abcfef6c3c049398c195f" to 43,
+            "efbf48b25b2f11a872f0f1254c57e2c1681428b98cc593b9afb30dc0c4888e45" to 15,
+        )
+        val found = mutableSetOf<String>()
+        for (file in File("../source").listFiles().orEmpty()) {
+            if (!file.isFile || file.extension != "json" || file.length() > 32L * 1024 * 1024) continue
+            val bytes = file.readBytes()
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            val count = expected[hash] ?: continue
+            found += hash
+            val preset = (importer.import(bytes) as PresetImportResult.Ready).preset
+            val source = Json.parseToJsonElement(bytes.decodeToString().removePrefix("\uFEFF")).jsonObject
+            val native = source.getValue("extensions").jsonObject.getValue("regex_scripts").jsonArray
+            assertEquals(hash, count, preset.regexScripts.size)
+            assertEquals(hash, native.map { it.jsonObject["id"] }, roundTrip(preset).regexScripts.map { JsonPrimitive(it.id) })
+            assertFalse(preset.sPreset.chatSquash.enabled || preset.sPreset.macroNest)
+            assertTrue(preset.prompts.none { it.spresetConditionEnabled })
+            assertTrue(preset.diagnostics.none { it.code == "UNSUPPORTED_SPRESET_FEATURE" })
+        }
+        assumeTrue("Local fixtures unavailable", found == expected.keys)
+    }
+
+    @Test
+    fun readsCurrentExtensionBeforeLegacyPromptAndKeepsOpaqueSettings() {
+        val source = preset(
+            extensions = """
+                {"SPreset":{"MacroNest":true,"future":42,"ChatSquash":{
+                    "enabled":true,"role":"follow","separate_chat_history":true,"conditional_enabled":true,
+                    "conditional_tag":"#merge","parse_clewd":false,"re_split":true,"user_prefix":"player:",
+                    "enable_stop_string":true,"stop_string":"[\"a\",\"a\",\"b\",\"\"]"}}}
+            """,
+            settings = """{"MacroNest":false,"ChatSquash":{"enabled":false}}""",
+        )
+        val restored = roundTrip(source)
+        assertTrue(restored.sPreset.macroNest)
+        assertEquals(
+            ChatSquashSettings(
+                enabled = true, role = "follow", separateChatHistory = true, conditionalEnabled = true,
+                conditionalTag = "#merge", parseClewd = false, reSplit = true, userPrefix = "player:",
+                enableStopString = true, stopString = """["a","a","b",""]""",
+            ),
+            restored.sPreset.chatSquash,
+        )
+        assertEquals(listOf("a", "b"), restored.sPreset.stopStrings)
+        assertEquals(JsonPrimitive(42), restored.source["extensions"]!!.jsonObject["SPreset"]!!.jsonObject["future"])
+        val main = restored.prompts.first()
+        assertTrue(main.spresetConditionEnabled)
+        assertEquals("({model}) => !!model", main.spresetConditionScript)
+        assertEquals(ContentRole.ASSISTANT, main.role)
+        assertEquals(source.contentSha256, restored.contentSha256)
+    }
+
+    @Test
+    fun legacyConfigRecomputesOnPromptChangeAndDisabledSquashDoesNotStopGeneration() {
+        val original = preset(settings = """{"MacroNest":true,"ChatSquash":{"enable_stop_string":true}}""")
+        assertTrue(original.sPreset.macroNest)
+        assertTrue(original.sPreset.stopStrings.isEmpty())
+        val edited = original.copy(prompts = original.prompts.map {
+            if (it.identifier == "SPresetSettings") it.copy(
+                content = """{"ChatSquash":{"enabled":true,"enable_stop_string":true,"stop_string":"End:"}}""",
+            ) else it
+        })
+        assertFalse(edited.sPreset.macroNest)
+        assertEquals(listOf("End:"), edited.sPreset.stopStrings)
+        assertEquals(edited.sPreset, roundTrip(edited).sPreset)
+    }
+
+    @Test
+    fun populatedNativeRulesAlwaysWinAndDeletingAllRemovesStaleCopiesButKeepsOtherFields() {
+        val source = preset(
+            extensions = """{"regex_scripts":[{"id":"n"}],"SPreset":{"RegexBinding":{"regexes":[{"id":"s"}],"future":7}}}""",
+            settings = """{"RegexBinding":{"regexes":[{"id":"old"}]},"MacroNest":true}""",
+            bindings = """[{"id":"older"}]""",
+            xiaobai = """[{"id":"extra"}]""",
+        )
+        assertEquals("n", source.regexScripts.single().id)
+        val cleared = roundTrip(source.copy(regexScripts = emptyList()))
+        assertTrue(cleared.regexScripts.isEmpty())
+        val binding = cleared.source["extensions"]!!.jsonObject["SPreset"]!!.jsonObject["RegexBinding"]!!.jsonObject
+        assertTrue(binding["regexes"]!!.jsonArray.isEmpty())
+        assertEquals(JsonPrimitive(7), binding["future"])
+        assertTrue(cleared.prompts[1].content.contains("MacroNest"))
+        assertEquals("[]", cleared.prompts[2].content)
+    }
+
+    @Test
+    fun emptyNativeListFallsBackToBindingsAndOnlyAddsMissingHistoricalIds() {
+        val source = preset(
+            extensions = """{"regex_scripts":[],"SPreset":{"RegexBinding":{"regexes":[{"id":"r","disabled":true}]}}}""",
+            bindings = """[{"id":"older"}]""",
+            xiaobai = """[{"id":"r"},{"id":"x"},{"id":"x"}]""",
+        )
+        assertEquals(listOf("r", "x"), source.regexScripts.map { it.id })
+        assertTrue(source.regexScripts.first().disabled)
+        val edited = source.copy(regexScripts = listOf(source.regexScripts.first().copy(disabled = false)))
+        val restored = roundTrip(edited)
+        assertEquals("r", restored.regexScripts.single().id)
+        assertFalse(restored.regexScripts.single().disabled)
+        val oldest = preset(bindings = """[{"id":"older"}]""")
+        assertEquals("older", roundTrip(oldest).regexScripts.single().id)
+        assertTrue(roundTrip(oldest.copy(regexScripts = emptyList())).regexScripts.isEmpty())
+    }
+
+    @Test
+    fun malformedSettingsArePreservedAndOnlyEnabledUnsupportedProcessorsAreReported() {
+        val broken = roundTrip(preset(settings = "{oops", bindings = "bad"))
+        assertEquals("{oops", broken.prompts[1].content)
+        assertEquals("bad", broken.prompts[2].content)
+        assertTrue(broken.diagnostics.any { it.code == "INVALID_SPRESET_SETTING" })
+        assertTrue(broken.diagnostics.any { it.code == "INVALID_SPRESET_REGEX" })
+        assertEquals(SPresetSettings(), broken.sPreset)
+        val partial = preset(extensions = """
+            {"SPreset":{"ChatSquash":{"role":"bad","enabled":true},
+            "OutputPreprocessing":{"enabled":false},"FinalRequestProcessing":{"enabled":true}}}
+        """)
+        assertEquals("assistant", partial.sPreset.chatSquash.role)
+        assertTrue(partial.sPreset.chatSquash.enabled)
+        val unsupported = partial.diagnostics.single { it.code == "UNSUPPORTED_SPRESET_FEATURE" }
+        assertEquals("SPreset.FinalRequestProcessing", unsupported.source)
+    }
+}

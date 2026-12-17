@@ -90,11 +90,8 @@ class PresetImporter(
                 throw ImportFailure("MISSING_USABLE_PROMPT_ORDER", "Preset 没有可用的全局 prompt_order")
             }
 
-            val regexScripts = parseRegexScripts(
-                (raw["extensions"] as? JsonObject)?.get("regex_scripts")
-                    ?: raw["regex_scripts"],
-                diagnostics,
-            )
+            val spreset = readSPreset(raw, definitions, diagnostics)
+            val regexScripts = parseRegexScripts(resolvePresetRegexes(raw, definitions, spreset.raw, diagnostics), diagnostics)
             detectPreservedCapabilities(raw, diagnostics)
 
             val draft = PresetAsset(
@@ -132,6 +129,22 @@ class PresetImporter(
                 ),
             )
         }
+    }
+
+    /** Upgrade saved libraries whose importer preserved SPreset but did not project its rules.
+     * A populated reset point followed by an empty current list means the user removed the rules.
+     */
+    fun restoreLegacyRegex(preset: PresetAsset): PresetAsset {
+        if (preset.regexScripts.isNotEmpty() ||
+            (preset.initialState?.source?.nativeRegexes() as? JsonArray)?.isNotEmpty() == true
+        ) return preset
+        val diagnostics = preset.diagnostics.toMutableList()
+        val spreset = readSPreset(preset.source, preset.prompts, diagnostics)
+        val rules = resolvePresetRegexes(preset.source, preset.prompts, spreset.raw, diagnostics)
+        return preset.copy(
+            regexScripts = parseRegexScripts(rules, diagnostics),
+            diagnostics = diagnostics.distinct(),
+        )
     }
 
     private fun parseDefinitions(
@@ -630,6 +643,7 @@ private fun JsonObject.role(
         primitive?.contentOrNull.equals("system", ignoreCase = true) -> ContentRole.SYSTEM
         primitive?.contentOrNull.equals("user", ignoreCase = true) -> ContentRole.USER
         primitive?.contentOrNull.equals("assistant", ignoreCase = true) -> ContentRole.ASSISTANT
+        primitive?.contentOrNull.equals("model", ignoreCase = true) -> ContentRole.ASSISTANT
         else -> null
     }
     if (role == null) diagnostics.warning("INVALID_PROMPT_ROLE", "$name 无法识别，已使用 system", "$path.$name")

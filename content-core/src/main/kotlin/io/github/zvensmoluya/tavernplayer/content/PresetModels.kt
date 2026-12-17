@@ -2,6 +2,8 @@ package io.github.zvensmoluya.tavernplayer.content
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 @Serializable
 enum class PresetInjectionPosition {
@@ -83,7 +85,14 @@ data class PresetPromptDefinition(
     val triggers: Set<PresetGenerationTrigger> = PresetGenerationTrigger.entries.toSet(),
     val unknownTriggers: Set<String> = emptySet(),
     val raw: JsonObject = JsonObject(emptyMap()),
-)
+) {
+    val spresetConditionEnabled: Boolean
+        get() = (raw["spreset_condition_enabled"] as? JsonPrimitive)?.booleanOrNull == true
+    val isSPresetMetadata: Boolean
+        get() = identifier == "SPresetSettings" || identifier == "regexes-bindings"
+    val spresetConditionScript: String
+        get() = (raw["spreset_condition_script"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+}
 
 @Serializable
 data class PresetPromptOrderEntry(
@@ -152,6 +161,9 @@ data class PresetAsset(
     val diagnostics: List<CompatibilityDiagnostic> = emptyList(),
     val builtIn: Boolean = false,
 ) {
+    /** Derived from the same immutable source and prompt snapshot, including pre-SPreset library files. */
+    val sPreset: SPresetSettings by lazy { readSPreset(source, prompts).settings }
+
     /** Return a transaction-safe value graph that cannot observe later editor changes. */
     fun snapshot(): PresetAsset = copy(
         prompts = prompts.map { prompt ->

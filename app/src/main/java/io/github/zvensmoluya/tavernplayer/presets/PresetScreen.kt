@@ -455,7 +455,7 @@ private fun PresetMainEditor(
 ) {
     val quickPrompts = preset.quickPromptDefinitions()
     val unusedPromptCount = preset.prompts.count { definition ->
-        !definition.marker && preset.promptOrder.none { it.identifier == definition.identifier }
+        !definition.marker && !definition.isSPresetMetadata && preset.promptOrder.none { it.identifier == definition.identifier }
     }
     val enabledRequestParameters = PresetGenerationParameter.entries.count(
         preset.generationSettings::isEnabled,
@@ -519,9 +519,10 @@ private fun PresetMainEditor(
                     switchTag = "prompt-enabled-${prompt.identifier}",
                     detailsTag = "prompt-details-${prompt.identifier}",
                     name = prompt.name,
-                    summary = remember(prompt.content) { prompt.content.quickSummary() },
+                    summary = if (prompt.spresetConditionEnabled) "每轮由预设条件决定是否启用"
+                        else remember(prompt.content) { prompt.content.quickSummary() },
                     enabled = enabled,
-                    editable = editable,
+                    editable = editable && !prompt.spresetConditionEnabled,
                     onEnabledChange = { actions.setPromptEnabled(prompt.identifier, it) },
                     onOpenDetails = { onOpenPrompt(prompt.identifier) },
                 )
@@ -1104,7 +1105,7 @@ private fun AdvancedPresetPage(
 ) {
     val definitions = preset.prompts.associateBy(PresetPromptDefinition::identifier)
     val structuralPrompts = preset.promptOrder.mapNotNull { entry ->
-        definitions[entry.identifier]?.takeIf(PresetPromptDefinition::marker)
+        definitions[entry.identifier]?.takeIf { it.marker && !it.isSPresetMetadata }
     }
     Scaffold(
         topBar = {
@@ -1149,11 +1150,12 @@ private fun AdvancedPresetPage(
                         ) {
                             Switch(
                                 checked = enabled,
-                                enabled = editable,
+                                enabled = editable && !prompt.spresetConditionEnabled,
                                 onCheckedChange = { actions.setPromptEnabled(prompt.identifier, it) },
                             )
                             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                                 Text(prompt.name)
+                                if (prompt.spresetConditionEnabled) StatusText("每轮由预设条件决定是否启用")
                                 Text(prompt.identifier, style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -1313,7 +1315,7 @@ private fun PresetAsset.withGeneration(transform: PresetGenerationSettings.() ->
 
 private fun PresetAsset.quickPromptDefinitions(): List<PresetPromptDefinition> {
     val definitions = prompts.associateBy(PresetPromptDefinition::identifier)
-    return promptOrder.mapNotNull { entry -> definitions[entry.identifier]?.takeUnless(PresetPromptDefinition::marker) }
+    return promptOrder.mapNotNull { entry -> definitions[entry.identifier]?.takeUnless { it.marker || it.isSPresetMetadata } }
 }
 
 private fun String.quickSummary(): String = replace(Regex("\\s+"), " ")
@@ -1325,6 +1327,8 @@ private fun PresetGenerationSettings.outputLimitSummary(): String =
     if (isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)) "回复 $maxOutputTokens" else "回复上限关闭"
 
 private fun PresetAsset.compatibilitySummary(): String {
+    val unsupported = diagnostics.filter { it.code == "UNSUPPORTED_SPRESET_FEATURE" }
+    if (unsupported.isNotEmpty()) return unsupported.joinToString("。") { it.message }
     val retainedOnly = buildList {
         if (
             generationSettings.isEnabled(PresetGenerationParameter.TOP_A) &&

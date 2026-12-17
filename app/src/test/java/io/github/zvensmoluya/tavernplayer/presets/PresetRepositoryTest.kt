@@ -93,6 +93,44 @@ class PresetRepositoryTest {
     }
 
     @Test
+    fun `legacy library activates preserved SPreset rules without resurrecting deleted native rules`() = runTest {
+        val root = temporary.newFolder("legacy-rules")
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val repo = PresetRepository(root, ioDispatcher = dispatcher)
+        val old = repo.saveAs(BuiltInPresets.default, "Legacy")
+        val deleted = repo.saveAs(BuiltInPresets.default, "Deleted")
+        val manifest = File(root, "tavern/presets/library.json")
+        val library = Json.parseToJsonElement(manifest.readText()).jsonObject
+        val bindings = Json.parseToJsonElement("""{"RegexBinding":{"regexes":[{"id":"r"}]},"MacroNest":true}""")
+        val legacy = JsonObject(library + ("presets" to JsonArray(library.getValue("presets").jsonArray.map { item ->
+            val row = item.jsonObject
+            val id = row.text("id")
+            if (id != old.id && id != deleted.id) return@map row
+            fun source(native: String) = JsonObject(row.getValue("source").jsonObject + ("extensions" to buildJsonObject {
+                put("SPreset", bindings)
+                put("regex_scripts", Json.parseToJsonElement(native))
+            }))
+            JsonObject(row + mapOf(
+                "source" to source("[]"),
+                "initialState" to buildJsonObject {
+                    put("source", source(if (id == deleted.id) """[{"id":"original"}]""" else "[]"))
+                },
+            ))
+        })))
+        manifest.writeText(legacy.toString())
+        val loaded = PresetRepository(root, ioDispatcher = dispatcher)
+        val restored = requireNotNull(loaded.get(old.id))
+        assertEquals("r", restored.regexScripts.single().id)
+        assertTrue(restored.sPreset.macroNest)
+        assertTrue(requireNotNull(loaded.get(deleted.id)).regexScripts.isEmpty())
+        assertEquals("original", loaded.initialVersion(deleted.id).regexScripts.single().id)
+        loaded.save(restored.copy(regexScripts = emptyList()))
+        val restarted = PresetRepository(root, ioDispatcher = dispatcher)
+        assertTrue(requireNotNull(restarted.get(old.id)).regexScripts.isEmpty())
+        assertEquals("r", restarted.initialVersion(old.id).regexScripts.single().id)
+    }
+
+    @Test
     fun `legacy library uses compact selection until the next content revision supersedes it`() = runTest {
         val root = temporary.newFolder("legacy")
         val dispatcher = StandardTestDispatcher(testScheduler)

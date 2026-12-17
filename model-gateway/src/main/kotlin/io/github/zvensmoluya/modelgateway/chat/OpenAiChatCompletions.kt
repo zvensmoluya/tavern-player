@@ -13,6 +13,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -41,6 +42,7 @@ data class ChatCompletionsRequest(
     val presencePenalty: Double? = null,
     val seed: Int? = null,
     val store: Boolean? = null,
+    val stopSequences: List<String> = emptyList(),
 )
 
 data class ChatCompletionsUsage(
@@ -161,6 +163,7 @@ private fun ChatCompletionsRequest.toJson(): JsonObject = buildJsonObject {
     verbosity?.let { put("verbosity", it) }
     temperature?.let { put("temperature", it) }
     topP?.let { put("top_p", it) }
+    if (stopSequences.isNotEmpty()) put("stop", buildJsonArray { stopSequences.forEach { add(it) } })
     frequencyPenalty?.let { put("frequency_penalty", it) }
     presencePenalty?.let { put("presence_penalty", it) }
     seed?.let { put("seed", it) }

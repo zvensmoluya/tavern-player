@@ -225,9 +225,10 @@ class PresetRepository(
             findRequired(preset.id)
             val requested = requestedName.trim().takeIf(String::isNotEmpty) ?: throw InvalidPresetNameException()
             if (hasNameConflict(requested)) throw PresetNameConflictException(requested)
-            val source = PresetExporter.exportToJson(preset.copy(name = requested))
+            val current = PresetExporter.withCurrentSource(preset)
+            val source = current.source
             val fingerprint = PresetExporter.fingerprint(source)
-            val copied = preset.snapshot().copy(
+            val copied = current.snapshot().copy(
                 id = uniqueId(),
                 sourceSha256 = fingerprint,
                 contentSha256 = fingerprint,
@@ -435,18 +436,17 @@ class PresetRepository(
                 name = allocateName(candidate.name, accepted),
                 builtIn = false,
             )
-            accepted += normalize(named)
+            accepted += normalize(importer.restoreLegacyRegex(named))
         }
         return accepted
     }
 
     private fun normalize(preset: PresetAsset): PresetAsset {
-        val source = PresetExporter.exportToJson(preset)
-        val draft = preset.copy(
-            source = source,
-            initialState = preset.initialState ?: PresetInitialState(source),
+        val current = PresetExporter.withCurrentSource(preset)
+        return current.copy(
+            initialState = preset.initialState ?: PresetInitialState(current.source),
+            contentSha256 = PresetExporter.fingerprint(current.source),
         )
-        return draft.copy(contentSha256 = PresetExporter.fingerprint(source))
     }
 
     private companion object {

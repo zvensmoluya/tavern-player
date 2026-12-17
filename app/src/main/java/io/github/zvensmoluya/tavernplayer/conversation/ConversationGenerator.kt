@@ -365,6 +365,9 @@ internal object GenerationRequestMapper {
                 applied("output_limit")
             }
             recordUniversallyUnmapped(plan.generationSettings)
+            if (plan.stopStrings.isNotEmpty() && protocol == ModelProtocol.OPENAI_RESPONSES) {
+                omitted("stop", "Responses 无对应停止字符串参数")
+            }
         }
         return when (protocol) {
             ModelProtocol.OPENAI_RESPONSES -> responses(connection, plan, report)
@@ -537,6 +540,10 @@ internal object GenerationRequestMapper {
         }
         return PreparedGenerationRequest.Chat(
             request = ChatCompletionsRequest(
+                stopSequences = report.stops(plan.stopStrings, when (connection.selectedModel.substringBefore('-')) {
+                    "o3", "o4" -> 0
+                    else -> 4
+                }),
                 model = connection.selectedModel,
                 messages = messages,
                 maxCompletionTokens = plan.maxOutputTokens.takeIf {
@@ -680,6 +687,7 @@ internal object GenerationRequestMapper {
         }
         return PreparedGenerationRequest.Anthropic(
             request = AnthropicMessagesRequest(
+                stopSequences = report.stops(plan.stopStrings),
                 model = connection.selectedModel,
                 messages = mapped,
                 maxTokens = plan.maxOutputTokens,
@@ -778,6 +786,7 @@ internal object GenerationRequestMapper {
         }
         return PreparedGenerationRequest.Interactions(
             request = GeminiInteractionsRequest(
+                stopSequences = report.stops(plan.stopStrings),
                 model = connection.selectedModel,
                 input = steps,
                 systemInstruction = system,
@@ -887,6 +896,7 @@ internal object GenerationRequestMapper {
         val contents = raw.mergeGeminiRoles()
         return PreparedGenerationRequest.GenerateContent(
             request = GeminiGenerateContentRequest(
+                stopSequences = report.stops(plan.stopStrings, 5),
                 model = connection.selectedModel,
                 contents = contents,
                 systemInstruction = system,
@@ -950,6 +960,16 @@ private class PresetMappingReport {
 
     fun applied(control: String) {
         applied += control
+    }
+
+    fun stops(values: List<String>, limit: Int = Int.MAX_VALUE): List<String> {
+        if (values.isEmpty()) return emptyList()
+        if (limit == 0) omitted("stop", "当前模型不支持停止字符串")
+        else {
+            applied("stop")
+            if (values.size > limit) omitted("stop", "协议仅支持前 $limit 个停止字符串")
+        }
+        return values.take(limit)
     }
 
     fun omitted(control: String, reason: String) {

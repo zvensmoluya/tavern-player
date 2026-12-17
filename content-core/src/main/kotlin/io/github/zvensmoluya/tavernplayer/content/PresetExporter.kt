@@ -23,10 +23,14 @@ object PresetExporter {
         writer.flush()
     }
 
-    fun exportToJson(preset: PresetAsset): JsonObject {
+    fun exportToJson(preset: PresetAsset): JsonObject = withCurrentSource(preset).source
+
+    /** Keep legacy configuration prompts in sync with the persisted source after deleting rules. */
+    fun withCurrentSource(preset: PresetAsset): PresetAsset {
         val root = preset.source.toMutableMap()
 
-        root["prompts"] = JsonArray(preset.prompts.map(::exportPrompt))
+        val prompts = if (preset.regexScripts.isEmpty()) clearLegacyRegexes(root, preset.prompts) else preset.prompts
+        root["prompts"] = JsonArray(prompts.map(::exportPrompt))
         root["prompt_order"] = exportPromptOrder(root["prompt_order"], preset.promptOrder)
 
         preset.generationSettings.apply {
@@ -72,7 +76,7 @@ object PresetExporter {
             root["extensions"] = JsonObject(extensions)
         }
 
-        return JsonObject(root)
+        return preset.copy(source = JsonObject(root), prompts = prompts)
     }
 
     fun fingerprint(preset: PresetAsset): String = fingerprint(exportToJson(preset))
@@ -88,7 +92,7 @@ object PresetExporter {
         return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
     }
 
-    private fun exportPrompt(prompt: PresetPromptDefinition): JsonObject {
+    fun exportPrompt(prompt: PresetPromptDefinition): JsonObject {
         val raw = prompt.raw.toMutableMap()
         raw["identifier"] = JsonPrimitive(prompt.identifier)
         raw["name"] = JsonPrimitive(prompt.name)

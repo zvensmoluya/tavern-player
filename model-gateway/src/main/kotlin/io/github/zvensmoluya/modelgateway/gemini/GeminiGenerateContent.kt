@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -48,6 +49,7 @@ data class GeminiGenerateContentRequest(
     val frequencyPenalty: Double? = null,
     val presencePenalty: Double? = null,
     val thinking: GeminiThinkingConfig? = null,
+    val stopSequences: List<String> = emptyList(),
 )
 
 data class GeminiGenerateContentUsage(
@@ -216,10 +218,11 @@ private fun GeminiGenerateContentRequest.toJson(): JsonObject = buildJsonObject 
     }
     if (
         maxOutputTokens != null || temperature != null || topP != null || topK != null || seed != null ||
-        frequencyPenalty != null || presencePenalty != null || thinking != null
+        frequencyPenalty != null || presencePenalty != null || thinking != null || stopSequences.isNotEmpty()
     ) {
         put("generationConfig", buildJsonObject {
             maxOutputTokens?.let { put("maxOutputTokens", it) }
+            if (stopSequences.isNotEmpty()) put("stopSequences", buildJsonArray { stopSequences.forEach { add(it) } })
             temperature?.let { put("temperature", it) }
             topP?.let { put("topP", it) }
             topK?.let { put("topK", it) }
