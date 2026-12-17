@@ -1,5 +1,37 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
+/** Keep structured examples in technical details, separate from the readable prompt. */
+internal fun ProviderRequestPreview.captureStructure(): List<ContextPassage> = buildList {
+    if (tools.isNotEmpty()) {
+        toolChoice?.let { add(ContextPassage("工具选择", it)) }
+        tools.forEach { tool ->
+            add(ContextPassage("工具声明 · ${tool.name}", listOf(tool.description, tool.parameters.toString())
+                .filter(String::isNotBlank).joinToString("\n")))
+        }
+    }
+    for (message in structuredMessages) {
+        val data = message.injection ?: continue
+        val id = message.origin.sourceIds.joinToString()
+        if (data.reasoning.isNotEmpty() || data.signature.isNotEmpty()) {
+            val signed = if (data.signature.isNotEmpty()) " · 含签名" else ""
+            add(ContextPassage("预设推理 · $id$signed", data.reasoning))
+        }
+        for (call in data.toolCalls) {
+            val signed = if (call.signature.isNotEmpty()) " · 含签名" else ""
+            add(ContextPassage("示范调用 · ${call.name} · ${call.id}$signed", call.arguments.toString()))
+        }
+        for (result in data.toolResults) {
+            val error = if (result.isError) " · 错误" else ""
+            add(ContextPassage("示范结果 · ${result.toolCallId}$error", result.content.toString()))
+        }
+    }
+    for (omission in omittedPresetControls) {
+        if (omission.control.substringBefore('.') in setOf("message", "tool_call", "tool_result", "tools", "tool_choice")) {
+            add(ContextPassage("已省略 · ${omission.control}", omission.reason))
+        }
+    }
+}
+
 /** Use the mapped request order. Attach a compiled label only when the complete sequence aligns. */
 internal fun ProviderRequestPreview.captureText(plan: GenerationPlan): List<ContextPassage> {
     val mapped = buildList {

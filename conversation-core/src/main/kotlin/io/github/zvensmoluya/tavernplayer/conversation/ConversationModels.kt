@@ -8,6 +8,8 @@ import io.github.zvensmoluya.tavernplayer.content.PresetGenerationSettings
 import io.github.zvensmoluya.tavernplayer.content.PresetInjectionPosition
 import io.github.zvensmoluya.tavernplayer.content.PresetPromptDefinition
 import io.github.zvensmoluya.tavernplayer.content.PresetPromptOrderEntry
+import io.github.zvensmoluya.tavernplayer.content.PresetToolDefinition
+import io.github.zvensmoluya.tavernplayer.content.SPresetMessageInjection
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.serialization.Serializable
@@ -244,6 +246,8 @@ data class PreparedMessage(
     /** 玩家要求始终注入的内容不能在最终上下文预算中被裁掉。 */
     val required: Boolean = false,
     val sources: List<ContextSource> = emptyList(),
+    /** Static preset example. The request adapter expands this indivisible turn into native blocks. */
+    val injection: SPresetMessageInjection? = null,
 )
 
 @Serializable
@@ -304,6 +308,10 @@ data class GenerationPlan(
     /** Room retained the three detail lists for this variant. The in-memory lists are unloaded. */
     @Transient val deferredPartsVariantId: String? = null,
     val stopStrings: List<String> = emptyList(),
+    val tools: List<PresetToolDefinition> = emptyList(),
+    val toolChoice: String? = null,
+    /** Only the provider-mapped fields, with signature values redacted. */
+    val sentStructure: List<ContextPassage> = emptyList(),
 )
 
 @Serializable

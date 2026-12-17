@@ -1028,8 +1028,11 @@ class ConversationSession(
         }
         currentCoroutineContext().ensureActive()
         val stream = generator.stream(connection, plan)
-        val output = preset?.sPreset?.outputPreprocessing?.let { stream.preprocessSPresetOutput(it) } ?: stream
+        val output = preset?.sPreset?.outputPreprocessing?.let {
+            stream.preprocessSPresetOutput(it, connection.spresetSource(), connection.selectedModel)
+        } ?: stream
         output.collect { event -> when (event) {
+            is GenerationEvent.ToolCalls -> throw GatewayException.Protocol("收到未启用转正文的工具调用，未执行")
             is GenerationEvent.TextDelta -> {
                 if (event.replace) text.setLength(0)
                 require(text.length + event.text.length <= 2 * 1024 * 1024) { "生成正文超过限制" }
@@ -1349,16 +1352,20 @@ class ConversationSession(
         try {
             currentCoroutineContext().ensureActive()
             var mappedRequest: ProviderRequestPreview? = null
-            generator.stream(connection, finalPlan).preprocessSPresetOutput(preset.sPreset.outputPreprocessing).collect { event ->
+            generator.stream(connection, finalPlan).preprocessSPresetOutput(
+                preset.sPreset.outputPreprocessing, connection.spresetSource(), connection.selectedModel,
+            ).collect { event ->
+                if (event is GenerationEvent.ToolCalls) throw GatewayException.Protocol("收到未启用转正文的工具调用，未执行")
                 if (event is GenerationEvent.RequestPrepared) mappedRequest = event.preview
                 else if (event !is GenerationEvent.Diagnostic) mappedRequest?.let { preview ->
                     val passages = preview.captureText(finalPlan)
+                    val structure = preview.captureStructure()
                     updateVariant(variant.id) { current -> current.copy(
-                        generationPlan = current.generationPlan?.copy(sentPassages = passages),
+                        generationPlan = current.generationPlan?.copy(sentPassages = passages, sentStructure = structure),
                     ) }
                     // Stream previews omit generation plans. Retain the confirmed request even if the process stops mid-reply.
                     record = commit(record)
-                    updateTrace { copy(plan = this.plan?.copy(sentPassages = passages)) }
+                    updateTrace { copy(plan = this.plan?.copy(sentPassages = passages, sentStructure = structure)) }
                     mappedRequest = null
                 }
                 activeJournal.receive(event)
@@ -1419,6 +1426,7 @@ class ConversationSession(
         commitPreparedRuntime()
         when (event) {
             is GenerationEvent.RequestPrepared -> updateTrace { copy(providerPreview = event.preview) }
+            is GenerationEvent.ToolCalls -> error("Unconsumed tool calls cannot enter conversation history")
             is GenerationEvent.TextDelta -> {
                 if (event.replace) assistantBuffer.setLength(0)
                 assistantBuffer.append(event.text)

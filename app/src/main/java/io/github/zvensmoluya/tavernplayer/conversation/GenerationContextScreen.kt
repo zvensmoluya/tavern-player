@@ -121,22 +121,22 @@ internal fun GenerationContextScreen(
 
 private fun LazyListScope.contextText(plan: GenerationPlan) {
     val passages = plan.sentPassages.ifEmpty { plan.messages.flatMap { it.contextPassages() } }
-    passages.forEach { passage ->
-        if (passage.text.isNotBlank()) {
-            item { Text(passage.title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
-            // Long cards exceed the platform's single text layout limits.
-            var start = 0
-            while (start < passage.text.length) {
-                var end = (start + 8000).coerceAtMost(passage.text.length)
-                if (end < passage.text.length && passage.text[end - 1].isHighSurrogate() && passage.text[end].isLowSurrogate()) end--
-                val from = start
-                val until = end
-                item {
-                    SelectionContainer { Text(passage.text.substring(from, until), style = MaterialTheme.typography.bodyLarge) }
-                }
-                start = end
-            }
+    passages.filter { it.text.isNotBlank() }.forEach { contextPassage(it) }
+}
+
+private fun LazyListScope.contextPassage(passage: ContextPassage) {
+    item { Text(passage.title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
+    // Long card text and tool arguments can exceed the platform's single text layout limits.
+    var start = 0
+    while (start < passage.text.length) {
+        var end = (start + 8000).coerceAtMost(passage.text.length)
+        if (end < passage.text.length && passage.text[end - 1].isHighSurrogate() && passage.text[end].isLowSurrogate()) end--
+        val from = start
+        val until = end
+        item {
+            SelectionContainer { Text(passage.text.substring(from, until), style = MaterialTheme.typography.bodyLarge) }
         }
+        start = end
     }
 }
 
@@ -203,6 +203,8 @@ private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
             }
         }
     }
+    val structure = trace.plan?.sentStructure.orEmpty().ifEmpty { trace.providerPreview?.captureStructure().orEmpty() }
+    structure.forEach { contextPassage(it) }
     if (trace.streamDiagnostics.isNotEmpty()) {
         item("stream-diagnostics") {
             TraceBlock("Stream diagnostics", trace.streamDiagnostics.joinToString("\n"))

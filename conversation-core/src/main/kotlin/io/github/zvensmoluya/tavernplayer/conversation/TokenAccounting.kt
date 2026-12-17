@@ -3,6 +3,9 @@ package io.github.zvensmoluya.tavernplayer.conversation
 import com.knuddels.jtokkit.Encodings
 import com.knuddels.jtokkit.api.Encoding
 import com.knuddels.jtokkit.api.EncodingType
+import io.github.zvensmoluya.tavernplayer.content.PresetTools
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 data class TokenCount(
     val tokens: Int,
@@ -160,6 +163,7 @@ class ContextBudgeter(
         messages: List<BudgetMessage>,
         input: NormalGenerationInput,
         project: ((List<PreparedMessage>) -> List<PreparedMessage>)? = null,
+        declarations: () -> PresetTools? = { null },
     ): TokenBudgetResult {
         val contextLimit = contextLimit(input)
         val outputTokens = outputLimit(input)
@@ -212,12 +216,30 @@ class ContextBudgeter(
         }
         // Keep the original cut points even if the wire request collapses to a single message.
         // A transformed request is not additive. Verify the actual projection after trimming.
-        fun recount() = accounting.count(project?.invoke(working.toList()) ?: working, input.modelId)
-        val parts = if (project == null) accounting.countParts(working, input.modelId) else null
+        // Count the structured payload with the selected tokenizer, even for custom counters.
+        // The synthetic strings exist only during accounting. They never enter a prompt or trace.
+        val hasStructures = working.any { it.injection != null }
+        fun counted(messages: List<PreparedMessage>) = if (!hasStructures) messages else messages.map { message ->
+            val extra = message.injection ?: return@map message
+            message.copy(content = message.content + "\n" + Json.encodeToString(extra), injection = null)
+        }
+        fun recount(): TokenCount {
+            val projected = counted(project?.invoke(working.toList()) ?: working)
+            val tools = declarations()
+            if (!hasStructures && tools == null) return accounting.count(projected, input.modelId)
+            val withTools = if (tools == null) projected else projected + PreparedMessage(
+                MessageRole.SYSTEM, tools.toWire().toString(), PromptOrigin("tool-definitions", emptyList()),
+            )
+            return accounting.count(withTools, input.modelId).copy(quality = TokenCountQuality.ESTIMATED)
+        }
+        val parts = if (project != null) null else accounting.countParts(counted(working), input.modelId)?.let {
+            if (hasStructures) it.copy(quality = TokenCountQuality.ESTIMATED) else it
+        }
         var count = parts?.total() ?: recount()
         // For very long histories, estimate the first batch of removals using the unmerged
         // message costs. Only a full recount of the transformed request can end selection.
-        val estimates = if (project != null && count.tokens > inputLimit) accounting.countParts(working, input.modelId) else parts
+        val estimates = if (project != null && count.tokens > inputLimit)
+            accounting.countParts(counted(working), input.modelId) else parts
         val costs = estimates?.messages?.toMutableList()
         var verified = costs == null
 

@@ -140,6 +140,7 @@ internal object ProbeRequestMapper {
 }
 
 private fun ResponsesEvent.toProbeEvent(): ProbeEvent = when (this) {
+    is ResponsesEvent.ToolCalls -> ProbeEvent.Diagnostic("收到工具调用，连接测试不会执行工具")
     is ResponsesEvent.TextDelta -> ProbeEvent.Text(text)
     is ResponsesEvent.ReasoningDelta -> ProbeEvent.Reasoning(text)
     is ResponsesEvent.Usage -> ProbeEvent.Usage(usage.toProbeUsage())
@@ -151,6 +152,7 @@ private fun ResponsesEvent.toProbeEvent(): ProbeEvent = when (this) {
 }
 
 private fun ChatCompletionsEvent.toProbeEvent(): ProbeEvent = when (this) {
+    is ChatCompletionsEvent.ToolCalls -> ProbeEvent.Diagnostic("收到工具调用，连接测试不会执行工具")
     is ChatCompletionsEvent.TextDelta -> ProbeEvent.Text(text)
     is ChatCompletionsEvent.ReasoningDelta -> ProbeEvent.Reasoning(text)
     is ChatCompletionsEvent.Usage -> ProbeEvent.Usage(usage.toProbeUsage())
@@ -160,6 +162,7 @@ private fun ChatCompletionsEvent.toProbeEvent(): ProbeEvent = when (this) {
 }
 
 private fun AnthropicMessagesEvent.toProbeEvent(): ProbeEvent = when (this) {
+    is AnthropicMessagesEvent.ToolCalls -> ProbeEvent.Diagnostic("收到工具调用，连接测试不会执行工具")
     is AnthropicMessagesEvent.TextDelta -> ProbeEvent.Text(text)
     is AnthropicMessagesEvent.ThinkingDelta -> ProbeEvent.Reasoning(text)
     is AnthropicMessagesEvent.SignatureDelta -> ProbeEvent.Diagnostic("收到 Anthropic thinking signature")
@@ -172,6 +175,7 @@ private fun AnthropicMessagesEvent.toProbeEvent(): ProbeEvent = when (this) {
 }
 
 private fun GeminiInteractionsEvent.toProbeEvent(): ProbeEvent = when (this) {
+    is GeminiInteractionsEvent.ToolCalls -> ProbeEvent.Diagnostic("收到工具调用，连接测试不会执行工具")
     is GeminiInteractionsEvent.TextDelta -> ProbeEvent.Text(text)
     is GeminiInteractionsEvent.ThoughtDelta -> ProbeEvent.Reasoning(text)
     is GeminiInteractionsEvent.Signature -> ProbeEvent.Diagnostic("收到 Gemini thought signature")
@@ -187,6 +191,7 @@ private fun GeminiInteractionsEvent.toProbeEvent(): ProbeEvent = when (this) {
 }
 
 private fun GeminiGenerateContentEvent.toProbeEvent(): ProbeEvent = when (this) {
+    is GeminiGenerateContentEvent.ToolCalls -> ProbeEvent.Diagnostic("收到工具调用，连接测试不会执行工具")
     is GeminiGenerateContentEvent.TextDelta -> ProbeEvent.Text(text)
     is GeminiGenerateContentEvent.ThoughtDelta -> ProbeEvent.Reasoning(text)
     is GeminiGenerateContentEvent.Signature -> ProbeEvent.Diagnostic("收到 Gemini thought signature")

@@ -36,6 +36,26 @@ class QuickJsSPresetFinalRequestTest {
         assertEquals("draft", result.messages.last().content)
     }
 
+    @Test fun onlyDeclarativeFunctionsWithAnOutputConsumerCanBeRequested() {
+        val declaration = """
+            ({request:r}) => {
+                r.tools = [{type:'function',function:{name:'write',parameters:{type:'object'}}}];
+                r.tool_choice = {type:'function',function:{name:'write'}};
+            }
+        """
+        val processor = processor(declaration)
+        val result = processor.process(input.copy(consumeToolCalls = true))
+        assertEquals("write", result.tools.single().name)
+        assertEquals("write", result.toolChoice)
+        assertEquals(result, processor("({request:r}) => r").process(result))
+        assertThrows(SPresetRequestFailure::class.java) { processor.process(input) }
+        for (bad in listOf("r.tools = [{type:'web_search'}]", "r.tool_choice = 'undeclared'",
+            "r.tools.push(r.tools[0])", "r.tools[0].function.action = 'run'")) {
+            val script = processor("({request:r}) => { $bad }")
+            assertThrows(SPresetRequestFailure::class.java) { script.process(result) }
+        }
+    }
+
     @Test fun rejectsTransportChangesInvalidTypesAndTampering() {
         val protected = input.copy(messages = listOf(row.copy(required = true)),
             settings = input.settings.withEnabled(PresetGenerationParameter.SEED, false))

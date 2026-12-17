@@ -13,7 +13,12 @@ import kotlinx.serialization.json.contentOrNull
 
 val SUPPORTED_SPRESET_POST_MODES = setOf("", "merge", "merge_tools", "semi", "semi_tools", "strict", "strict_tools", "single", "claude")
 
-data class SPresetScriptSettings(val enabled: Boolean = false, val script: String = "")
+data class SPresetScriptSettings(
+    val enabled: Boolean = false,
+    val script: String = "",
+    val consumeToolCalls: Boolean = false,
+    val toolCallFormatter: SPresetScriptSettings? = null,
+)
 
 data class SPresetSettings(
     val macroNest: Boolean = false,
@@ -21,6 +26,7 @@ data class SPresetSettings(
     val forcedPostProcessing: String? = null,
     val finalRequestProcessing: SPresetScriptSettings = SPresetScriptSettings(),
     val outputPreprocessing: SPresetScriptSettings = SPresetScriptSettings(),
+    val messageInjections: Map<String, SPresetMessageInjection> = emptyMap(),
 ) {
     // The stop list belongs to request settings, independently of whether the tag matched this turn.
     val stopStrings: List<String> by lazy {
@@ -120,10 +126,31 @@ internal fun readSPreset(
     } ?: ChatSquashSettings()
 
     fun JsonElement?.enabled() = ((this as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
-    fun script(name: String): SPresetScriptSettings {
-        val obj = config[name] as? JsonObject ?: return SPresetScriptSettings()
-        val code = (obj["script"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
-        return SPresetScriptSettings(obj.enabled(), code)
+    fun JsonObject?.script(): SPresetScriptSettings {
+        val code = (this?.get("script") as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+        return SPresetScriptSettings(enabled(), code)
+    }
+    val output = config["OutputPreprocessing"] as? JsonObject
+    val outputSettings = output.script().copy(
+        consumeToolCalls = (output?.get("consumeToolCalls") as? JsonPrimitive)?.booleanOrNull == true,
+        toolCallFormatter = (output?.get("toolCallFormatter") as? JsonObject)?.script(),
+    )
+    val injections = buildMap {
+        val entries = config["MessageInjections"] ?: return@buildMap
+        if (entries !is JsonObject) {
+            invalid("SPreset.MessageInjections")
+            return@buildMap
+        }
+        for ((id, value) in entries) {
+            if (!value.enabled()) continue
+            try {
+                require(id.isNotBlank())
+                put(id, parseSPresetInjection(value as JsonObject))
+            } catch (_: IllegalArgumentException) {
+                diagnostics?.warning("INVALID_SPRESET_SETTING", "预设条目的结构化消息配置无效，已跳过该注入",
+                    "SPreset.MessageInjections.$id")
+            }
+        }
     }
     val forced = (config["ForcedPostProcessing"] as? JsonObject)?.takeIf { it.enabled() }?.let {
         val mode = (it["mode"] as? JsonPrimitive)?.contentOrNull.orEmpty().let { raw ->
@@ -132,27 +159,27 @@ internal fun readSPreset(
         if (mode !in SUPPORTED_SPRESET_POST_MODES) invalid("SPreset.ForcedPostProcessing.mode")
         mode.takeIf(SUPPORTED_SPRESET_POST_MODES::contains)
     }
-    if (diagnostics != null) {
-        fun warn(path: String, name: String) = diagnostics.warning(
-            "UNSUPPORTED_SPRESET_FEATURE", "预设启用了$name（$path），已保留配置但不会执行", "SPreset.$path",
+    if ((config["ToolBindings"] as? JsonObject)?.values?.any { it.enabled() } == true) {
+        diagnostics?.warning(
+            "UNSUPPORTED_SPRESET_FEATURE", "预设启用了条目工具绑定（ToolBindings），已保留配置但不会执行", "SPreset.ToolBindings",
         )
-        val output = config["OutputPreprocessing"] as? JsonObject
-        if (output.enabled() && (output?.get("consumeToolCalls") as? JsonPrimitive)?.booleanOrNull == true)
-            warn("OutputPreprocessing.consumeToolCalls", "工具调用转正文")
-        if ((config["ToolBindings"] as? JsonObject)?.values?.any { it.enabled() } == true)
-            warn("ToolBindings", "条目工具绑定")
-        if ((config["MessageInjections"] as? JsonObject)?.values?.any { it.enabled() } == true)
-            warn("MessageInjections", "结构化消息注入")
     }
-    return SPresetImport(SPresetSettings(macroNest, squash, forced, script("FinalRequestProcessing"), script("OutputPreprocessing")), config)
+    return SPresetImport(
+        SPresetSettings(
+            macroNest, squash, forced, (config["FinalRequestProcessing"] as? JsonObject).script(), outputSettings, injections,
+        ),
+        config,
+    )
 }
 
 /** A saved library may carry warnings from an older runtime or an earlier edit. */
 fun PresetAsset.currentCompatibilityDiagnostics(): List<CompatibilityDiagnostic> {
     val result = diagnostics.filterNot {
-        it.code == "UNSUPPORTED_SPRESET_FEATURE" || it.code == "INVALID_SPRESET_SETTING"
+        it.code == "UNSUPPORTED_SPRESET_FEATURE" || it.code == "INVALID_SPRESET_SETTING" ||
+            it.code == "UNSUPPORTED_TOOLS_PRESERVED" || it.code == "INVALID_TOOL_DECLARATIONS"
     }.toMutableList()
-    readSPreset(source, prompts, result)
+    val settings = readSPreset(source, prompts, result).settings
+    readPresetTools(source, settings, result)
     return result.distinct()
 }
 

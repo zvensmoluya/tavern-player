@@ -4,7 +4,7 @@ import io.github.zvensmoluya.tavernplayer.content.SUPPORTED_SPRESET_POST_MODES
 
 /** Keep player-owned text in its original message, role and request slot. */
 val PreparedMessage.isSPresetProtected: Boolean
-    get() = required || origin.stage == TURN_GUIDANCE_STAGE || origin.stage == "conversation-state" ||
+    get() = required || injection != null || origin.stage == TURN_GUIDANCE_STAGE || origin.stage == "conversation-state" ||
         origin.stage == "mvu-state" || origin.stage == "assistant-state-contract" || origin.stage == "assistant-state-reminder"
 
 /** ST postProcessPrompt operates on the request before routing to a provider, including custom URLs.

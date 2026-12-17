@@ -1,7 +1,9 @@
 ﻿package io.github.zvensmoluya.tavernplayer.conversation
 
 import io.github.zvensmoluya.tavernplayer.content.ejsProgramTemplates
-
+import io.github.zvensmoluya.tavernplayer.content.SPresetMessageInjection
+import io.github.zvensmoluya.tavernplayer.content.PresetTools
+import io.github.zvensmoluya.tavernplayer.content.consumesToolCalls
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationTrigger
@@ -531,9 +533,16 @@ class PromptCompiler(
         val macroContext = baseContext.copy(outlets = outlets)
 
         val resolved = mutableListOf<ResolvedPrompt>()
+        val spreset = input.preset.sPreset
         ordered.forEach { prompt ->
+            // orderPrompts uses a copy as a placeholder for disabled main. Never activate that binding.
+            val injection = spreset.messageInjections[prompt.identifier]?.takeIf {
+                prompt === definitions[prompt.identifier] && it != SPresetMessageInjection()
+            }
             when (prompt.identifier) {
                 DIALOGUE_EXAMPLES_MARKER, CHAT_HISTORY_MARKER -> {
+                    if (injection != null) diagnostics += warning("SPRESET_COLLECTION_INJECTION_SKIPPED",
+                        "结构化消息需要绑定到单条提示词，已跳过集合标记", prompt.identifier)
                     if (prompt.injectionPosition == InjectionPosition.ABSOLUTE) {
                         diagnostics += error("INVALID_COLLECTION_MARKER_POSITION", "${prompt.identifier} 必须是 relative marker", prompt.identifier)
                     } else {
@@ -550,7 +559,7 @@ class PromptCompiler(
                     diagnostics,
                     trace,
                 )?.let { ordinary ->
-                    resolved += ordinary
+                    resolved += ordinary.copy(injection = injection)
                     if (prompt.identifier == WORLD_INFO_BEFORE_MARKER) {
                         injections.filter { it.literal }.forEach { memory ->
                             resolved += ResolvedPrompt(
@@ -620,7 +629,7 @@ class PromptCompiler(
                 when (prompt.collectionMarker) {
                     DIALOGUE_EXAMPLES_MARKER -> addAll(examples)
                     CHAT_HISTORY_MARKER -> addAll(historyCollection)
-                    else -> prompt.content?.takeIf(String::isNotBlank)?.let { content ->
+                    else -> prompt.content?.takeIf { it.isNotBlank() || prompt.injection != null }?.let { content ->
                         add(prompt.toPreparedMessage(content))
                     }
                 }
@@ -724,16 +733,21 @@ class PromptCompiler(
             )
             return contextSources.annotate(applyNamesBehavior(literal, input.preset.controlSettings.namesBehavior, trace))
         }
-        val prepared = compiled.map { message ->
+        val prepared = compiled.flatMap { message ->
             val parts = depthGroups[message]
-            if (parts == null) BudgetMessage(prepare(message))
-            else mergeMessages(parts.map { BudgetMessage(prepare(it)) }, depth = true)
-        }
-        val spreset = input.preset.sPreset
+            when {
+                parts == null -> listOf(BudgetMessage(prepare(message)))
+                parts.any { it.injection != null } -> parts.map { BudgetMessage(prepare(it)) }
+                else -> listOf(mergeMessages(parts.map { BudgetMessage(prepare(it)) }, depth = true))
+            }
+        }.bindStructuredMessages(diagnostics, trace)
+        if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
+        val declarations = input.preset.outputTools
         val squash = spreset.chatSquash
         val shouldSquash = squash.enabled && SPresetChatSquash.matches(prepared.map { it.full }, squash)
         val processHistory = shouldSquash || (!squash.enabled && squash.squashedPostScriptEnable)
-        val shouldProject = processHistory || spreset.finalRequestProcessing.enabled || !spreset.forcedPostProcessing.isNullOrEmpty()
+        val shouldProject = processHistory || spreset.finalRequestProcessing.enabled || !spreset.forcedPostProcessing.isNullOrEmpty() ||
+            declarations.definitions.isNotEmpty()
         val preparedForTransport = if (input.preset.controlSettings.squashSystemMessages)
             squashSystemMessages(prepared, trace, shouldProject) else prepared
         val prefill = restoreContent(expand(
@@ -764,7 +778,8 @@ class PromptCompiler(
         }
         fun project(messages: List<PreparedMessage>): List<PreparedMessage> {
             val history = projectHistoryForRequest(messages)
-            val draft = SPresetRequest(history, input.preset.generationSettings, outputLimit, spreset.stopStrings, spreset.forcedPostProcessing)
+            val draft = SPresetRequest(history, input.preset.generationSettings, outputLimit, spreset.stopStrings,
+                spreset.forcedPostProcessing, declarations.definitions, declarations.choice, spreset.consumesToolCalls)
             val processed = if (spreset.finalRequestProcessing.enabled) {
                 input.spresetFinalRequest?.process(draft) ?: throw SPresetRequestFailure()
             } else draft
@@ -773,13 +788,16 @@ class PromptCompiler(
             return formatted
         }
         val budget = try {
-            contextBudgeter.budgetCompiled(preparedForTransport, input, if (shouldProject) ::project else null)
+            contextBudgeter.budgetCompiled(preparedForTransport, input, if (shouldProject) ::project else null) {
+                finalRequest?.takeIf { it.tools.isNotEmpty() }?.let { PresetTools(it.tools, it.toolChoice) }
+            }
         } catch (failure: SPresetRequestFailure) {
             val reason = when (failure.reason) {
                 SPresetRequestFailure.Reason.DISABLED_PARAMETER -> "尝试写入已关闭的生成参数"
                 SPresetRequestFailure.Reason.FIXED_FIELD -> "改动了模型、来源、流式开关或身份等固定字段"
                 SPresetRequestFailure.Reason.UNSUPPORTED_FIELD -> "添加了暂不支持的请求字段"
                 SPresetRequestFailure.Reason.OUTPUT_LIMIT -> "设置的回复上限超出允许范围 1 至 $outputLimit"
+                SPresetRequestFailure.Reason.TOOLS -> "需要启用工具调用转正文，并提供有效的函数声明和选择"
                 SPresetRequestFailure.Reason.INVALID -> "执行失败、超过资源限制或返回了无效的请求"
             }
             diagnostics += error("SPRESET_FINAL_REQUEST_FAILED", "预设的最终请求脚本$reason，已中止发送")
@@ -872,6 +890,8 @@ class PromptCompiler(
                 presetContentSha256 = input.preset.contentSha256,
                 generationSettings = request?.settings ?: input.preset.generationSettings,
                 stopStrings = request?.stop ?: spreset.stopStrings,
+                tools = request?.tools.orEmpty(),
+                toolChoice = request?.toolChoice,
                 diagnostics = diagnostics.distinctBy { Triple(it.code, it.sourceId, it.message) },
                 trace = trace.map { it.copy(content = it.content?.let(::restoreContent)) },
                 runtimeState = nextRuntime,
@@ -1294,7 +1314,7 @@ class PromptCompiler(
     ): List<BudgetMessage> = buildList {
         fun canMerge(index: Int): Boolean {
             val message = messages[index].full
-            return message.role == MessageRole.SYSTEM && (!preserveBoundaries ||
+            return message.role == MessageRole.SYSTEM && message.injection == null && (!preserveBoundaries ||
                 (!message.required && message.origin.stage in setOf("prompt", "world-book")))
         }
         var start = 0
@@ -1329,7 +1349,7 @@ class PromptCompiler(
         var inserted = 0
         val maxDepth = prompts.maxOfOrNull { it.definition.injectionDepth } ?: return chronologicalHistory
         for (depth in 0..maxDepth) {
-            val atDepth = prompts.filter { it.definition.injectionDepth == depth && !it.content.isNullOrBlank() }
+            val atDepth = prompts.filter { it.definition.injectionDepth == depth && (!it.content.isNullOrBlank() || it.injection != null) }
             val messages = mutableListOf<PreparedMessage>()
             atDepth.groupBy { it.definition.injectionOrder }.toSortedMap(compareByDescending { it }).forEach { (order, values) ->
                 MessageRole.entries.forEach { role ->
@@ -1376,6 +1396,7 @@ class PromptCompiler(
     private fun ResolvedPrompt.toPreparedMessage(content: String) = PreparedMessage(
         role = definition.role.toMessageRole(),
         content = content,
+        injection = injection,
         origin = PromptOrigin(
             if (worldBookEntryIds.isEmpty()) "prompt" else "world-book",
             worldBookEntryIds.ifEmpty { listOf(definition.identifier) },
@@ -1409,6 +1430,7 @@ class PromptCompiler(
         val content: String?,
         val collectionMarker: String? = null,
         val worldBookEntryIds: List<String> = emptyList(),
+        val injection: SPresetMessageInjection? = null,
     )
 
     companion object {

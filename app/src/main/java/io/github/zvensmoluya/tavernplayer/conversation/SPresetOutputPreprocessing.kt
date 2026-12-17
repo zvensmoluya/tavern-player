@@ -1,40 +1,40 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
 import com.dokar.quickjs.QuickJs
+import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.tavernplayer.content.SPresetScriptSettings
 import java.util.concurrent.Executors
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
-import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.*
 
 private const val MAX_TEXT = SPresetJs.MAX_INPUT
+private val TOOL_FINISH_REASONS = setOf("tool_calls", "function_call", "tool_use", "requires_action")
 
-/** Process only the assistant's text. Reasoning, signatures and other provider events never enter JS. */
+/** Only complete calls supplied by the gateway may enter the formatter. No tool is executed. */
 internal fun Flow<GenerationEvent>.preprocessSPresetOutput(
     settings: SPresetScriptSettings,
+    source: String = "",
+    model: String = "",
 ): Flow<GenerationEvent> {
     if (!settings.enabled) return this
     return flow {
-        val session = OutputSession(settings.script)
+        val session = if (settings.consumeToolCalls && settings.script.isBlank()) null else OutputSession(settings.script)
         val raw = StringBuilder()
+        val calls = mutableListOf<GeneratedToolCall>()
+        var callSize = 0L
+        var invalidCalls = false
         var failed = false
         var finished = false
+
+        suspend fun transform(chunk: String, final: Boolean) = session?.push(chunk, final) ?: chunk
 
         suspend fun push(chunk: String, final: Boolean) {
             val overflow = chunk.length > MAX_TEXT - raw.length
             if (!overflow) raw.append(chunk)
-            val delta = if (overflow) null else try {
-                session.push(chunk, final)
-            } catch (cancelled: CancellationException) {
-                if (cancelled !is TimeoutCancellationException) throw cancelled
-                currentCoroutineContext().ensureActive()
-                null
-            } catch (_: Exception) {
-                // Script errors may contain private text. Only emit a stable diagnostic.
-                null
-            }
+            val delta = if (overflow) null else tryOutput { transform(chunk, final) }
             if (delta == null) {
                 failed = true
                 emit(GenerationEvent.TextDelta(raw.toString(), replace = true))
@@ -42,6 +42,30 @@ internal fun Flow<GenerationEvent>.preprocessSPresetOutput(
                 emit(GenerationEvent.Diagnostic("SPreset 输出预处理失败或超过限制，已恢复模型原文"))
             } else if (delta.isNotEmpty()) {
                 emit(GenerationEvent.TextDelta(delta))
+            }
+        }
+
+        suspend fun finishTools(end: GenerationEvent.Finished?) {
+            val toolEnd = end?.reason?.lowercase() in TOOL_FINISH_REASONS
+            val normalEnd = replyIssue(end?.reason) == null
+            val converted = if (failed || invalidCalls || calls.isEmpty() || !settings.consumeToolCalls ||
+                (!toolEnd && !normalEnd)
+            ) null else tryOutput {
+                val text = formatCalls(calls, settings.toolCallFormatter, source, model)
+                require(text.isNotEmpty())
+                val addition = if (raw.isEmpty() || raw.endsWith('\n')) text else "\n$text"
+                require(addition.length <= MAX_TEXT - raw.length)
+                // Commit only after final succeeds. On failure neither raw arguments nor a half
+                // processed tool chunk may be exposed to the journal.
+                transform(addition, false) + transform("", true)
+            }
+            if (converted != null) {
+                if (converted.isNotEmpty()) emit(GenerationEvent.TextDelta(converted))
+                emit(if (toolEnd) GenerationEvent.Finished("stop") else checkNotNull(end))
+            } else {
+                if (!failed && raw.isNotEmpty()) emit(GenerationEvent.TextDelta(raw.toString(), replace = true))
+                emit(GenerationEvent.Diagnostic("工具调用未能完整转为正文，已保留模型原文，未执行工具"))
+                if (end != null) emit(if (normalEnd) GenerationEvent.Finished("tool_calls") else end)
             }
         }
 
@@ -56,24 +80,95 @@ internal fun Flow<GenerationEvent>.preprocessSPresetOutput(
                 throw error
             }.collect { event ->
                 when {
-                    failed || finished -> emit(event)
+                    event is GenerationEvent.ToolCalls -> {
+                        if (event.calls.isEmpty()) invalidCalls = true
+                        for (call in event.calls) {
+                            callSize += call.arguments.length.toLong() + call.id.length + call.name.length + call.signature.length
+                            if (callSize > MAX_TEXT || calls.size >= 4096 || call.name.isBlank() || call.id.isBlank()) {
+                                invalidCalls = true
+                                break
+                            }
+                            calls += call
+                        }
+                    }
+                    finished -> if (event !is GenerationEvent.Finished) emit(event)
+                    event is GenerationEvent.Finished -> {
+                        finished = true
+                        if (calls.isNotEmpty() || invalidCalls || event.reason?.lowercase() in TOOL_FINISH_REASONS) {
+                            finishTools(event)
+                        } else {
+                            if (!failed) push("", final = true)
+                            emit(event)
+                        }
+                    }
+                    failed -> emit(event)
                     event is GenerationEvent.TextDelta -> {
                         if (event.text.isNotEmpty()) push(event.text, final = false)
                     }
-                    else -> {
-                        if (event is GenerationEvent.Finished) {
-                            finished = true
-                            push("", final = true)
-                        }
-                        emit(event)
-                    }
+                    else -> emit(event)
                 }
             }
-            if (!failed && !finished) push("", final = true)
+            if (!finished) {
+                if (calls.isNotEmpty() || invalidCalls) finishTools(null)
+                else if (!failed) push("", final = true)
+            }
         } finally {
-            session.close()
+            session?.close()
         }
     }
+}
+
+private suspend fun tryOutput(operation: suspend () -> String): String? = try {
+    operation()
+} catch (cancelled: CancellationException) {
+    if (cancelled !is TimeoutCancellationException) throw cancelled
+    currentCoroutineContext().ensureActive()
+    null
+} catch (_: Exception) {
+    // Script errors may contain private text. Only emit a stable diagnostic.
+    null
+}
+
+private suspend fun formatCalls(
+    calls: List<GeneratedToolCall>,
+    formatter: SPresetScriptSettings?,
+    source: String,
+    model: String,
+): String {
+    require(calls.map { it.id }.toSet().size == calls.size)
+    val input = buildJsonObject {
+        putJsonArray("calls") {
+            for (call in calls) addJsonObject {
+                put("id", call.id)
+                put("name", call.name)
+                put("arguments", call.arguments)
+                put("signature", call.signature)
+            }
+        }
+        put("provider", spresetProvider(source, model))
+        put("stream", true)
+        put("final", true)
+        put("channel", "main")
+    }
+    val script = formatter?.takeIf { it.enabled }?.script ?: "({defaultText}) => defaultText"
+    return SPresetJs.run(script, input, """
+        const fields = new Set(['content', 'text', 'output', 'answer', 'message', 'response']);
+        input.defaultText = input.calls.map(call => {
+            const arg = JSON.parse(call.arguments);
+            if (!arg || typeof arg !== 'object' || Array.isArray(arg)) throw new TypeError();
+            call.arguments = arg;
+            const keys = Object.keys(arg);
+            const key = keys[0];
+            if (keys.length === 1 && typeof arg[key] === 'string') return arg[key];
+            return JSON.stringify(keys.length === 1 && fields.has(key) ? arg[key] : arg);
+        }).join('\n');
+        const formatted = await fn(input);
+        if (typeof formatted === 'string') return formatted;
+        if (!formatted || typeof formatted !== 'object' || Array.isArray(formatted)) throw new TypeError();
+        const key = ['output', 'text', 'content'].find(k => Object.prototype.hasOwnProperty.call(formatted, k));
+        if (!key || formatted[key] === undefined) throw new TypeError();
+        return String(formatted[key] ?? '');
+    """.trimIndent()).jsonPrimitive.content
 }
 
 /** Keep closures and state in one isolated engine. Cross the JNI boundary only with deltas. */

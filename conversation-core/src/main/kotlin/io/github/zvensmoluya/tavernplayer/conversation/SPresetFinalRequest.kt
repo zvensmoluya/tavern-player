@@ -1,6 +1,7 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationSettings
+import io.github.zvensmoluya.tavernplayer.content.PresetToolDefinition
 
 /** The request after history projection, before ST post-processing and provider mapping. */
 data class SPresetRequest(
@@ -9,10 +10,13 @@ data class SPresetRequest(
     val outputLimit: Int,
     val stop: List<String>,
     val mode: String?,
+    val tools: List<PresetToolDefinition> = emptyList(),
+    val toolChoice: String? = null,
+    val consumeToolCalls: Boolean = false,
 )
 
 class SPresetRequestFailure(val reason: Reason = Reason.INVALID) : IllegalArgumentException("Invalid SPreset request") {
-    enum class Reason { INVALID, DISABLED_PARAMETER, FIXED_FIELD, UNSUPPORTED_FIELD, OUTPUT_LIMIT }
+    enum class Reason { INVALID, DISABLED_PARAMETER, FIXED_FIELD, UNSUPPORTED_FIELD, OUTPUT_LIMIT, TOOLS }
 }
 
 fun interface SPresetFinalRequest {

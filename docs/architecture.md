@@ -1,6 +1,6 @@
 # Tavern Player 当前实现架构
 
-> 状态：描述当前仓库已经建立的边界，更新于 2026-12-16。默认网页消息区、宿主桥和原程序装载已接入，范围见[网页运行契约](web-runtime.md)。
+> 状态：描述当前仓库已经建立的边界，更新于 2026-12-17。默认网页消息区、宿主桥和原程序装载已接入，范围见[网页运行契约](web-runtime.md)。
 >
 > 产品与兼容性决定见 [`product-direction.md`](product-direction.md)。
 
@@ -92,6 +92,8 @@ Player 从预设快照读取配置，导入时不执行脚本，无需安装社�
 | `FinalRequestProcessing` | 同步或异步函数可修改 `request` 并返回 undefined，也可返回替代对象。可读 `provider`、`model`、`source`、`stream`、`preview`。失败、尝试切换连接或返回不支持的字段时，以 `SPRESET_FINAL_REQUEST_FAILED` 中止发送。 |
 | `ForcedPostProcessing` | 先给请求填入 `custom_prompt_post_processing`，最终请求脚本可以覆盖它。脚本后再执行相邻同角色合并（merge）、转换中间 system（semi）、补首轮 user（strict）、合成 user（single）或不处理（空值）。claude 按合并处理，带 `_tools` 的模式只支持纯文本部分。 |
 | `OutputPreprocessing` | 主正文增量经脚本后进入预览、保存与后续正文处理。每次生成独立维护闭包、state 和 hold，结束时调用一次 final。出错时以模型原文替换已处理前缀，后续正文直通。推理、签名、用量和独立状态事件不经过脚本。 |
+| `MessageInjections` | 条目按 identifier 绑定推理、签名、函数调用与结果。允许空正文。应用条目条件后按消息顺序核对调用和结果，整组参与预算与裁剪。历史和请求脚本能看到示范调用与结果，不能拆开或改写这组消息。 |
+| `OutputPreprocessing.consumeToolCalls` | 与输出处理同时启用时允许顶层或最终请求脚本中的 `tools`、`tool_choice`。五种协议的流式响应在正常结束后汇总调用，按序将参数提取或经自定义 `toolCallFormatter` 格式化后交给同一正文处理会话。 |
 | `enable_stop_string` | 合并和停止开关均开启时，纯文本或 JSON 字符串列表按原序去重。即使本轮未命中合并标签也生效。Chat Completions 取前 4 个，Gemini GenerateContent 取前 5 个，Anthropic Messages 和 Gemini Interactions 传递列表。Responses 及匹配 o3、o4 的 Chat 模型省略。裁减和省略写入请求诊断。 |
 
 条目条件在独立 QuickJS 实例中执行，支持返回布尔值的同步或异步函数。只提供 `model`、`source`、`type`、当前 `entry`、`provider` 摘要以及 `chat` 中的 name、mes、is_user、is_system。来源按连接协议和已知服务判断，未知 OpenAI 兼容地址归入 custom。每条最多 250 ms、32 MiB 堆、1 MiB 栈，输入最多 2,097,152 个 UTF-16 代码单元，整批时间预算 2 s。没有宿主桥、网络、凭据或页面环境。异常、超时和非布尔结果只停用该条，诊断不回显异常正文。
@@ -102,7 +104,7 @@ Player 从预设快照读取配置，导入时不执行脚本，无需安装社�
 
 这些脚本沿用上述 QuickJS 隔离和单次限额。历史和最终请求脚本每类每轮累计执行预算各 2 s。正文脚本仅处理 `main` 通道，接收 chunk、hold、buffer、raw、output、state、stream 和 final，返回增量字符串或带 output、hold、state 的对象。处理时间累计预算 10 s，等待模型不计时。使用预设的网页辅助生成沿用这条路径，裸请求不套用预设。
 
-工具绑定、结构化消息注入和工具调用转正文保留配置。导入和旧库加载时按启用状态计算兼容提示，显示在预设卡片上。底层依赖与验收顺序见[结构化消息与工具设计](reference/spreset-tools.md)。未接入远程加载器、日志采集、上传或远程更新。
+条目工具绑定（`ToolBindings`）只保留配置。导入和旧库加载时按启用状态更新兼容提示，显示在预设卡片上。声明不包含 action，工具调用不会触发任意函数、额外请求或执行历史。未接入远程加载器、日志采集、上传或远程更新。协议差异、失败处理和后续设计见[结构化消息与工具设计](reference/spreset-tools.md)。
 
 回归入口为各模块的 `*SPreset*Test`、`PresetRepositoryTest`、`RoomConversationRepositoryTest`、`GenerationRequestMapperTest` 和 `ProtocolClientsTest`。本地样本测试按 SHA-256 识别四份预设，缺少素材时跳过。功能开关、异常和实际请求字段由独立夹具覆盖。
 

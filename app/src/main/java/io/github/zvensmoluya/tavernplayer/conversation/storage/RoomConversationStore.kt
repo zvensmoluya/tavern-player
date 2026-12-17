@@ -2,6 +2,8 @@ package io.github.zvensmoluya.tavernplayer.conversation.storage
 
 import android.content.Context
 import androidx.room.Room
+import io.github.zvensmoluya.tavernplayer.content.PresetToolDefinition
+import io.github.zvensmoluya.tavernplayer.content.SPresetMessageInjection
 import io.github.zvensmoluya.tavernplayer.conversation.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -119,11 +121,16 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
         ))).copy(runtimeState = reader.runtime(row.runtime))
         if (plans == PlanRead.HEADER) return header.copy(deferredPartsVariantId = id)
         val parts = dao.planParts(id)
+        val injections = parts.filter { it.kind == "injection" }.associate {
+            it.position to reader.value<SPresetMessageInjection>(it.content)
+        }
         return header.copy(
+            tools = parts.firstOrNull { it.kind == "tools" }?.let { reader.value<List<PresetToolDefinition>>(it.content) }.orEmpty(),
+            sentStructure = parts.firstOrNull { it.kind == "sent-structure" }?.let { reader.value<List<ContextPassage>>(it.content) }.orEmpty(),
             sentPassages = parts.filter { it.kind == "sent" }.map { ContextPassage(it.metadata, reader.text(it.content)) },
             contextNotes = parts.firstOrNull { it.kind == "context-notes" }?.let { reader.value<List<ContextPassage>>(it.content) }.orEmpty(),
             messages = parts.filter { it.kind == "message" }.map { json.decodeFromJsonElement<PreparedMessage>(
-                JsonObject(obj(it.metadata) + ("content" to JsonPrimitive(reader.text(it.content))))) },
+                JsonObject(obj(it.metadata) + ("content" to JsonPrimitive(reader.text(it.content))))).copy(injection = injections[it.position]) },
             trace = parts.filter { it.kind == "trace" }.map { reader.value(it.content) },
             diagnostics = parts.filter { it.kind == "diagnostic" }.map { reader.value(it.content) })
     }
@@ -242,16 +249,26 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
 
     private fun putPlan(codec: Codec, id: String, plan: GenerationPlan, previous: GenerationPlan?) {
         val meta = json.encodeToJsonElement(plan.copy(messages = emptyList(), trace = emptyList(), diagnostics = emptyList(),
-            contextNotes = emptyList(), sentPassages = emptyList(), runtimeState = ConversationRuntimeState()))
+            contextNotes = emptyList(), sentPassages = emptyList(), runtimeState = ConversationRuntimeState(),
+            tools = emptyList(), sentStructure = emptyList()))
             .jsonObject.filterKeys { it !in setOf("messages", "trace", "diagnostics", "runtimeState") }
         dao.put(PlanRow(id, JsonObject(meta).toString(), codec.value(plan.runtimeState)))
         if (plan.deferredPartsVariantId != null) {
             check(plan.deferredPartsVariantId == id && previous != null) { "生成明细引用无效" }
             check(plan.messages.isEmpty() && plan.trace.isEmpty() && plan.diagnostics.isEmpty() &&
-                plan.sentPassages.isEmpty() && plan.contextNotes.isEmpty()) { "修改生成明细前需要完整读取" }
+                plan.sentPassages.isEmpty() && plan.contextNotes.isEmpty() && plan.tools.isEmpty() &&
+                plan.sentStructure.isEmpty()) { "修改生成明细前需要完整读取" }
             return
         }
         val old = previous?.takeIf { it.deferredPartsVariantId == null }
+        if (plan.tools !== old?.tools) {
+            if (previous != null && old?.tools?.isEmpty() != true) dao.deletePlanParts(id, "tools")
+            if (plan.tools.isNotEmpty()) dao.put(PlanPartRow(id, "tools", 0, "{}", codec.value(plan.tools)))
+        }
+        if (plan.sentStructure !== old?.sentStructure) {
+            if (previous != null && old?.sentStructure?.isEmpty() != true) dao.deletePlanParts(id, "sent-structure")
+            if (plan.sentStructure.isNotEmpty()) dao.put(PlanPartRow(id, "sent-structure", 0, "{}", codec.value(plan.sentStructure)))
+        }
         if (plan.sentPassages !== old?.sentPassages) {
             dao.deletePlanParts(id, "sent")
             plan.sentPassages.forEachIndexed { index, passage ->
@@ -264,8 +281,14 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
         }
         if (plan.messages !== old?.messages) {
             dao.deletePlanParts(id, "message")
-            plan.messages.forEachIndexed { index, m -> dao.put(PlanPartRow(id, "message", index,
-                JsonObject(json.encodeToJsonElement(m.copy(content = "")).jsonObject - "content").toString(), codec.text(m.content))) }
+            if (previous != null) dao.deletePlanParts(id, "injection")
+            plan.messages.forEachIndexed { index, m ->
+                // Parameter and result JSON can exceed CursorWindow. Keep it in chunk-readable blobs.
+                m.injection?.let { dao.put(PlanPartRow(id, "injection", index, "{}", codec.value(it))) }
+                dao.put(PlanPartRow(id, "message", index,
+                    JsonObject(json.encodeToJsonElement(m.copy(content = "", injection = null)).jsonObject - "content").toString(),
+                    codec.text(m.content)))
+            }
         }
         if (plan.trace !== old?.trace) {
             dao.deletePlanParts(id, "trace")

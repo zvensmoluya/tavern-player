@@ -3,22 +3,31 @@ package io.github.zvensmoluya.modelgateway.gemini
 import io.github.zvensmoluya.modelgateway.ConnectionTarget
 import io.github.zvensmoluya.modelgateway.EndpointRules
 import io.github.zvensmoluya.modelgateway.GatewayException
+import io.github.zvensmoluya.modelgateway.GatewayStructure
+import io.github.zvensmoluya.modelgateway.GatewayTool
+import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
+import io.github.zvensmoluya.modelgateway.ToolCallStream
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
+import io.github.zvensmoluya.modelgateway.putToolOptions
 import io.github.zvensmoluya.modelgateway.string
+import io.github.zvensmoluya.modelgateway.toolArguments
 import io.github.zvensmoluya.modelgateway.transport.GatewayTransport
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 
 enum class GeminiContentRole(val wire: String) {
     USER("user"),
@@ -29,6 +38,7 @@ data class GeminiContent(
     val role: GeminiContentRole,
     val text: String,
     val thoughtSignature: String? = null,
+    val structure: GatewayStructure? = null,
 )
 
 data class GeminiThinkingConfig(
@@ -50,6 +60,8 @@ data class GeminiGenerateContentRequest(
     val presencePenalty: Double? = null,
     val thinking: GeminiThinkingConfig? = null,
     val stopSequences: List<String> = emptyList(),
+    val tools: List<GatewayTool> = emptyList(),
+    val toolChoice: String? = null,
 )
 
 data class GeminiGenerateContentUsage(
@@ -69,12 +81,15 @@ data class GeminiGenerateContentResult(
     val usage: GeminiGenerateContentUsage?,
     val finishReason: String?,
     val unknownEventCount: Int,
+    val toolCalls: List<GeneratedToolCall> = emptyList(),
 )
 
 data class GeminiTokenCount(val totalTokens: Long, val raw: JsonObject)
 
 sealed interface GeminiGenerateContentEvent {
     val raw: JsonObject
+
+    data class ToolCalls(val calls: List<GeneratedToolCall>, override val raw: JsonObject) : GeminiGenerateContentEvent
 
     data class TextDelta(val text: String, override val raw: JsonObject) : GeminiGenerateContentEvent
     data class ThoughtDelta(val text: String, override val raw: JsonObject) : GeminiGenerateContentEvent
@@ -92,13 +107,15 @@ class GeminiGenerateContentClient internal constructor(
             throw GatewayException.Configuration("GenerateContent client requires a GEMINI_GENERATE_CONTENT connection")
         }
         validateRequest(request)
+        val calls = ToolCallStream<GeminiGenerateContentEvent>(GeminiGenerateContentEvent::ToolCalls)
         transport.postSse(
             target = target,
             url = target.resolveStreamUrl(request.model),
             jsonBody = request.toJson().toString(),
         ).collect { frame ->
-            parse(frame.data).forEach { emit(it) }
+            parse(frame.data, calls).forEach { emit(it) }
         }
+        calls.publish { emit(it) }
     }
 
     suspend fun countTokens(target: ConnectionTarget, request: GeminiGenerateContentRequest): GeminiTokenCount {
@@ -117,12 +134,13 @@ class GeminiGenerateContentClient internal constructor(
             .encodedPath(countPath)
             .removeAllQueryParameters("alt")
             .build()
+        val wire = request.toJson()
         val body = buildJsonObject {
-            put("contents", request.toJson().getValue("contents"))
-            request.systemInstruction?.let {
-                put("systemInstruction", buildJsonObject {
-                    put("parts", buildJsonArray { add(buildJsonObject { put("text", it) }) })
-                })
+            putJsonObject("generateContentRequest") {
+                put("model", "models/" + EndpointRules.normalizeGeminiModelId(request.model))
+                for (key in listOf("contents", "systemInstruction", "tools", "toolConfig")) {
+                    wire[key]?.let { put(key, it) }
+                }
             }
         }
         val raw = parseTokenCountJson(transport.postJson(target, countUrl, body.toString()))
@@ -139,9 +157,11 @@ class GeminiGenerateContentAccumulator {
     private var usage: GeminiGenerateContentUsage? = null
     private var finishReason: String? = null
     private var unknown = 0
+    private val toolCalls = mutableListOf<GeneratedToolCall>()
 
     fun accept(event: GeminiGenerateContentEvent) {
         when (event) {
+            is GeminiGenerateContentEvent.ToolCalls -> toolCalls += event.calls
             is GeminiGenerateContentEvent.TextDelta -> text.append(event.text)
             is GeminiGenerateContentEvent.ThoughtDelta -> thought.append(event.text)
             is GeminiGenerateContentEvent.Signature -> signatures += event.signature
@@ -158,6 +178,7 @@ class GeminiGenerateContentAccumulator {
         usage = usage,
         finishReason = finishReason,
         unknownEventCount = unknown,
+        toolCalls = toolCalls.toList(),
     )
 }
 
@@ -197,18 +218,55 @@ private fun validateRequest(request: GeminiGenerateContentRequest) {
     }
 }
 
-private fun GeminiGenerateContentRequest.toJson(): JsonObject = buildJsonObject {
+fun GeminiGenerateContentRequest.toJson(): JsonObject = buildJsonObject {
+    putToolOptions(ModelProtocol.GEMINI_GENERATE_CONTENT, tools, toolChoice)
     put("contents", buildJsonArray {
         contents.forEach { content ->
             add(buildJsonObject {
                 put("role", content.role.wire)
                 put("parts", buildJsonArray {
-                    add(buildJsonObject {
+                    val data = content.structure
+                    if (data != null && data.reasoning.isNotEmpty()) addJsonObject {
+                        put("thought", true)
+                        put("text", data.reasoning)
+                        if (data.signature.isNotEmpty()) put("thoughtSignature", data.signature)
+                    }
+                    if (content.text.isNotEmpty() || data == null) addJsonObject {
                         put("text", content.text)
                         content.thoughtSignature?.let { put("thoughtSignature", it) }
-                    })
+                        if (data != null && data.reasoning.isEmpty() && data.signature.isNotEmpty()) {
+                            put("thoughtSignature", data.signature)
+                        }
+                    }
+                    data?.calls?.forEach { call ->
+                        addJsonObject {
+                            putJsonObject("functionCall") {
+                                put("id", call.id)
+                                put("name", call.name)
+                                put("args", call.arguments)
+                            }
+                            if (call.signature.isNotEmpty()) put("thoughtSignature", call.signature)
+                        }
+                    }
                 })
             })
+            val results = content.structure?.results.orEmpty()
+            if (results.isNotEmpty()) addJsonObject {
+                put("role", "user")
+                putJsonArray("parts") {
+                    results.forEach { result ->
+                        addJsonObject {
+                            putJsonObject("functionResponse") {
+                                put("id", result.id)
+                                put("name", result.name)
+                                val response = result.content
+                                if (!result.isError && response is JsonObject) put("response", response)
+                                else putJsonObject("response") { put(if (result.isError) "error" else "output", response) }
+                            }
+                        }
+                    }
+                }
+            }
         }
     })
     systemInstruction?.let {
@@ -240,7 +298,7 @@ private fun GeminiGenerateContentRequest.toJson(): JsonObject = buildJsonObject 
     }
 }
 
-private fun parse(data: String): List<GeminiGenerateContentEvent> {
+private fun parse(data: String, calls: ToolCallStream<GeminiGenerateContentEvent>): List<GeminiGenerateContentEvent> {
     val raw = try {
         json.parseToJsonElement(data) as? JsonObject
             ?: throw GatewayException.Protocol("GenerateContent event was not a JSON object")
@@ -251,7 +309,10 @@ private fun parse(data: String): List<GeminiGenerateContentEvent> {
     }
     return buildList {
         raw.obj("error")?.let { throw GatewayException.Protocol(it.string("message") ?: "GenerateContent stream error") }
-        raw.obj("promptFeedback")?.string("blockReason")?.let { add(GeminiGenerateContentEvent.Finished(it, raw)) }
+        raw.obj("promptFeedback")?.string("blockReason")?.let {
+            calls.abort()
+            add(GeminiGenerateContentEvent.Finished(it, raw))
+        }
         val candidates = raw["candidates"] as? JsonArray
         candidates?.forEach { candidateElement ->
             val candidate = candidateElement as? JsonObject ?: return@forEach
@@ -259,7 +320,14 @@ private fun parse(data: String): List<GeminiGenerateContentEvent> {
             parts?.forEach { partElement ->
                 val part = partElement as? JsonObject ?: return@forEach
                 val signature = part.string("thoughtSignature")
-                if (!signature.isNullOrEmpty()) add(GeminiGenerateContentEvent.Signature(signature, raw))
+                val call = part.obj("functionCall")
+                if (call != null) {
+                    if (call.containsKey("partialArgs") || call.string("willContinue") == "true") {
+                        throw GatewayException.Protocol("GenerateContent partial function argument paths are unsupported")
+                    }
+                    calls.add(null, call.string("id"), call.string("name"), call["args"].toolArguments(),
+                        signature = signature, anonymous = true)
+                } else if (!signature.isNullOrEmpty()) add(GeminiGenerateContentEvent.Signature(signature, raw))
                 val partText = part.string("text")
                 if (!partText.isNullOrEmpty()) {
                     val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
@@ -268,11 +336,13 @@ private fun parse(data: String): List<GeminiGenerateContentEvent> {
                         else GeminiGenerateContentEvent.TextDelta(partText, raw),
                     )
                 }
-                if (signature.isNullOrEmpty() && partText.isNullOrEmpty()) {
+                if (call == null && signature.isNullOrEmpty() && partText.isNullOrEmpty()) {
                     add(GeminiGenerateContentEvent.Unknown(raw))
                 }
             }
-            candidate.string("finishReason")?.let { add(GeminiGenerateContentEvent.Finished(it, raw)) }
+            candidate.string("finishReason")?.let {
+                addAll(calls.finish(GeminiGenerateContentEvent.Finished(it, raw), raw, it == "STOP"))
+            }
         }
         raw.obj("usageMetadata")?.let { usage ->
             add(
@@ -290,6 +360,6 @@ private fun parse(data: String): List<GeminiGenerateContentEvent> {
                 ),
             )
         }
-        if (isEmpty()) add(GeminiGenerateContentEvent.Unknown(raw))
+        if (isEmpty() && !calls.pending) add(GeminiGenerateContentEvent.Unknown(raw))
     }
 }

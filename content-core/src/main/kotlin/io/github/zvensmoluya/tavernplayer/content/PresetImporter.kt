@@ -91,6 +91,7 @@ class PresetImporter(
             }
 
             val spreset = readSPreset(raw, definitions, diagnostics)
+            readPresetTools(raw, spreset.settings, diagnostics)
             val regexScripts = parseRegexScripts(resolvePresetRegexes(raw, definitions, spreset.raw, diagnostics), diagnostics)
             detectPreservedCapabilities(raw, diagnostics)
 
@@ -490,9 +491,6 @@ class PresetImporter(
                 "THIRD_PARTY_SCRIPT_PRESERVED",
                 "检测到第三方脚本或运行时状态（${scriptKeys.joinToString()}）；导出时保留，但绝不会执行或联网加载",
             )
-        }
-        if (raw["tools"].hasMeaningfulValue() || raw["tool_choice"].hasMeaningfulValue()) {
-            diagnostics.warning("UNSUPPORTED_TOOLS_PRESERVED", "Preset 的 tools/tool_choice 已保留供导出，但不会参与生成")
         }
     }
 

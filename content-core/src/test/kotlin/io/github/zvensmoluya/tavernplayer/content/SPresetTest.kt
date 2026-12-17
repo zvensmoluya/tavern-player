@@ -151,13 +151,63 @@ class SPresetTest {
     }
 
     @Test
-    fun onlyEnabledStructuredBindingsShowCompatibilityWarnings() {
-        for (feature in listOf("ToolBindings", "MessageInjections")) {
-            for (enabled in listOf(true, false)) {
-                val asset = preset(extensions = """{"SPreset":{"$feature":{"entry":{"enabled":$enabled}}}}""")
-                val warnings = asset.diagnostics.filter { it.code == "UNSUPPORTED_SPRESET_FEATURE" }
-                assertEquals(if (enabled) listOf("SPreset.$feature") else emptyList(), warnings.map { it.source })
-            }
+    fun readsStructuredCallsAndResultsFromCurrentAndLegacySettings() {
+        val config = """
+            {"MessageInjections":{
+                "main":{"enabled":true,"reasoning":"reason","signature":"signed","toolCalls":[
+                    {"id":" a ","function":{"name":" roll ","arguments":"{\"size\":6}"},"signature":"call"},
+                    {"id":"b","name":"count","arguments":{"max":9}}
+                ],"toolResults":[]},
+                "result":{"enabled":true,"toolCalls":[],"toolResults":[
+                    {"tool_call_id":" a ","name":" roll ","content":{"number":4},"is_error":true},
+                    {"toolCallId":"b","content":"two"}
+                ]},
+                "disabled":{"enabled":false}
+            },
+            "OutputPreprocessing":{"enabled":true,"consumeToolCalls":true,
+                "toolCallFormatter":{"enabled":true,"script":"x => x.defaultText"}}}
+        """
+        val legacy = preset(settings = config)
+        val asset = roundTrip(preset(extensions = """{"SPreset":$config}"""))
+        assertEquals(legacy.sPreset, asset.sPreset)
+        assertTrue(asset.diagnostics.none { it.code.endsWith("SPRESET_FEATURE") || it.code == "INVALID_SPRESET_SETTING" })
+        val bindings = asset.sPreset.messageInjections
+        assertEquals(setOf("main", "result"), bindings.keys)
+        val main = bindings.getValue("main")
+        assertEquals("reason", main.reasoning)
+        assertEquals("signed", main.signature)
+        assertEquals(PresetToolCall("a", "roll", Json.parseToJsonElement("""{"size":6}""").jsonObject, "call"), main.toolCalls[0])
+        assertEquals(JsonPrimitive(9), main.toolCalls[1].arguments["max"])
+        val results = bindings.getValue("result").toolResults
+        assertEquals(PresetToolResult("a", "roll", Json.parseToJsonElement("""{"number":4}"""), true), results.first())
+        assertEquals(PresetToolResult("b", content = JsonPrimitive("two")), results.last())
+        assertEquals(SPresetScriptSettings(true, "x => x.defaultText"), asset.sPreset.outputPreprocessing.toolCallFormatter)
+    }
+
+    @Test
+    fun rejectsOnlyBrokenInjectionBindingsAndRetainsTheirOriginalJson() {
+        val source = """
+            {"SPreset":{"MessageInjections":{
+                "ok":{"enabled":true,"reasoning":"test","toolCalls":[],"toolResults":[]},
+                "duplicate":{"enabled":true,"toolCalls":[{"name":"a","id":"x"},{"name":"b","id":"x"}],"toolResults":[]},
+                "badJson":{"enabled":true,"toolCalls":[{"name":"a","id":"1","arguments":"[]"}],"toolResults":[]},
+                "noId":{"enabled":true,"toolCalls":[],"toolResults":[{"name":"a"}]},
+                "badShape":{"enabled":true,"toolCalls":{},"toolResults":[]}
+            }}}
+        """
+        val asset = roundTrip(preset(extensions = source))
+        assertEquals(setOf("ok"), asset.sPreset.messageInjections.keys)
+        assertEquals(Json.parseToJsonElement(source), asset.source["extensions"])
+        assertEquals(4, asset.diagnostics.count { it.code == "INVALID_SPRESET_SETTING" })
+        assertEquals(asset.diagnostics, asset.currentCompatibilityDiagnostics())
+    }
+
+    @Test
+    fun onlyEnabledExecutableBindingsShowCompatibilityWarnings() {
+        for (enabled in listOf(true, false)) {
+            val asset = preset(extensions = """{"SPreset":{"ToolBindings":{"entry":{"enabled":$enabled}}}}""")
+            val warnings = asset.diagnostics.filter { it.code == "UNSUPPORTED_SPRESET_FEATURE" }
+            assertEquals(if (enabled) listOf("SPreset.ToolBindings") else emptyList(), warnings.map { it.source })
         }
     }
 
@@ -177,13 +227,15 @@ class SPresetTest {
         """)
         assertEquals("assistant", partial.sPreset.chatSquash.role)
         assertTrue(partial.sPreset.chatSquash.enabled)
-        val unsupported = partial.diagnostics.single { it.code == "UNSUPPORTED_SPRESET_FEATURE" }
-        assertEquals("SPreset.OutputPreprocessing.consumeToolCalls", unsupported.source)
+        assertTrue(partial.diagnostics.none { it.code == "UNSUPPORTED_SPRESET_FEATURE" })
         val restored = roundTrip(partial).sPreset
         assertEquals("strict", restored.forcedPostProcessing)
         assertEquals(SPresetScriptSettings(true, "x => x.request"), restored.finalRequestProcessing)
-        assertEquals(SPresetScriptSettings(true, "x => x.chunk"), restored.outputPreprocessing)
-        val stale = partial.copy(diagnostics = partial.diagnostics + unsupported.copy(source = "SPreset.FinalRequestProcessing"))
+        assertEquals(SPresetScriptSettings(true, "x => x.chunk", consumeToolCalls = true), restored.outputPreprocessing)
+        val previous = partial.diagnostics.first().copy(
+            code = "UNSUPPORTED_SPRESET_FEATURE", source = "SPreset.OutputPreprocessing.consumeToolCalls",
+        )
+        val stale = partial.copy(diagnostics = partial.diagnostics + previous)
         assertEquals(partial.diagnostics.toSet(), stale.currentCompatibilityDiagnostics().toSet())
     }
 }

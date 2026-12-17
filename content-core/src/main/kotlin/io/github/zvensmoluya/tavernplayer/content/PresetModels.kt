@@ -163,6 +163,7 @@ data class PresetAsset(
 ) {
     /** Derived from the same immutable source and prompt snapshot, including pre-SPreset library files. */
     val sPreset: SPresetSettings by lazy { readSPreset(source, prompts).settings }
+    val outputTools: PresetTools by lazy { readPresetTools(source, sPreset) }
 
     /** Return a transaction-safe value graph that cannot observe later editor changes. */
     fun snapshot(): PresetAsset = copy(

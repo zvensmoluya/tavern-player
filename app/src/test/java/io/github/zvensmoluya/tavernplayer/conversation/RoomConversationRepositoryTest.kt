@@ -3,6 +3,8 @@ package io.github.zvensmoluya.tavernplayer.conversation
 import io.github.zvensmoluya.tavernplayer.conversation.storage.StreamChunk
 import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
 import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
+import io.github.zvensmoluya.tavernplayer.content.PresetToolDefinition
+import io.github.zvensmoluya.tavernplayer.content.SPresetMessageInjection
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.flow.first
@@ -176,7 +178,11 @@ class RoomConversationRepositoryTest {
             val initial = create(repository)
             val turn = initial.turns.last()
             val plan = GenerationPlan(
-                messages = listOf(PreparedMessage(MessageRole.SYSTEM, "prompt", PromptOrigin("test", emptyList()))),
+                messages = listOf(PreparedMessage(MessageRole.ASSISTANT, "prompt", PromptOrigin("test", emptyList()),
+                    injection = SPresetMessageInjection(reasoning = "推理".repeat(360_000), signature = "opaque"))),
+                tools = listOf(PresetToolDefinition("write", "output", buildJsonObject { put("type", "object") })),
+                toolChoice = "write",
+                sentStructure = listOf(ContextPassage("声明", "write")),
                 maxOutputTokens = 42, declaredContextTokens = null, assistantPrefill = "", presetId = "p", presetName = "Sample",
                 diagnostics = listOf(CompilationDiagnostic(DiagnosticSeverity.WARNING, "TEST", "sample warning")),
                 trace = listOf(CompilationTraceEntry("test", emptyList(), "included")),
@@ -191,7 +197,7 @@ class RoomConversationRepositoryTest {
             val opened = repository.openForPlay(initial.id, DemoConversationContent.preset, null)!!.record
             val header = opened.turns.last().selected.generationPlan!!
             assertEquals(plan.copy(messages = emptyList(), trace = emptyList(), diagnostics = emptyList(),
-                contextNotes = emptyList(), sentPassages = emptyList(),
+                contextNotes = emptyList(), sentPassages = emptyList(), sentStructure = emptyList(), tools = emptyList(),
                 deferredPartsVariantId = last.id), header)
             assertTrue(detailReads.isEmpty())
             assertEquals(plan, repository.readPlan(last.id))

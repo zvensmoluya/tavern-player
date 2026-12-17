@@ -1,9 +1,10 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
-import io.github.zvensmoluya.modelgateway.ConnectionTarget
-import io.github.zvensmoluya.modelgateway.GatewayException
-import io.github.zvensmoluya.modelgateway.ModelGateway
-import io.github.zvensmoluya.modelgateway.ModelProtocol
+import io.github.zvensmoluya.modelgateway.*
+import io.github.zvensmoluya.modelgateway.anthropic.toJson
+import io.github.zvensmoluya.modelgateway.chat.toJson
+import io.github.zvensmoluya.modelgateway.responses.toJson
+import io.github.zvensmoluya.modelgateway.gemini.toJson
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicMessage
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicMessagesEvent
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicMessagesRequest
@@ -35,13 +36,11 @@ import io.github.zvensmoluya.modelgateway.responses.ResponsesTextConfig
 import io.github.zvensmoluya.modelgateway.responses.ResponsesUsage
 import io.github.zvensmoluya.tavernplayer.connections.ConnectionRepository
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
-import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
-import io.github.zvensmoluya.tavernplayer.content.PresetGenerationSettings
-import io.github.zvensmoluya.tavernplayer.content.PresetReasoningEffort
-import io.github.zvensmoluya.tavernplayer.content.PresetVerbosity
+import io.github.zvensmoluya.tavernplayer.content.*
 import java.net.URI
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.*
 
 data class GenerationUsage(
     val inputTokens: Long? = null,
@@ -70,6 +69,9 @@ data class ProviderRequestPreview(
     val omittedPresetControls: List<PresetControlOmission> = emptyList(),
     /** Responses can move selected system messages ahead of earlier input messages. */
     val orderedSources: List<PreparedMessage>? = null,
+    val structuredMessages: List<PreparedMessage> = emptyList(),
+    val tools: List<PresetToolDefinition> = emptyList(),
+    val toolChoice: String? = null,
 )
 
 data class PresetControlOmission(
@@ -86,6 +88,8 @@ data class ProviderTokenValidation(
 sealed interface GenerationEvent {
     data class RequestPrepared(val preview: ProviderRequestPreview) : GenerationEvent
     data class TextDelta(val text: String, val replace: Boolean = false) : GenerationEvent
+    /** Only complete provider calls, never a request to execute code. */
+    data class ToolCalls(val calls: List<GeneratedToolCall>) : GenerationEvent
     data object ReasoningStarted : GenerationEvent
     data class ReasoningDelta(val text: String) : GenerationEvent
     data class ReasoningSignature(val signature: String) : GenerationEvent
@@ -130,6 +134,7 @@ class ModelGatewayConversationGenerator(
                 ProviderTokenValidation(count.totalTokens.toIntSafeCount(), TokenCountQuality.EXACT, "gemini-countTokens")
             }
             (prepared is PreparedGenerationRequest.Responses || prepared is PreparedGenerationRequest.Chat) &&
+                prepared.preview.structuredMessages.isEmpty() && prepared.preview.tools.isEmpty() &&
                 host.equals("api.openai.com", ignoreCase = true) -> plan.tokenAccounting?.let {
                 ProviderTokenValidation(it.inputTokens, it.quality, it.tokenizer)
             }
@@ -164,6 +169,7 @@ class ModelGatewayConversationGenerator(
         when (prepared) {
             is PreparedGenerationRequest.Responses -> gateway.responses.stream(target, prepared.request).collect { event ->
                 when (event) {
+                    is ResponsesEvent.ToolCalls -> emit(GenerationEvent.ToolCalls(event.calls))
                     is ResponsesEvent.TextDelta -> emit(GenerationEvent.TextDelta(event.text))
                     is ResponsesEvent.ReasoningDelta -> emit(GenerationEvent.ReasoningDelta(event.text))
                     is ResponsesEvent.Usage -> emit(GenerationEvent.Usage(event.usage.toGenerationUsage()))
@@ -179,6 +185,7 @@ class ModelGatewayConversationGenerator(
 
             is PreparedGenerationRequest.Chat -> gateway.chatCompletions.stream(target, prepared.request).collect { event ->
                 when (event) {
+                    is ChatCompletionsEvent.ToolCalls -> emit(GenerationEvent.ToolCalls(event.calls))
                     is ChatCompletionsEvent.TextDelta -> emit(GenerationEvent.TextDelta(event.text))
                     is ChatCompletionsEvent.ReasoningDelta -> emit(GenerationEvent.ReasoningDelta(event.text))
                     is ChatCompletionsEvent.Usage -> emit(GenerationEvent.Usage(event.usage.toGenerationUsage()))
@@ -192,6 +199,7 @@ class ModelGatewayConversationGenerator(
                 var reasoningOpen = false
                 gateway.anthropicMessages.stream(target, prepared.request).collect { event ->
                     when (event) {
+                        is AnthropicMessagesEvent.ToolCalls -> emit(GenerationEvent.ToolCalls(event.calls))
                         is AnthropicMessagesEvent.TextDelta -> emit(GenerationEvent.TextDelta(event.text))
                         is AnthropicMessagesEvent.ThinkingDelta -> {
                             if (!reasoningOpen) {
@@ -230,6 +238,7 @@ class ModelGatewayConversationGenerator(
                             if (thoughtStep) emit(GenerationEvent.ReasoningFinished)
                             thoughtStep = false
                         }
+                        is GeminiInteractionsEvent.ToolCalls -> emit(GenerationEvent.ToolCalls(event.calls))
                         is GeminiInteractionsEvent.TextDelta -> emit(GenerationEvent.TextDelta(event.text))
                         is GeminiInteractionsEvent.ThoughtDelta -> emit(GenerationEvent.ReasoningDelta(event.text))
                         is GeminiInteractionsEvent.Signature -> emit(GenerationEvent.ReasoningSignature(event.signature))
@@ -253,6 +262,7 @@ class ModelGatewayConversationGenerator(
                 var reasoningOpen = false
                 gateway.geminiGenerateContent.stream(target, prepared.request).collect { event ->
                     when (event) {
+                        is GeminiGenerateContentEvent.ToolCalls -> emit(GenerationEvent.ToolCalls(event.calls))
                         is GeminiGenerateContentEvent.TextDelta -> emit(GenerationEvent.TextDelta(event.text))
                         is GeminiGenerateContentEvent.ThoughtDelta -> {
                             if (!reasoningOpen) {
@@ -311,6 +321,17 @@ internal sealed interface PreparedGenerationRequest {
 }
 
 internal fun PreparedGenerationRequest.conservativeInputTokens(): Int {
+    if (preview.tools.isNotEmpty() || preview.structuredMessages.isNotEmpty()) {
+        // Include protocol envelopes and escaped JSON arguments, not just visible text.
+        val body = when (this) {
+            is PreparedGenerationRequest.Responses -> request.toJson()
+            is PreparedGenerationRequest.Chat -> request.toJson()
+            is PreparedGenerationRequest.Anthropic -> request.toJson()
+            is PreparedGenerationRequest.Interactions -> request.toJson()
+            is PreparedGenerationRequest.GenerateContent -> request.toJson()
+        }
+        return body.toString().toByteArray(Charsets.UTF_8).size + CONSERVATIVE_REQUEST_OVERHEAD
+    }
     val payloads = when (this) {
         is PreparedGenerationRequest.Responses -> buildList {
             request.instructions?.let(::add)
@@ -369,12 +390,13 @@ internal object GenerationRequestMapper {
                 omitted("stop", "Responses 无对应停止字符串参数")
             }
         }
+        val mapped = report.projectStructures(connection, plan)
         return when (protocol) {
-            ModelProtocol.OPENAI_RESPONSES -> responses(connection, plan, report)
-            ModelProtocol.OPENAI_CHAT_COMPLETIONS -> chat(connection, plan, report)
-            ModelProtocol.ANTHROPIC_MESSAGES -> anthropic(connection, plan, report)
-            ModelProtocol.GEMINI_INTERACTIONS -> interactions(connection, plan, report)
-            ModelProtocol.GEMINI_GENERATE_CONTENT -> generateContent(connection, plan, report)
+            ModelProtocol.OPENAI_RESPONSES -> responses(connection, mapped, report)
+            ModelProtocol.OPENAI_CHAT_COMPLETIONS -> chat(connection, mapped, report)
+            ModelProtocol.ANTHROPIC_MESSAGES -> anthropic(connection, mapped, report)
+            ModelProtocol.GEMINI_INTERACTIONS -> interactions(connection, mapped, report)
+            ModelProtocol.GEMINI_GENERATE_CONTENT -> generateContent(connection, mapped, report)
         }
     }
 
@@ -454,10 +476,13 @@ internal object GenerationRequestMapper {
                     MessageRole.ASSISTANT -> ResponsesRole.ASSISTANT
                 },
                 text = message.content,
+                structure = message.structure(),
             )
         }
         return PreparedGenerationRequest.Responses(
             request = ResponsesRequest(
+                tools = plan.gatewayTools(),
+                toolChoice = plan.toolChoice,
                 model = connection.selectedModel,
                 input = messages,
                 instructions = instructions,
@@ -521,6 +546,7 @@ internal object GenerationRequestMapper {
                 report.applied("verbosity")
                 value.wireValue.lowercase()
             }
+        val useRouter = plan.messages.any { it.injection != null } && connection.spresetSource() == "openrouter"
         val messages = plan.messages.map { message ->
             val name = message.authorName?.toOpenAiMessageName()
             if (!message.authorName.isNullOrBlank() && name == null) {
@@ -536,10 +562,13 @@ internal object GenerationRequestMapper {
                 },
                 content = message.content,
                 name = name,
+                structure = message.structure(useRouter),
             )
         }
         return PreparedGenerationRequest.Chat(
             request = ChatCompletionsRequest(
+                tools = plan.gatewayTools(),
+                toolChoice = plan.toolChoice,
                 stopSequences = report.stops(plan.stopStrings, when (connection.selectedModel.substringBefore('-')) {
                     "o3", "o4" -> 0
                     else -> 4
@@ -659,6 +688,7 @@ internal object GenerationRequestMapper {
             AnthropicMessage(
                 role = if (message.role == MessageRole.ASSISTANT) AnthropicRole.ASSISTANT else AnthropicRole.USER,
                 text = message.content,
+                structure = message.structure(),
             )
         }.mergeAnthropicRoles().toMutableList()
         val prefill = plan.assistantPrefill.takeIf(String::isNotBlank)?.takeIf {
@@ -671,7 +701,7 @@ internal object GenerationRequestMapper {
             }
         }
         prefill?.let { value ->
-            if (mapped.lastOrNull()?.role == AnthropicRole.ASSISTANT) {
+            if (mapped.lastOrNull()?.role == AnthropicRole.ASSISTANT && mapped.last().structure == null) {
                 val last = mapped.removeAt(mapped.lastIndex)
                 mapped += last.copy(text = last.text + "\n\n" + value)
             } else {
@@ -685,8 +715,14 @@ internal object GenerationRequestMapper {
                 "Preset 已关闭回复上限；Anthropic Messages 要求 max_tokens，已使用播放器安全预算",
             )
         }
+        val choice = if (thinking != null && plan.toolChoice != null && plan.toolChoice !in listOf("auto", "none")) {
+            report.omitted("tool_choice", "Claude 扩展思考不支持强制调用工具")
+            null
+        } else plan.toolChoice
         return PreparedGenerationRequest.Anthropic(
             request = AnthropicMessagesRequest(
+                tools = plan.gatewayTools(),
+                toolChoice = choice,
                 stopSequences = report.stops(plan.stopStrings),
                 model = connection.selectedModel,
                 messages = mapped,
@@ -705,6 +741,7 @@ internal object GenerationRequestMapper {
                 mapped.map { it.role.wire to it.text },
                 prefillApplied = prefill != null,
                 requestOutputLimit = plan.maxOutputTokens,
+                toolChoice = choice,
                 report = report,
             ),
         )
@@ -779,13 +816,15 @@ internal object GenerationRequestMapper {
                                 add(GeminiInteractionInputStep.Thought(block.signature.orEmpty(), block.text.ifBlank { null }))
                             }
                         }
-                        add(GeminiInteractionInputStep.ModelOutput(message.content))
+                        add(GeminiInteractionInputStep.ModelOutput(message.content, message.structure()))
                     }
                 }
             }
         }
         return PreparedGenerationRequest.Interactions(
             request = GeminiInteractionsRequest(
+                tools = plan.gatewayTools(),
+                toolChoice = plan.toolChoice,
                 stopSequences = report.stops(plan.stopStrings),
                 model = connection.selectedModel,
                 input = steps,
@@ -891,11 +930,14 @@ internal object GenerationRequestMapper {
                 role = if (message.role == MessageRole.ASSISTANT) GeminiContentRole.MODEL else GeminiContentRole.USER,
                 text = message.content,
                 thoughtSignature = signatures.singleOrNull(),
+                structure = message.structure(),
             )
         }
         val contents = raw.mergeGeminiRoles()
         return PreparedGenerationRequest.GenerateContent(
             request = GeminiGenerateContentRequest(
+                tools = plan.gatewayTools(),
+                toolChoice = plan.toolChoice,
                 stopSequences = report.stops(plan.stopStrings, 5),
                 model = connection.selectedModel,
                 contents = contents,
@@ -913,6 +955,9 @@ internal object GenerationRequestMapper {
             ),
             preview = ProviderRequestPreview(
                 protocol = connection.protocol,
+                structuredMessages = plan.messages.filter { it.injection != null },
+                tools = plan.tools,
+                toolChoice = plan.toolChoice,
                 model = connection.selectedModel,
                 systemInstruction = system,
                 messages = contents.map {
@@ -936,12 +981,16 @@ internal object GenerationRequestMapper {
         system: String?,
         messages: List<Pair<String, String>>,
         prefillApplied: Boolean = false,
+        toolChoice: String? = plan.toolChoice,
         requestOutputLimit: Int? = plan.maxOutputTokens.takeIf {
             plan.generationSettings.isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)
         },
         report: PresetMappingReport,
     ) = ProviderRequestPreview(
         protocol = connection.protocol,
+        structuredMessages = plan.messages.filter { it.injection != null },
+        tools = plan.tools,
+        toolChoice = toolChoice,
         model = connection.selectedModel,
         systemInstruction = system,
         messages = messages.map { (role, content) -> ProviderPreviewMessage(role, content) },
@@ -952,6 +1001,79 @@ internal object GenerationRequestMapper {
         appliedPresetControls = report.appliedControls(),
         omittedPresetControls = report.omissions(),
     )
+}
+
+private fun GenerationPlan.gatewayTools() = tools.map { GatewayTool(it.name, it.description, it.parameters) }
+
+private fun PreparedMessage.structure(openRouter: Boolean = false) = injection?.let { data ->
+    GatewayStructure(
+        calls = data.toolCalls.map { GatewayToolCall(it.id, it.name, it.arguments, it.signature) },
+        results = data.toolResults.map { GatewayToolResult(it.toolCallId, it.name, it.content, it.isError) },
+        reasoning = data.reasoning, signature = data.signature, openRouter = openRouter,
+    )
+}
+
+/** Translate only preset-owned structure. Conversation signatures stay on their original adapter path. */
+private fun PresetMappingReport.projectStructures(connection: StoredConnection, plan: GenerationPlan): GenerationPlan {
+    if (plan.tools.isEmpty() && plan.toolChoice == null && plan.messages.none { it.injection != null }) return plan
+    val protocol = connection.protocol
+    val chat = protocol == ModelProtocol.OPENAI_CHAT_COMPLETIONS
+    val source = connection.spresetSource()
+    val router = chat && source == "openrouter"
+    val claude = protocol == ModelProtocol.ANTHROPIC_MESSAGES
+    val generate = protocol == ModelProtocol.GEMINI_GENERATE_CONTENT
+    val interactions = protocol == ModelProtocol.GEMINI_INTERACTIONS
+    // Interactions carries thought signatures on thought steps, never on function_call.
+    val geminiCalls = generate ||
+        (router && connection.selectedModel.contains("google/gemini", ignoreCase = true))
+    val messages = plan.messages.mapNotNull { message ->
+        val data = message.injection ?: return@mapNotNull message
+        val names = data.toolCalls.associate { it.id to it.name }
+        require(names.size == data.toolCalls.size && data.toolResults.size == names.size &&
+            data.toolResults.map { it.toolCallId }.toSet() == names.keys) { "静态工具调用与结果未一一对应" }
+
+        var signature = data.signature
+        val calls = data.toolCalls.mapIndexed { index, call ->
+            when {
+                geminiCalls && index == 0 && call.signature.isEmpty() ->
+                    call.copy(signature = signature).also { signature = "" }
+                !generate && !router && call.signature.isNotEmpty() -> {
+                    omitted("tool_call.signature", "当前接口不支持调用级签名")
+                    call.copy(signature = "")
+                }
+                else -> call
+            }
+        }
+        val paired = data.reasoning.isNotEmpty() && signature.isNotEmpty()
+        val reasoning = data.reasoning.takeIf {
+            generate || interactions || router || (chat && source == "deepseek") || (claude && paired)
+        }.orEmpty()
+        if (reasoning != data.reasoning) omitted("message.reasoning", "当前接口无法表达这组预设推理与签名")
+        if (signature.isNotEmpty() && !(router || interactions || (claude && paired) ||
+                (generate && (message.content.isNotEmpty() || reasoning.isNotEmpty())))) {
+            omitted("message.signature", "当前接口无法表达这条预设签名")
+            signature = ""
+        }
+        if (calls.isEmpty() && reasoning.isEmpty() && signature.isEmpty()) {
+            return@mapNotNull message.copy(injection = null).takeIf { it.content.isNotEmpty() }
+        }
+        val results = data.toolResults.map { item ->
+            if (item.isError && !claude && !generate && !interactions) {
+                omitted("tool_result.is_error", "当前接口仅发送工具结果正文，不支持独立错误标记")
+            }
+            item.copy(name = names.getValue(item.toolCallId), isError = item.isError && (claude || generate || interactions))
+        }
+        applied("message_injections")
+        message.copy(role = MessageRole.ASSISTANT, injection = SPresetMessageInjection(reasoning, signature, calls, results))
+    }
+    if (plan.tools.isNotEmpty()) applied("tools")
+    val choice = plan.toolChoice?.takeIf { value ->
+        val supported = plan.tools.isNotEmpty() &&
+            (value in setOf("auto", "required", "none") || plan.tools.any { it.name == value })
+        if (!supported) omitted("tool_choice", "工具选择未匹配本轮声明")
+        supported
+    }
+    return plan.copy(messages = messages, toolChoice = choice)
 }
 
 private class PresetMappingReport {
@@ -1146,7 +1268,7 @@ private fun String.toOpenAiMessageName(): String? = takeIf { value ->
 
 private fun List<AnthropicMessage>.mergeAnthropicRoles(): List<AnthropicMessage> = fold(mutableListOf()) { result, item ->
     val previous = result.lastOrNull()
-    if (previous?.role == item.role) {
+    if (previous?.role == item.role && previous.structure == null && item.structure == null) {
         result[result.lastIndex] = previous.copy(text = previous.text + "\n\n" + item.text)
     } else {
         result += item
@@ -1156,7 +1278,8 @@ private fun List<AnthropicMessage>.mergeAnthropicRoles(): List<AnthropicMessage>
 
 private fun List<GeminiContent>.mergeGeminiRoles(): List<GeminiContent> = fold(mutableListOf()) { result, item ->
     val previous = result.lastOrNull()
-    if (previous?.role == item.role && previous.thoughtSignature == null && item.thoughtSignature == null) {
+    if (previous?.role == item.role && previous.thoughtSignature == null && item.thoughtSignature == null &&
+        previous.structure == null && item.structure == null) {
         result[result.lastIndex] = previous.copy(text = previous.text + "\n\n" + item.text)
     } else {
         result += item

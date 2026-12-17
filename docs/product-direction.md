@@ -158,7 +158,8 @@
 
 - 网页模式直接读取原脚本、消息页面和 EJS 入口。旧原生适配编译、安装、表单及状态展示已退出应用。历史设计见[原生适配归档](archive/README.md)。
 - World Book 书本级与条目级 activation override 跟随候选、截断和恢复；当前不存在完整 Tavern Helper、STscript、任意扩展事件/Macro 或通用外部执行框架。
-- 当前不复刻 ST ToolManager，不提供动态工具注册、tool execution/history 或递归工具生成。Preset 中的 function calling 等字段保留不等于获得执行能力。
+- 预设可以把工具调用和结果作为静态示范发送。启用 SPreset 工具调用转正文后，还可以声明输出函数，由模型把回复放入函数参数。播放器在本地提取文字，只把正文带入后续对话。协议与回退行为见[结构化消息与工具设计](reference/spreset-tools.md)。
+- 不执行工具、不建立工具执行历史、不自动续写。单独开启 `function_calling` 不会获得执行能力。Player 原生工具与社区条目工具绑定各自留待后续决策。
 
 ## 7. 角色资源与传输
 

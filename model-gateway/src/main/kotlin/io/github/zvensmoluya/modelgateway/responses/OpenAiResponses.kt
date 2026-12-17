@@ -2,11 +2,17 @@ package io.github.zvensmoluya.modelgateway.responses
 
 import io.github.zvensmoluya.modelgateway.ConnectionTarget
 import io.github.zvensmoluya.modelgateway.GatewayException
+import io.github.zvensmoluya.modelgateway.GatewayStructure
+import io.github.zvensmoluya.modelgateway.GatewayTool
+import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.OpenRouterClient
+import io.github.zvensmoluya.modelgateway.ToolCallStream
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
+import io.github.zvensmoluya.modelgateway.putToolOptions
 import io.github.zvensmoluya.modelgateway.string
+import io.github.zvensmoluya.modelgateway.toolArguments
 import io.github.zvensmoluya.modelgateway.transport.GatewayTransport
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -14,6 +20,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -28,6 +35,7 @@ enum class ResponsesRole(val wire: String) {
 data class ResponsesInputMessage(
     val role: ResponsesRole,
     val text: String,
+    val structure: GatewayStructure? = null,
 )
 
 data class ResponsesReasoning(
@@ -50,6 +58,8 @@ data class ResponsesRequest(
     val temperature: Double? = null,
     val topP: Double? = null,
     val store: Boolean? = null,
+    val tools: List<GatewayTool> = emptyList(),
+    val toolChoice: String? = null,
 )
 
 data class ResponsesUsage(
@@ -68,10 +78,13 @@ data class ResponsesResult(
     val status: String?,
     val responseId: String?,
     val unknownEventCount: Int,
+    val toolCalls: List<GeneratedToolCall> = emptyList(),
 )
 
 sealed interface ResponsesEvent {
     val raw: JsonObject
+
+    data class ToolCalls(val calls: List<GeneratedToolCall>, override val raw: JsonObject) : ResponsesEvent
 
     data class Started(val responseId: String?, override val raw: JsonObject) : ResponsesEvent
     data class TextDelta(val text: String, override val raw: JsonObject) : ResponsesEvent
@@ -92,6 +105,7 @@ class OpenAiResponsesClient internal constructor(
     fun stream(target: ConnectionTarget, request: ResponsesRequest): Flow<ResponsesEvent> = flow {
         requireProtocol(target)
         validateRequest(request)
+        val calls = ToolCallStream<ResponsesEvent>(ResponsesEvent::ToolCalls)
         val endpoint = target.openRouterEndpoints[request.model]
         if (endpoint != null && target.streamEndpoint != OpenRouterClient.RESPONSES_URL) {
             throw GatewayException.Configuration("Pinned provider requires the OpenRouter Responses endpoint")
@@ -99,8 +113,9 @@ class OpenAiResponsesClient internal constructor(
         val body = request.toJson(endpoint?.tag).toString()
         transport.postSse(target, target.resolveStreamUrl(request.model), body).collect { frame ->
             if (frame.data == "[DONE]") return@collect
-            parse(frame.data).forEach { emit(it) }
+            parse(frame.data, calls).forEach { emit(it) }
         }
+        calls.publish { emit(it) }
     }
 
     private fun requireProtocol(target: ConnectionTarget) {
@@ -117,9 +132,11 @@ class ResponsesAccumulator {
     private var finishReason: String? = null
     private var responseId: String? = null
     private var unknown = 0
+    private val toolCalls = mutableListOf<GeneratedToolCall>()
 
     fun accept(event: ResponsesEvent) {
         when (event) {
+            is ResponsesEvent.ToolCalls -> toolCalls += event.calls
             is ResponsesEvent.Started -> responseId = event.responseId ?: responseId
             is ResponsesEvent.TextDelta -> text.append(event.text)
             is ResponsesEvent.ReasoningDelta -> reasoning.append(event.text)
@@ -141,6 +158,7 @@ class ResponsesAccumulator {
         status = finishReason,
         responseId = responseId,
         unknownEventCount = unknown,
+        toolCalls = toolCalls.toList(),
     )
 }
 
@@ -160,7 +178,8 @@ private fun validateRequest(request: ResponsesRequest) {
     }
 }
 
-private fun ResponsesRequest.toJson(providerTag: String?): JsonObject = buildJsonObject {
+fun ResponsesRequest.toJson(providerTag: String? = null): JsonObject = buildJsonObject {
+    putToolOptions(ModelProtocol.OPENAI_RESPONSES, tools, toolChoice)
     providerTag?.let {
         put("provider", buildJsonObject {
             put("only", JsonArray(listOf(JsonPrimitive(it))))
@@ -171,10 +190,25 @@ private fun ResponsesRequest.toJson(providerTag: String?): JsonObject = buildJso
     put("stream", true)
     put("input", buildJsonArray {
         input.forEach { message ->
-            add(buildJsonObject {
+            if (message.text.isNotEmpty() || message.structure == null) addJsonObject {
                 put("role", message.role.wire)
                 put("content", message.text)
-            })
+            }
+            message.structure?.calls?.forEach { call ->
+                addJsonObject {
+                    put("type", "function_call")
+                    put("call_id", call.id)
+                    put("name", call.name)
+                    put("arguments", call.arguments.toString())
+                }
+            }
+            message.structure?.results?.forEach { result ->
+                addJsonObject {
+                    put("type", "function_call_output")
+                    put("call_id", result.id)
+                    put("output", result.text)
+                }
+            }
         }
     })
     instructions?.let { put("instructions", it) }
@@ -196,7 +230,7 @@ private fun ResponsesRequest.toJson(providerTag: String?): JsonObject = buildJso
     store?.let { put("store", it) }
 }
 
-private fun parse(data: String): List<ResponsesEvent> {
+private fun parse(data: String, calls: ToolCallStream<ResponsesEvent>): List<ResponsesEvent> {
     val raw = try {
         json.parseToJsonElement(data) as? JsonObject
             ?: throw GatewayException.Protocol("Responses event was not a JSON object")
@@ -205,7 +239,12 @@ private fun parse(data: String): List<ResponsesEvent> {
     } catch (error: Exception) {
         throw GatewayException.Protocol("Malformed Responses event JSON", error)
     }
-    return when (raw.string("type")) {
+    fun readItem(item: JsonObject?, index: Long?) {
+        if (item?.string("type") != "function_call") return
+        calls.add(index, item.string("call_id"), item.string("name"), item["arguments"].toolArguments(),
+            itemId = item.string("id"), open = item.string("status") == "incomplete")
+    }
+    return when (val type = raw.string("type")) {
         "response.created", "response.in_progress" -> listOf(
             ResponsesEvent.Started(raw.obj("response")?.string("id"), raw),
         )
@@ -221,14 +260,28 @@ private fun parse(data: String): List<ResponsesEvent> {
                 response?.obj("usage")?.let { add(ResponsesEvent.Usage(it.toUsage(), raw)) }
                 val status = if (raw.string("type") == "response.incomplete") "incomplete"
                     else response?.string("status") ?: "completed"
-                add(ResponsesEvent.Finished(status, response?.string("id"), raw))
+                if (status == "completed") {
+                    (response?.get("output") as? JsonArray)?.forEachIndexed { index, item ->
+                        readItem(item as? JsonObject, index.toLong())
+                    }
+                }
+                addAll(calls.finish(ResponsesEvent.Finished(status, response?.string("id"), raw), raw, status == "completed"))
             }
         }
-        "response.failed", "error" -> listOf(
-            ResponsesEvent.Failed(raw.obj("response")?.obj("error")?.string("message") ?: raw.obj("error")?.string("message"), raw),
-        )
-        "response.output_item.added",
-        "response.output_item.done",
+        "response.failed", "error" -> {
+            calls.abort()
+            val message = raw.obj("response")?.obj("error")?.string("message") ?: raw.obj("error")?.string("message")
+            listOf(ResponsesEvent.Failed(message, raw))
+        }
+        "response.output_item.added", "response.output_item.done" -> {
+            readItem(raw.obj("item"), raw.long("output_index"))
+            listOf(ResponsesEvent.Lifecycle(type, raw))
+        }
+        "response.function_call_arguments.delta", "response.function_call_arguments.done" -> {
+            calls.add(raw.long("output_index"), itemId = raw.string("item_id"),
+                arguments = raw["arguments"].toolArguments(), delta = raw.string("delta"))
+            emptyList()
+        }
         "response.content_part.added",
         "response.content_part.done",
         "response.output_text.done",

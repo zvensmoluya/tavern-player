@@ -2,23 +2,33 @@ package io.github.zvensmoluya.modelgateway.gemini
 
 import io.github.zvensmoluya.modelgateway.ConnectionTarget
 import io.github.zvensmoluya.modelgateway.GatewayException
+import io.github.zvensmoluya.modelgateway.GatewayStructure
+import io.github.zvensmoluya.modelgateway.GatewayTool
+import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
+import io.github.zvensmoluya.modelgateway.ToolCallStream
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
+import io.github.zvensmoluya.modelgateway.putInteractionChoice
+import io.github.zvensmoluya.modelgateway.putToolOptions
 import io.github.zvensmoluya.modelgateway.string
+import io.github.zvensmoluya.modelgateway.toolArguments
 import io.github.zvensmoluya.modelgateway.transport.GatewayTransport
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 sealed interface GeminiInteractionInputStep {
     data class UserInput(val text: String) : GeminiInteractionInputStep
-    data class ModelOutput(val text: String) : GeminiInteractionInputStep
+    data class ModelOutput(val text: String, val structure: GatewayStructure? = null) : GeminiInteractionInputStep
     data class Thought(val signature: String, val summary: String? = null) : GeminiInteractionInputStep
 }
 
@@ -32,6 +42,8 @@ data class GeminiInteractionsRequest(
     val previousInteractionId: String? = null,
     val store: Boolean? = null,
     val stopSequences: List<String> = emptyList(),
+    val tools: List<GatewayTool> = emptyList(),
+    val toolChoice: String? = null,
 )
 
 data class GeminiInteractionsUsage(
@@ -52,10 +64,13 @@ data class GeminiInteractionsResult(
     val status: String?,
     val interactionId: String?,
     val unknownEventCount: Int,
+    val toolCalls: List<GeneratedToolCall> = emptyList(),
 )
 
 sealed interface GeminiInteractionsEvent {
     val raw: JsonObject
+
+    data class ToolCalls(val calls: List<GeneratedToolCall>, override val raw: JsonObject) : GeminiInteractionsEvent
 
     data class Started(val interactionId: String?, override val raw: JsonObject) : GeminiInteractionsEvent
     data class StepStarted(val index: Int?, val stepType: String?, override val raw: JsonObject) : GeminiInteractionsEvent
@@ -78,13 +93,15 @@ class GeminiInteractionsClient internal constructor(
             throw GatewayException.Configuration("Interactions client requires a GEMINI_INTERACTIONS connection")
         }
         validateRequest(request)
+        val calls = ToolCallStream<GeminiInteractionsEvent>(GeminiInteractionsEvent::ToolCalls)
         transport.postSse(
             target = target,
             url = target.resolveStreamUrl(request.model),
             jsonBody = request.toJson().toString(),
         ).collect { frame ->
-            parse(frame.data, frame.event).forEach { emit(it) }
+            parse(frame.data, frame.event, calls).forEach { emit(it) }
         }
+        calls.publish { emit(it) }
     }
 }
 
@@ -96,9 +113,11 @@ class GeminiInteractionsAccumulator {
     private var status: String? = null
     private var interactionId: String? = null
     private var unknown = 0
+    private val toolCalls = mutableListOf<GeneratedToolCall>()
 
     fun accept(event: GeminiInteractionsEvent) {
         when (event) {
+            is GeminiInteractionsEvent.ToolCalls -> toolCalls += event.calls
             is GeminiInteractionsEvent.Started -> interactionId = event.interactionId ?: interactionId
             is GeminiInteractionsEvent.StepStarted,
             is GeminiInteractionsEvent.StepFinished,
@@ -125,6 +144,7 @@ class GeminiInteractionsAccumulator {
         status = status,
         interactionId = interactionId,
         unknownEventCount = unknown,
+        toolCalls = toolCalls.toList(),
     )
 }
 
@@ -141,11 +161,44 @@ private fun validateRequest(request: GeminiInteractionsRequest) {
     }
 }
 
-private fun GeminiInteractionsRequest.toJson(): JsonObject = buildJsonObject {
+fun GeminiInteractionsRequest.toJson(): JsonObject = buildJsonObject {
+    putToolOptions(ModelProtocol.GEMINI_INTERACTIONS, tools, toolChoice)
     put("model", model)
     put("stream", true)
     put("input", buildJsonArray {
         input.forEach { step ->
+            if (step is GeminiInteractionInputStep.ModelOutput && step.structure != null) {
+                val data = step.structure
+                if (data.signature.isNotEmpty() || data.reasoning.isNotEmpty()) addJsonObject {
+                    put("type", "thought")
+                    if (data.signature.isNotEmpty()) put("signature", data.signature)
+                    if (data.reasoning.isNotEmpty()) putJsonArray("summary") {
+                        addJsonObject { put("type", "text"); put("text", data.reasoning) }
+                    }
+                }
+                if (step.text.isNotEmpty()) addJsonObject {
+                    put("type", "model_output")
+                    putJsonArray("content") { addJsonObject { put("type", "text"); put("text", step.text) } }
+                }
+                data.calls.forEach { call ->
+                    addJsonObject {
+                        put("type", "function_call")
+                        put("id", call.id)
+                        put("name", call.name)
+                        put("arguments", call.arguments)
+                    }
+                }
+                data.results.forEach { result ->
+                    addJsonObject {
+                        put("type", "function_result")
+                        put("call_id", result.id)
+                        if (result.isError) put("is_error", true)
+                        put("name", result.name)
+                        putJsonArray("result") { addJsonObject { put("type", "text"); put("text", result.text) } }
+                    }
+                }
+                return@forEach
+            }
             add(when (step) {
                 is GeminiInteractionInputStep.UserInput -> buildJsonObject {
                     put("type", "user_input")
@@ -168,14 +221,17 @@ private fun GeminiInteractionsRequest.toJson(): JsonObject = buildJsonObject {
                 is GeminiInteractionInputStep.Thought -> buildJsonObject {
                     put("type", "thought")
                     put("signature", step.signature)
-                    step.summary?.let { put("summary", it) }
+                    step.summary?.let { summary ->
+                        putJsonArray("summary") { addJsonObject { put("type", "text"); put("text", summary) } }
+                    }
                 }
             })
         }
     })
     systemInstruction?.let { put("system_instruction", it) }
-    if (maxOutputTokens != null || seed != null || thinkingLevel != null || stopSequences.isNotEmpty()) {
+    if (maxOutputTokens != null || seed != null || thinkingLevel != null || stopSequences.isNotEmpty() || toolChoice != null) {
         put("generation_config", buildJsonObject {
+            toolChoice?.takeIf { tools.isNotEmpty() }?.let { putInteractionChoice(it) }
             maxOutputTokens?.let { put("max_output_tokens", it) }
             if (stopSequences.isNotEmpty()) put("stop_sequences", buildJsonArray { stopSequences.forEach { add(it) } })
             seed?.let { put("seed", it) }
@@ -186,7 +242,7 @@ private fun GeminiInteractionsRequest.toJson(): JsonObject = buildJsonObject {
     store?.let { put("store", it) }
 }
 
-private fun parse(data: String, sseEvent: String?): List<GeminiInteractionsEvent> {
+private fun parse(data: String, sseEvent: String?, calls: ToolCallStream<GeminiInteractionsEvent>): List<GeminiInteractionsEvent> {
     val raw = try {
         json.parseToJsonElement(data) as? JsonObject
             ?: throw GatewayException.Protocol("Interactions event was not a JSON object")
@@ -195,7 +251,16 @@ private fun parse(data: String, sseEvent: String?): List<GeminiInteractionsEvent
     } catch (error: Exception) {
         throw GatewayException.Protocol("Malformed Interactions event JSON", error)
     }
-    return when (raw.string("event_type") ?: sseEvent) {
+    val index = raw.long("index")
+    fun readStep(step: JsonObject?, position: Long?, open: Boolean) {
+        if (step?.string("type") == "function_call") {
+            calls.add(position, step.string("id"), step.string("name"), step["arguments"].toolArguments(),
+                signature = step.string("signature"), open = open)
+        }
+    }
+    val type = raw.string("event_type") ?: sseEvent
+    if (type == "step.start") readStep(raw.obj("step"), index, open = true)
+    return when (type) {
         "interaction.created" -> listOf(
             GeminiInteractionsEvent.Started(raw.obj("interaction")?.string("id"), raw),
         )
@@ -209,6 +274,11 @@ private fun parse(data: String, sseEvent: String?): List<GeminiInteractionsEvent
         "step.delta" -> {
             val delta = raw.obj("delta")
             when (delta?.string("type")) {
+                "arguments_delta" -> {
+                    if (calls.contains(index)) calls.add(index, delta = delta.string("arguments")
+                        ?: throw GatewayException.Protocol("Missing function argument delta"))
+                    emptyList()
+                }
                 "text" -> listOf(GeminiInteractionsEvent.TextDelta(delta.string("text").orEmpty(), raw))
                 "thought", "thought_summary" -> listOf(
                     GeminiInteractionsEvent.ThoughtDelta(delta.string("text").orEmpty(), raw),
@@ -220,6 +290,7 @@ private fun parse(data: String, sseEvent: String?): List<GeminiInteractionsEvent
             }
         }
         "step.stop" -> buildList {
+            calls.close(index)
             raw.obj("step_usage")?.let { usage -> add(GeminiInteractionsEvent.Usage(usage.toUsage(), raw)) }
             add(GeminiInteractionsEvent.StepFinished(raw["index"]?.toString()?.toIntOrNull(), raw))
         }
@@ -237,18 +308,26 @@ private fun parse(data: String, sseEvent: String?): List<GeminiInteractionsEvent
                         ),
                     )
                 }
-                add(
+                val status = interaction?.string("status") ?: "completed"
+                if (status == "completed" || status == "requires_action") {
+                    (interaction?.get("steps") as? JsonArray)?.forEachIndexed { i, item ->
+                        readStep(item as? JsonObject, i.toLong(), open = false)
+                    }
+                }
+                addAll(calls.finish(
                     GeminiInteractionsEvent.Finished(
-                        status = interaction?.string("status") ?: "completed",
+                        status = status,
                         interactionId = interaction?.string("id"),
                         raw = raw,
                     ),
-                )
+                    raw, status == "completed" || status == "requires_action", status == "requires_action",
+                ))
             }
         }
-        "interaction.failed", "error" -> listOf(
-            GeminiInteractionsEvent.Failed(raw.obj("error")?.string("message"), raw),
-        )
+        "interaction.failed", "error" -> {
+            calls.abort()
+            listOf(GeminiInteractionsEvent.Failed(raw.obj("error")?.string("message"), raw))
+        }
         else -> listOf(GeminiInteractionsEvent.Unknown(raw))
     }
 }

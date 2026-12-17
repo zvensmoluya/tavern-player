@@ -29,6 +29,7 @@ internal class StreamJournal(val id: String, val variantId: String) {
 }
 
 private fun encodeStreamEvent(event: GenerationEvent): Pair<String, String> = when (event) {
+    is GenerationEvent.ToolCalls -> error("Only processed tool output may be persisted")
     is GenerationEvent.TextDelta -> (if (event.replace) "text-replace" else "text") to event.text
     GenerationEvent.ReasoningStarted -> "reasoning-start" to ""
     is GenerationEvent.ReasoningDelta -> "reasoning" to event.text

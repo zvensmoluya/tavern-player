@@ -3,6 +3,7 @@ package io.github.zvensmoluya.tavernplayer.conversation
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter.*
 import io.github.zvensmoluya.tavernplayer.content.PresetReasoningEffort
+import io.github.zvensmoluya.tavernplayer.content.PresetTools
 import io.github.zvensmoluya.tavernplayer.content.PresetVerbosity
 import io.github.zvensmoluya.tavernplayer.content.SUPPORTED_SPRESET_POST_MODES
 import io.github.zvensmoluya.tavernplayer.conversation.SPresetRequestFailure.Reason
@@ -68,6 +69,7 @@ internal class QuickJsSPresetFinalRequest(
     private fun encode(input: SPresetRequest) = buildJsonObject {
         fixed.forEach { (key, value) -> put(key, value) }
         put("messages", SPresetMessages.encode(input.messages))
+        PresetTools(input.tools, input.toolChoice).toWire().forEach { (key, value) -> put(key, value) }
         put("custom_prompt_post_processing", input.mode.orEmpty())
         put("stop", JsonArray(input.stop.map { JsonPrimitive(it) }))
         with(input.settings) {
@@ -91,11 +93,18 @@ internal class QuickJsSPresetFinalRequest(
 
     private fun decode(body: JsonObject, input: SPresetRequest): SPresetRequest {
         val settings = input.settings
-        val allowed = fixed.keys + setOf("messages", "custom_prompt_post_processing", "stop") +
+        val allowed = fixed.keys + setOf("messages", "custom_prompt_post_processing", "stop", "tools", "tool_choice") +
             PresetGenerationParameter.entries.map { it.key }
         if (!allowed.containsAll(body.keys)) throw SPresetRequestFailure(Reason.UNSUPPORTED_FIELD)
         if (fixed.any { (key, value) -> body[key] != value }) throw SPresetRequestFailure(Reason.FIXED_FIELD)
         if (settings.disabledParameters.any { it.key in body }) throw SPresetRequestFailure(Reason.DISABLED_PARAMETER)
+        val tools = try {
+            val declarations = PresetTools.parse(body)
+            require(input.consumeToolCalls || declarations.definitions.isEmpty())
+            declarations
+        } catch (_: Exception) {
+            throw SPresetRequestFailure(Reason.TOOLS)
+        }
 
         fun JsonElement.string() = jsonPrimitive.also { require(it.isString) }.content
         fun number(p: PresetGenerationParameter) = body[p.key]?.jsonPrimitive?.also { require(!it.isString) }
@@ -131,7 +140,7 @@ internal class QuickJsSPresetFinalRequest(
         )
         return SPresetRequest(
             SPresetMessages.decode(body.getValue("messages"), input.messages, "spreset-final-request"),
-            edited, limit, stop, mode,
+            edited, limit, stop, mode, tools.definitions, tools.choice, input.consumeToolCalls,
         )
     }
 }

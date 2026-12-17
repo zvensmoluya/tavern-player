@@ -90,6 +90,7 @@ SillyTavern 和社区已经积累了非常丰富的内容生态：角色卡、�
 - 在角色详情的“角色资源”中识别并准备静态图片，持久保存在应用私有目录，支持离线查看、暂停与失败重试；无需配置模型，不参与 Native 编译；
 - 编辑一份全局默认用户身份，包括名字、描述和可选头像；新对话会捕获当时的身份；
 - 导入、切换、调整、恢复、另存为、删除和无损导出 ST OpenAI / Chat Completion Preset；
+- 支持 [SPreset 结构化示范和工具调用转正文](docs/reference/spreset-tools.md)。在「上下文 → 技术详情」查看当轮声明、调用与示范结果。播放器不执行工具，也不自动发起下一轮生成。
 - 使用卡片开场和备用开场创建独立 Conversation；新对话统一使用原生输入栏与单个 WebView 消息区；
 - 在声明的宿主范围内直接运行作者 HTML/JS，免编译准备 MVU/EJS，按需保存网页依赖并复用角色原图；
 - 在发送时执行卡片 World Book、Character Regex、Macro、Prompt 编排与 context 预算；
