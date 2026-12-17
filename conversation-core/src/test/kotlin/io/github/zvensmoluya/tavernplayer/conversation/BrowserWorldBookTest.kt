@@ -40,7 +40,7 @@ class BrowserWorldBookTest {
             character = record.character, persona = record.persona, history = history,
             preset = BuiltInPresets.default, runtimeState = record.runtimeState,
             worldBookState = record.worldBookState,
-            modelContextTokens = 32768, modelOutputTokens = 512, generationId = "world-book-test", ejsRenderer = renderer,
+            modelContextTokens = 32768, modelOutputTokens = 512, generationId = "world-book-test", ejsRenderer = { EjsResult(renderer(it)) },
         )) as CompilationResult.Success
     }
 

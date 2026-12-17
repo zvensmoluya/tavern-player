@@ -107,15 +107,15 @@ internal fun ReaderSectionHeader(title: String, count: Int, action: @Composable 
 
 @Composable
 internal fun ReaderEntryRow(
-    title: String, content: String, mode: WorldBookEntryMode?,
+    title: String, content: String, template: Boolean, mode: WorldBookEntryMode?,
     changed: Boolean, first: Boolean, last: Boolean, onClick: () -> Unit, tag: String,
 ) {
     val shape = RoundedCornerShape(topStart = if (first) 20.dp else 0.dp, topEnd = if (first) 20.dp else 0.dp,
         bottomStart = if (last) 20.dp else 0.dp, bottomEnd = if (last) 20.dp else 0.dp)
-    val preview = remember(content) {
+    val preview = remember(content, template) {
         when {
             content.isBlank() -> "暂无正文"
-            content.contains("<%") || content.trimStart().startsWith("<script", ignoreCase = true) -> "模板条目"
+            template || content.trimStart().startsWith("<script", ignoreCase = true) -> "模板条目"
             else -> content.take(300).replace(Regex("\\s+"), " ").trim()
         }
     }

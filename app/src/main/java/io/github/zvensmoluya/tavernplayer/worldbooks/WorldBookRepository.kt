@@ -42,7 +42,7 @@ data class GlobalWorldBook(
             val entryId = "$localId:entry:$index"
             val adjustment = captured[entry.id]
             if (adjustment?.mode == WorldBookEntryMode.FORCED) forced += entryId
-            if ("<%" in entry.content) templates += NativeWorldBookReference(localId, entryId, BrowserProgramReader.sha256(entry.content))
+            entry.ejsSourceSha256()?.let { templates += NativeWorldBookReference(localId, entryId, it) }
             entry.copy(id = entryId, content = adjustment?.content ?: entry.content,
                 enabled = adjustment?.mode?.let { it != WorldBookEntryMode.DISABLED } ?: entry.enabled)
         }

@@ -32,6 +32,7 @@ data class MacroContext(
     val now: Instant = Instant.now(),
     val zoneId: ZoneId = ZoneId.systemDefault(),
     val legacyStateJson: String? = null,
+    val characterTemplate: ((String, String, MacroTransaction) -> String)? = null,
 )
 
 data class MacroEvaluation(
@@ -324,17 +325,19 @@ class MacroEngine {
             return originalToken
         }
 
+        fun field(value: String): String = if ("<%" in value)
+            context.characterTemplate?.invoke(name, value, transaction) ?: value else value
         return when (name) {
             "char" -> context.character.promptName
             "user" -> context.persona.name
-            "charprompt" -> context.character.systemPrompt
-            "charinstruction" -> context.character.postHistoryInstructions
-            "chardescription", "description" -> context.character.description
-            "charpersonality", "personality" -> context.character.personality
-            "charscenario", "scenario" -> context.character.scenario
+            "charprompt" -> field(context.character.systemPrompt)
+            "charinstruction" -> field(context.character.postHistoryInstructions)
+            "chardescription", "description" -> field(context.character.description)
+            "charpersonality", "personality" -> field(context.character.personality)
+            "charscenario", "scenario" -> field(context.character.scenario)
             "persona" -> context.persona.description
-            "mesexamplesraw", "mesexamples" -> context.character.rawMessageExamples
-            "chardepthprompt" -> context.character.depthPrompt?.content.orEmpty()
+            "mesexamplesraw", "mesexamples" -> field(context.character.rawMessageExamples)
+            "chardepthprompt" -> field(context.character.depthPrompt?.content.orEmpty())
             "charcreatornotes", "creatornotes" -> context.character.creatorNotes
             "charfirstmessage", "greeting" -> greeting(context, args.firstOrNull())
             "charversion", "version", "char_version" -> context.character.characterVersion

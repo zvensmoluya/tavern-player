@@ -1028,11 +1028,13 @@ class ConversationSession(
             require(countValue == null || countValue == JsonPrimitive("all") || (countValue as? JsonPrimitive)?.intOrNull != null) { "max_chat_history 必须为非负整数或 all" }
             val count = countValue?.jsonPrimitive?.intOrNull
             require(count == null || count >= 0) { "max_chat_history 必须为非负整数" }
-            var history = record.promptMessages().let { if (count == null) it else it.takeLast(count) }
-            if (input.isNotBlank()) history = history + ConversationMessage(idGenerator(), MessageRole.USER, input, record.persona.name)
+            val savedHistory = record.promptMessages().let { if (count == null) it else it.takeLast(count) }
+            val history = if (input.isBlank()) savedHistory else
+                savedHistory + ConversationMessage(idGenerator(), MessageRole.USER, input, record.persona.name)
             val compileInput = globalBooks.apply(NormalGenerationInput(
                 character = record.character, persona = record.persona, history = history, preset = requireNotNull(preset),
                 worldBookState = record.worldBookState,
+                ejsSnapshot = record.ejsSnapshot(savedHistory, record.runtimeState, "quiet"),
                 runtimeState = record.runtimeState, conversationId = record.id, generationId = browserGenerationId.orEmpty(),
                 modelId = connection.selectedModel, modelContextTokens = limits.contextTokens?.toIntSafe(),
                 modelOutputTokens = limits.outputTokens?.toIntSafe(),
@@ -1185,11 +1187,10 @@ class ConversationSession(
         val requestRecord = if (appendAssistantTurn) record else record.copy(turns = record.turns.dropLast(1))
         // 发送、重试和重新生成只取对应玩家发言的提示。历史正文和正在起草的下一轮都不携带它。
         val player = requestRecord.turns.lastOrNull()?.takeIf { it.role == MessageRole.USER }?.selected
-        val runtimeBeforeGeneration = if (appendAssistantTurn) {
-            record.runtimeState
-        } else {
-            record.turns.lastOrNull()?.selected?.runtimeStateBefore ?: record.runtimeState
-        }
+        val checkpoint = if (appendAssistantTurn) record.runtimeState else record.turns.lastOrNull()?.selected?.runtimeStateBefore
+        val runtimeBeforeGeneration = checkpoint ?: record.runtimeState
+        val generationType = if (appendAssistantTurn) "normal" else "regenerate"
+        val history = requestRecord.promptMessages()
         mvuRuntime.validateCheckpoint(record.character, runtimeBeforeGeneration)
         val modelTokenLimits = connection.effectiveTokenLimits()
         val priorRuntime = record.runtimeState
@@ -1198,13 +1199,12 @@ class ConversationSession(
             character = record.character,
             worldBookState = record.worldBookState,
             persona = record.persona,
-            history = requestRecord.promptMessages(),
+            history = history,
+            ejsSnapshot = requestRecord.ejsSnapshot(history, checkpoint, generationType),
             turnGuidance = player?.takeUnless { it.browserHidden }?.turnGuidance.orEmpty(),
             diceToolEnabled = record.diceToolEnabled,
             preset = preset,
-            runtimeState = runtimeBeforeGeneration.copy(
-                lastGenerationType = if (appendAssistantTurn) "normal" else "regenerate",
-            ),
+            runtimeState = runtimeBeforeGeneration.copy(lastGenerationType = generationType),
             conversationId = record.id,
             generationId = generationId,
             modelId = connection.selectedModel,
@@ -1224,7 +1224,7 @@ class ConversationSession(
         val validationDiagnostics = mutableListOf<CompilationDiagnostic>()
         val validationTrace = mutableListOf<CompilationTraceEntry>()
         var plan: GenerationPlan? = null
-        val ejsCache = mutableMapOf<EjsTemplateRequest, String>()
+        val ejsCache = mutableMapOf<EjsTemplateRequest, EjsResult>()
         for (attempt in 0..MAX_PROVIDER_RECLIPS) {
             val compilation = withContext(projectionDispatcher) {
                 ejsRuntime.compile(compiler, baseInput.copy(maxInputTokens = localInputLimit), ejsCache)

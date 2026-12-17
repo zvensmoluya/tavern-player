@@ -75,6 +75,7 @@
 - Preset 不属于 Conversation 的剧情状态；Conversation 不绑定历史 Preset 来决定后续生成。单次请求使用不可变快照，并保存必要的生成诊断信息。
 - Preset 引用的 Macro、Regex、Tools 和 Provider 特殊能力分别受对应领域的产品边界约束。
 - 当前只导入可识别的 ST OpenAI / Chat Completion JSON。原生界面可另存为，助手可按默认模板创建。尚不支持 Text Completion Preset 或 Provider / 模型绑定。预设助手脚本受网页运行契约限制。
+- [EJS 提示词模板](reference/prompt-template.md)随本轮选中的预设条目、角色提示与已登记世界书运行。玩家切换候选或重新生成时，模板读取相应分支的变量。模板能向本次请求加入文字，不能靠模板写回存档。依赖网页私有状态或回复渲染钩子的玩法仍有限制。
 - 内置“默认”Preset 提供中性的起始配置，可编辑、可恢复且不可删除。导入和另存为的 Preset 也保留独立恢复基线。
 - 导入保留完整解析后的 JSON，包括定义池、全局 Prompt order、未使用定义、Prompt / Regex / 控制字段、未知扩展，以及 Provider / 模型、endpoint、自定义 headers/body 和凭据形字段。后几类只作为惰性兼容内容落盘和导出，不会自动改变 Player 连接、触发网络访问或获得执行权；不额外保留原文件的空白与格式。
 

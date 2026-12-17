@@ -134,7 +134,7 @@ Player 从预设快照读取配置，导入时不执行脚本，无需安装社�
 
 1. USER_INPUT storage Regex 与 Macro；
 2. prompt-side 历史投影；
-3. World Book 逐轮扫描、分组、概率、正文 Macro、预算与递归；入选的普通正文执行 WORLD_INFO Regex，已选 EJS 使用其只读模板入口；
+3. 从选中候选和聊天检查点生成 EJS 快照，处理初始变量、世界书条件与预处理、生成前钩子，再执行世界书扫描、分组、概率、正文 Macro、Regex、模板求值、预算与递归。
 4. examples、角色 / Preset overrides、模板、generation trigger、names behavior、system squash、depth prompt 和各 placement 注入；
 5. Player 固定的 Conversation State system projection、assistant prefill 与 context 预算 / 裁剪；
 6. Provider 最终计数与必要的重新裁剪。
@@ -239,7 +239,9 @@ OpenRouter 连接详情的「服务商」按当前模型获取官方端点目录
 
 ## EJS 提示词执行
 
-网页模式从原世界书读取 EJS 入口并绑定原文哈希。`PromptCompiler` 在条目触发/分组及 WORLD_INFO Regex/Macro 后请求求值；`QuickJsEjsRuntime` 在应用挂起边界执行 EJS 并提供只读 MVU 检查点、当前分支的 Prompt 历史和有限查询接口。编排与 Provider 重裁剪使用同一轮结果缓存，不重放脚本。世界书和最终上下文预算计入实际输出；渲染结果作为字面量插入，不再次执行 Macro/EJS。异常阻止请求，取消释放引擎。各模板实例独立，不保存另一份变量时间线。来源、确切历史范围语义及验证见 [EJS 接入记录](archive/ejs-quickjs-integration-20260907.md)。
+`ConversationSession` 在普通生成、重新生成和带预设的辅助生成开始时冻结选中分支的只读变量。网页世界书按登记哈希核对可执行字段。预设按本轮选择结果和覆盖规则进入编排。`PromptCompiler` 分别处理原始来源，检查 Macro 和 Regex 没有改写模板代码，再交给 `QuickJsEjsRuntime`。玩家发言、历史回复和求值输出不作为新模板。执行异常会阻止请求，取消时释放引擎。
+
+`GenerationEjs` 在一次编排内保存初始变量、`define` 数据和命名注入。每个顶层模板使用独立引擎，编排重入与 Provider 重裁剪按完整请求缓存正文和作用于本轮的数据，重新组装时不重复执行相同请求。普通世界书条目通过预算后才发布本条的定义与注入。位置注入保留历史、结构化消息与本轮提示的裁剪边界。接口与差异见 [EJS 提示词模板](reference/prompt-template.md)，最初接入记录见[归档](archive/ejs-quickjs-integration-20260907.md)。
 
 ## 首页布局与导航状态
 

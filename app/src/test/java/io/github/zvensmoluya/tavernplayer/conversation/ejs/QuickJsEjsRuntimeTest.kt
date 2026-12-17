@@ -28,7 +28,7 @@ class QuickJsEjsRuntimeTest {
             listOf(ConversationMessage("u", MessageRole.USER, "Continue.", "Traveler")), BuiltInPresets.default,
             modelContextTokens = 32768, modelOutputTokens = 1024)
         val runtime = QuickJsEjsRuntime(loadBundle = { bundle() })
-        val cache = mutableMapOf<EjsTemplateRequest, String>()
+        val cache = mutableMapOf<EjsTemplateRequest, EjsResult>()
         suspend fun compile(override: WorldBookEntryOverride): CompilationResult {
             val state = ConversationWorldBookState(playerOverrides = mapOf(book.id to mapOf(stage.id to override)))
             return runtime.compile(PromptCompiler(), input.copy(worldBookState = state), cache)
@@ -92,13 +92,13 @@ class QuickJsEjsRuntimeTest {
         val planner = object : GenerationPlanner {
             override fun compile(input: NormalGenerationInput): CompilationResult {
                 val current = request.copy(variables = buildJsonObject { putJsonObject("stat_data") { put("score", score) } })
-                assertEquals(score.toString(), input.ejsRenderer(current))
+                assertEquals(score.toString(), input.ejsRenderer(current).text)
                 return CompilationResult.Failure(emptyList())
             }
         }
         val input = NormalGenerationInput(DemoConversationContent.character.snapshot(), DemoConversationContent.persona,
             emptyList(), DemoConversationContent.preset)
-        val cache = mutableMapOf<EjsTemplateRequest, String>()
+        val cache = mutableMapOf<EjsTemplateRequest, EjsResult>()
         runtime.compile(planner, input, cache)
         runtime.compile(planner, input.copy(maxInputTokens = 2000), cache)
         assertEquals(1, calls)

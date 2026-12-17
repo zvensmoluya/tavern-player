@@ -22,9 +22,7 @@ data class GlobalWorldBookSnapshot(
         val global = books.filterNot { it.id in borrowedIds }
         val combined = input.character.worldBooks + borrowed.map { it.book } + global
         require(combined.distinctBy { it.id }.size == combined.size)
-        val templates = borrowed.flatMap { it.templates } + global.flatMap { book -> book.entries.filter { "<%" in it.content }.map {
-            NativeWorldBookReference(book.id, it.id, BrowserProgramReader.sha256(it.content))
-        } }
+        val templates = borrowed.flatMap { it.templates } + global.flatMap { it.ejsReferences() }
         return input.copy(
             character = input.character.copy(worldBooks = combined,
                 browserProgram = input.character.browserProgram?.let { it.copy(ejsTemplates = it.ejsTemplates + templates) }),

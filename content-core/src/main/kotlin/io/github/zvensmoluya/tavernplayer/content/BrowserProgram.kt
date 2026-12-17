@@ -38,11 +38,7 @@ object BrowserProgramReader {
         val root = if (asset.rawCard["data"] is JsonObject) "/data" else ""
         val data = asset.rawCard["data"] as? JsonObject ?: asset.rawCard
         val program = read(data["extensions"] as? JsonObject, root + "/extensions", "character")
-        return program.copy(ejsTemplates = asset.worldBooks.flatMap { book ->
-            book.entries.filter { "<%" in it.content }.map { entry ->
-                NativeWorldBookReference(book.id, entry.id, sha256(entry.content))
-            }
-        })
+        return program.copy(ejsTemplates = asset.worldBooks.flatMap { it.ejsReferences() })
     }
 
     fun preset(source: JsonObject): BrowserProgram =

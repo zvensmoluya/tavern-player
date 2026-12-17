@@ -15,6 +15,8 @@ import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
+import io.github.zvensmoluya.tavernplayer.content.PresetImporter
+import io.github.zvensmoluya.tavernplayer.content.PresetImportResult
 import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
 import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
 import io.github.zvensmoluya.tavernplayer.presets.ActivePresetSource
@@ -450,6 +452,55 @@ class ChatViewModelTest {
         } finally {
             androidx.lifecycle.ViewModelStore().apply { put("test", vm); clear() }
             directory.deleteRecursively()
+        }
+    }
+
+    @Test fun `preset EJS reads the selected visible branch and the pre-reply checkpoint for regeneration`() = runTest {
+        val template = "snapshot=<%= generateType %>|<%= getLocalVar('score') %>|<%= getMessageVar('score') %>|" +
+            "<%= getMessageVar('score', {withMsg:{id:0}, defaults:'-'}) %>|<%= lastMessageId %>"
+        val source = """{
+            "prompts":[{"identifier":"snapshot","role":"system","content":"$template"},{"identifier":"chatHistory","marker":true}],
+            "prompt_order":[{"character_id":100001,"order":[{"identifier":"snapshot"},{"identifier":"chatHistory"}]}]
+        }"""
+        val preset = (PresetImporter().import(source.toByteArray()) as PresetImportResult.Ready).preset
+        val assets = java.io.File(requireNotNull(System.getProperty("mvuProbeAssets")))
+        val ejs = io.github.zvensmoluya.tavernplayer.conversation.ejs.QuickJsEjsRuntime(loadBundle = {
+            java.io.File(assets.parentFile, "app-assets/ejs/runtime.js").readText()
+        })
+        val prompts = mutableListOf<String>()
+        val generator = FakeGenerator { _, plan -> flow {
+            prompts += plan.messages.joinToString("\n") { it.content }
+            emit(GenerationEvent.TextDelta("reply"))
+            emit(GenerationEvent.Finished("stop"))
+        } }
+        val directory = Files.createTempDirectory("preset-ejs-chat").toFile()
+        ConversationRepository(directory, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher).use { conversations ->
+            val saved = conversations.create(DemoConversationContent.character, DemoConversationContent.persona, preset)
+            val vm = ChatViewModel(repository(), PromptCompiler(), generator, conversations, FixedPresetSource(preset),
+                projectionDispatcher = mainDispatcherRule.dispatcher, ejsRuntime = ejs)
+            suspend fun invoke(method: String, args: String) {
+                val revision = vm.uiState.value.browserSnapshot.getValue("revision").jsonPrimitive.content
+                vm.invokeBrowser(BrowserActor("script"), revision, method, kotlinx.serialization.json.Json.parseToJsonElement(args).jsonObject)
+            }
+            try {
+                vm.loadConversation(saved.id)
+                awaitBrowserConversation(vm, saved.id)
+                invoke("variables.replace", """{"type":"chat","data":{"score":1}}""")
+                invoke("variables.replace", """{"type":"message","data":{"score":2}}""")
+                vm.updateInput("ask"); vm.send(); awaitMvuIdle(vm)
+                invoke("variables.replace", """{"type":"message","data":{"score":3}}""")
+                invoke("variables.replace", """{"type":"chat","data":{"score":4}}""")
+                vm.regenerate(); awaitMvuIdle(vm)
+                invoke("variables.replace", """{"type":"message","data":{"score":5}}""")
+                invoke("generation.generate", """{"max_chat_history":1,"user_input":"side"}""")
+                vm.previousVariant(); awaitMvuIdle(vm)
+                vm.updateInput("next"); vm.send(); awaitMvuIdle(vm)
+                invoke("generation.generate", """{"max_chat_history":0,"user_input":"only"}""")
+                assertEquals(listOf("normal|1|2|2|1", "regenerate|1|2|2|1", "quiet|1|5|5|1",
+                    "normal|4|3|2|3", "quiet|4|4|-|0"), prompts.map { it.substringAfter("snapshot=").lineSequence().first() })
+            } finally {
+                androidx.lifecycle.ViewModelStore().apply { put("test", vm); clear() }
+            }
         }
     }
 

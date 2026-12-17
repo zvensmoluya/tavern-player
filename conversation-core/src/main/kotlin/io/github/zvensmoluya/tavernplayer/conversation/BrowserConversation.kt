@@ -1,6 +1,7 @@
 ﻿package io.github.zvensmoluya.tavernplayer.conversation
 
 import io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader
+import io.github.zvensmoluya.tavernplayer.content.mvuProgram
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -258,7 +259,9 @@ object BrowserConversation {
                     val variables = (if (data == null) existing?.let(::variables) else data.getOrNull(i)) ?: buildJsonObject {}
                     require(extra is JsonObject && variables is JsonObject) { "候选数据必须为对象" }
                     val head = base.nativeHead()?.let { old -> old.mvuState?.let { old.copy(mvuState = it.withDirectReplacement(variables)) } }
-                    text(base, content).copy(browserVariables = variables, browserExtra = extra, browserHead = head ?: base.browserHead)
+                    text(base, content).copy(browserVariables = variables, browserExtra = extra, browserHead = head ?: base.browserHead,
+                        browserOwnVariables = base.browserOwnVariables ||
+                            (data != null && head == null && record.character.mvuProgram == null))
                 })
             }
             turn.variants.forEach { require(it.browserExtra.toString().length <= 1024 * 1024 && variables(it).toString().length <= 1024 * 1024) { "消息数据超过限制" } }
@@ -283,7 +286,10 @@ object BrowserConversation {
         val variant = turn.variants[candidate]
         val old = variant.nativeHead()
         val runtime = old?.mvuState?.let { old.copy(mvuState = it.withDirectReplacement(data)) }
-        val next = variant.copy(browserVariables = data, browserHead = runtime ?: variant.browserHead)
+        // An explicit empty value must not inherit the preceding message's data. MVU-backed
+        // candidates continue to follow the checkpoint, including subsequent initialization.
+        val next = variant.copy(browserVariables = data, browserHead = runtime ?: variant.browserHead,
+            browserOwnVariables = variant.browserOwnVariables || (runtime == null && record.character.mvuProgram == null))
         return record.copy(turns = record.turns.mapIndexed { i, t ->
             if (i != index) t else t.copy(variants = t.variants.mapIndexed { v, original -> if (v == candidate) next else original })
         }, runtimeState = if (index == record.turns.lastIndex && candidate == turn.selectedVariantIndex) runtime ?: record.runtimeState else record.runtimeState)

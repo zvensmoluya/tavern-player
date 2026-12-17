@@ -234,7 +234,7 @@ class ConversationWorldBookControllerTest {
         val forced = ConversationWorldBookController.setMode(original, "book", "entry", WorldBookEntryMode.FORCED)
         var calls = 0
         val literal = "LITERAL {{setvar::unexpected::yes}}"
-        val result = PromptCompiler().compile(input(forced).copy(ejsRenderer = { calls++; literal })) as CompilationResult.Success
+        val result = PromptCompiler().compile(input(forced).copy(ejsRenderer = { calls++; EjsResult(literal) })) as CompilationResult.Success
         assertEquals(1, calls)
         assertTrue(result.plan.messages.any { literal in it.content })
         assertFalse(result.plan.runtimeState.localVariables.containsKey("unexpected"))

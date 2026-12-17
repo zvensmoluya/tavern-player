@@ -20,6 +20,7 @@ data class WorldBookPreparedText(
     val content: String,
     val promptText: String = content,
     val recursionText: String = content,
+    val onAccepted: (() -> Unit)? = null,
 )
 
 data class WorldBookCharacterScan(
@@ -141,6 +142,7 @@ class WorldBookEngine(
                 val cost = estimateTokens(entry.content, macroContext.modelId)
                 val required = entry.id in forcedEntries[book.id].orEmpty()
                 if (required || entry.ignoreBudget || cost <= remainingBook) {
+                    prepared?.onAccepted?.invoke()
                     transaction.commitFrom(preparationTransaction)
                     if (prepared != null) {
                         preparedContent[entry] = prepared.promptText

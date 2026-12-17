@@ -1,6 +1,7 @@
 ﻿package io.github.zvensmoluya.tavernplayer.conversation
 
 import io.github.zvensmoluya.tavernplayer.content.ejsProgramTemplates
+import io.github.zvensmoluya.tavernplayer.content.ejsSourceSha256
 import io.github.zvensmoluya.tavernplayer.content.SPresetMessageInjection
 import io.github.zvensmoluya.tavernplayer.content.PresetTools
 import io.github.zvensmoluya.tavernplayer.content.consumesToolCalls
@@ -330,11 +331,22 @@ class PromptCompiler(
         messageVariables = messageVariables,
     )
 
-    override fun compile(input: NormalGenerationInput): CompilationResult =
-        compilePrompts(input.copy(character = input.worldBookState.applyCharacterSettings(input.character)))
+    override fun compile(input: NormalGenerationInput): CompilationResult {
+        // Player edits are text. Suppress changed programs before a marker or {{description}} can see them.
+        val state = input.worldBookState
+        val safe = if (state.characterSettingOverrides.isEmpty()) state else state.copy(
+            characterSettingOverrides = state.characterSettingOverrides.mapValues { (_, text) ->
+                if ("<%" in text) "" else text
+            },
+        )
+        return compilePrompts(input.copy(character = safe.applyCharacterSettings(input.character)))
+    }
 
     private fun compilePrompts(input: NormalGenerationInput): CompilationResult {
         val diagnostics = input.spresetDecisions.diagnostics.toMutableList()
+        input.worldBookState.characterSettingOverrides.forEach { (field, text) ->
+            if ("<%" in text) diagnostics += warning("STALE_EJS_TEMPLATE", "角色设定已改写，已跳过该模板", field.name)
+        }
         diagnostics += input.toolDiagnostics
         val trace = mutableListOf<CompilationTraceEntry>()
         val definitions = validatePreset(input.preset, diagnostics)
@@ -397,12 +409,12 @@ class PromptCompiler(
         val declaredTemplates = input.character.ejsProgramTemplates
         val staleTemplates = declaredTemplates.filterNot { ref ->
             input.character.worldBooks.find { it.id == ref.bookId }?.entries?.find { it.id == ref.entryId }
-                ?.let { io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader.sha256(input.worldBookState.entryContent(ref.bookId, it)) == ref.sourceContentSha256 } == true
+                ?.let { it.copy(content = input.worldBookState.entryContent(ref.bookId, it)).ejsSourceSha256() == ref.sourceContentSha256 } == true
         }
         staleTemplates.forEach { ref ->
             val entry = input.character.worldBooks.find { it.id == ref.bookId }?.entries?.find { it.id == ref.entryId }
             // 内容仍是模板时既不执行也不注入源码；作者把它改成普通文字后，按普通条目正常参与编排。
-            val message = if (entry?.let { input.worldBookState.entryContent(ref.bookId, it).contains("<%") } == true)
+            val message = if (entry?.let { it.copy(content = input.worldBookState.entryContent(ref.bookId, it)).ejsSourceSha256() } != null)
                 "世界书条目内容已变化，已跳过它的 EJS 模板注入"
             else "世界书条目内容已变化，不再作为模板执行，按普通文本参与"
             diagnostics += warning("STALE_EJS_TEMPLATE", message, ref.entryId)
@@ -432,27 +444,58 @@ class PromptCompiler(
             return CompilationResult.Failure(diagnostics + error("INVALID_CONVERSATION_MEMORY", "对话记忆引用已不存在"), trace)
         }
         // Literal EJS output is inserted only after all host macros; data never becomes another program.
-        val ejsLiteralPrefix = "\uE000ejs-${java.util.UUID.randomUUID()}-"
+        val ejsLiteralPrefix = "\uE000ejs-${input.literalNonce}-"
         val ejsLiterals = linkedMapOf<String, String>()
-        val ejsBlocks = Regex("<%[\\s\\S]*?%>")
+        fun literalMarker(output: String): String {
+            if (output.isBlank()) return ""
+            val marker = "$ejsLiteralPrefix${ejsLiterals.size}\uE001"
+            ejsLiterals[marker] = output
+            return marker
+        }
         val books = input.worldBookState.projectContent(worldBookText.books)
         val activationOverrides = input.worldBookState.effectiveActivation(input.character.worldBooks)
-        val worldInfoByTitle by lazy {
-            buildMap<String, String> {
-                for (book in books.filter { activationOverrides.isBookEnabled(it.id) }) {
-                    val overrides = input.worldBookState.playerOverrides[book.id].orEmpty()
-                    for (entry in book.entries) {
-                        if (overrides[entry.id]?.mode == WorldBookEntryMode.DISABLED) continue
-                        val title = entry.comment.ifBlank { entry.name }
-                        if (title.isNotBlank() && title !in this) put(title, entry.content)
-                    }
-                }
+        val ejs = GenerationEjs(input, projectedHistory, books, activationOverrides, activeTemplates, diagnostics, trace)
+        fun expandWorld(entry: io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition, tx: MacroTransaction): String {
+            val regexed = regexEngine.apply(entry.content, regexRules, RegexPlacement.WORLD_INFO,
+                RegexProjection.PROMPT, entry.depth, baseContext, tx)
+            diagnostics += regexed.diagnostics
+            return expand(regexed.text, entry.id, baseContext, tx, diagnostics)
+        }
+        val forcedEntries = input.worldBookState.forcedEntries()
+        if (input.character.browserProgram != null) {
+            ejs.initialVariables = ejsInitialVariables(books, activationOverrides, activeTemplates, diagnostics) { bookId, entry ->
+                ejs.evaluate("initial:$bookId:${entry.id}", entry.content, expandWorld(entry, transaction.fork()),
+                    allowInjection = false)
             }
         }
+        val world = prepareEjsWorld(books, activationOverrides, forcedEntries, activeTemplates, diagnostics, trace,
+            browser = input.character.browserProgram != null, generationId = input.generationId,
+            expand = { expandWorld(it, transaction.fork()) },
+            render = { sourceId, template -> ejs.render(sourceId, template) })
+        if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
+        val hookTexts = linkedMapOf<Pair<String, String>, String>()
+        fun renderHook(hook: EjsWorldHook, buffer: String = ""): String {
+            val entry = hook.entry
+            // @INJECT locates messages after outlets have been resolved. It cannot publish new outlets.
+            val text = ejs.evaluate("hook:${hook.bookId}:${entry.id}", entry.content, expandWorld(entry, transaction), buffer,
+                allowInjection = !entry.comment.startsWith("@INJECT"))
+            if (text.isNotBlank()) hookTexts[hook.bookId to entry.id] = text
+            return text
+        }
+        fun renderHooks(hooks: List<EjsWorldHook>, buffer: String = ""): List<PreparedMessage> =
+            hooks.mapNotNull { hook ->
+                val entry = hook.entry
+                val text = renderHook(hook, buffer)
+                if (text.isBlank()) {
+                    if (hook.required) diagnostics += error("FORCED_WORLD_BOOK_EMPTY", "必选生成条目没有输出", entry.id)
+                    null
+                } else PreparedMessage(MessageRole.SYSTEM, text, PromptOrigin("world-book", listOf(entry.id)), required = hook.required)
+            }
+        val before = renderHooks(world.before)
         val activation = worldBookEngine.activate(
-            books = if (memoryEntries.isEmpty()) books else listOf(
+            books = if (memoryEntries.isEmpty()) world.books else listOf(
                 io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition(NativeMemoryController.BOOK_ID, entries = memoryEntries)
-            ) + books,
+            ) + world.books,
             characterScan = characterScan,
             additionalScanText = memoryEntries.joinToString("\n") { it.content },
             projectedHistory = projectedHistory.map { message ->
@@ -469,39 +512,20 @@ class PromptCompiler(
             previousState = input.runtimeState.worldBookEntries,
             activationOverrides = activationOverrides,
             forcedBooks = input.worldBookState.forcedBooks,
-            forcedEntries = input.worldBookState.forcedEntries(),
+            forcedEntries = forcedEntries,
             turnIndex = input.runtimeState.generationIndex,
             messageCount = input.history.size,
             inputBudgetTokens = contextLimit?.let { (it - outputLimit).coerceAtLeast(0) },
             literalEntryIds = memoryEntries.map { it.id }.toSet(),
             prepareEntry = { bookId, entry, entryTransaction ->
-                if (staleTemplates.any { it.bookId == bookId && it.entryId == entry.id } && entry.content.contains("<%")) {
+                if (world.preprocessed(bookId, entry.id)) {
+                    WorldBookPreparedText(entry.content, literalMarker(entry.content))
+                } else if (staleTemplates.any { it.bookId == bookId && it.entryId == entry.id } && entry.content.contains("<%")) {
                     // 模板来源已变且仍是模板：既不执行它，也不把模板源码原样注入提示词。
                     WorldBookPreparedText("")
-                } else if (activeTemplates.any { it.bookId == bookId && it.entryId == entry.id }) {
-                    val regexed = regexEngine.apply(entry.content, regexRules, RegexPlacement.WORLD_INFO,
-                        RegexProjection.PROMPT, entry.depth, baseContext, entryTransaction)
-                    diagnostics += regexed.diagnostics
-                    val expanded = macroEngine.evaluate(regexed.text, baseContext, entryTransaction)
-                    diagnostics += expanded.diagnostics
-                    val originalBlocks = ejsBlocks.findAll(entry.content).map { it.value }.toList()
-                    val transformedBlocks = ejsBlocks.findAll(expanded.text).map { it.value }.toList()
-                    if (originalBlocks != transformedBlocks ||
-                        Regex("<%").findAll(expanded.text).count() != Regex("<%").findAll(entry.content).count()) {
-                        diagnostics += error("EJS_CODE_TRANSFORMED", "Regex 或 Macro 改变了 EJS 代码，不能执行动态拼接的模板", entry.id)
-                        WorldBookPreparedText("")
-                    } else {
-                        val output = input.ejsRenderer(EjsTemplateRequest(
-                            "$bookId:${entry.id}", expanded.text,
-                            input.runtimeState.mvuState?.data ?: input.runtimeState.browserChatVariables,
-                            projectedHistory.map { EjsHistoryMessage(it.role.name.lowercase(), it.content) },
-                            worldInfoByTitle,
-                        ))
-                        val marker = if (output.isBlank()) "" else "$ejsLiteralPrefix${ejsLiterals.size}\uE001"
-                        if (marker.isNotEmpty()) ejsLiterals[marker] = output
-                        trace += CompilationTraceEntry("ejs", listOf(bookId, entry.id), "rendered original template (${output.length} chars)")
-                        WorldBookPreparedText(output, marker, recursionText = expanded.text)
-                    }
+                } else if ("<%" in entry.content && activeTemplates.any { it.bookId == bookId && it.entryId == entry.id }) {
+                    val expanded = expandWorld(entry, entryTransaction)
+                    ejs.worldEntry("$bookId:${entry.id}", entry.content, expanded, ::literalMarker)
                 } else null
             },
         )
@@ -515,7 +539,7 @@ class PromptCompiler(
         )
         // 强制内容先沿原位置编排，但不再被后续 Macro 当作程序处理。
         // 即使预设关闭了目标 marker / outlet，也补入必选消息，不能静默丢失。
-        val requiredPrefix = "\uE000required-world-${java.util.UUID.randomUUID()}-"
+        val requiredPrefix = "\uE000required-world-${input.literalNonce}-"
         val requiredInjections = linkedMapOf<String, WorldBookInjection>()
         val injections = activation.injections.map { injection ->
             if (!injection.required) injection else {
@@ -528,7 +552,13 @@ class PromptCompiler(
             .filter { it.outletName.isNotBlank() }
             .groupBy(WorldBookInjection::outletName)
             .mapValues { (_, injections) -> injections.joinToString("\n") { it.content } }
-        val macroContext = baseContext.copy(outlets = outlets)
+        val promptContext = baseContext.copy(outlets = outlets)
+        val macroContext = promptContext.copy(characterTemplate = { source, value, tx ->
+            // A character macro can refer to a template even when the preset omits its marker.
+            // Expand its source in the parent context only once. Do not recurse through the callback.
+            val expanded = expand(value, source, promptContext, tx, diagnostics)
+            ejs.evaluate("character:$source", value, expanded)
+        })
 
         val resolved = mutableListOf<ResolvedPrompt>()
         val spreset = input.preset.sPreset
@@ -549,6 +579,7 @@ class PromptCompiler(
                 }
                 else -> resolvePrompt(
                     prompt,
+                    ejs,
                     enabledIds,
                     input,
                     injections,
@@ -583,7 +614,7 @@ class PromptCompiler(
                     injectionDepth = depthPrompt.depth,
                     injectionOrder = depthPrompt.order,
                 ),
-                content = expanded.text,
+                content = ejs.evaluate(CHARACTER_DEPTH_SOURCE, depthPrompt.content, expanded.text),
             )
         }
         injections.filter { it.position in DEPTH_POSITIONS }.forEach { injection ->
@@ -605,18 +636,20 @@ class PromptCompiler(
         }
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
 
-        val examples = projectExamples(input, injections, macroContext, transaction, diagnostics, trace)
+        val examples = if (resolved.any { it.collectionMarker == DIALOGUE_EXAMPLES_MARKER })
+            projectExamples(input, injections, macroContext, transaction, diagnostics, trace, ejs) else emptyList()
         val absolute = resolved.filter { it.definition.injectionPosition == InjectionPosition.ABSOLUTE }
         val literalPattern = Regex(Regex.escape(ejsLiteralPrefix) + "[0-9]+\uE001")
         fun restoreEjs(text: String): String = literalPattern.replace(text) { ejsLiterals.getValue(it.value) }
         val requiredPattern = Regex(Regex.escape(requiredPrefix) + "[0-9]+\uE001")
         fun restoreContent(text: String): String = restoreEjs(requiredPattern.replace(text) { requiredInjections.getValue(it.value).content })
-        val contextSources = ContextSources(input, activation, trace, ::restoreEjs)
         // 同一深度的内容在消息中仍按原顺序合并。保留各段来源，等必选标记还原后再决定哪些能裁。
         val depthGroups = java.util.IdentityHashMap<PreparedMessage, List<PreparedMessage>>()
         val injectedHistory = injectAbsolute(projectedHistory, absolute, trace, depthGroups)
         val historyCollection = buildList {
-            expand(input.preset.controlSettings.newChatPrompt, NEW_CHAT_SOURCE, macroContext, transaction, diagnostics)
+            if (resolved.none { it.collectionMarker == CHAT_HISTORY_MARKER }) return@buildList
+            val newChat = input.preset.controlSettings.newChatPrompt
+            ejs.evaluate(NEW_CHAT_SOURCE, newChat, expand(newChat, NEW_CHAT_SOURCE, macroContext, transaction, diagnostics))
                 .takeIf(String::isNotBlank)
                 ?.let { content -> add(PreparedMessage(MessageRole.SYSTEM, content, PromptOrigin("control", listOf(NEW_CHAT_SOURCE)))) }
             addAll(injectedHistory)
@@ -721,24 +754,47 @@ class PromptCompiler(
                 PreparedMessage(injection.role, marker, PromptOrigin("world-book", injection.entryIds), required = true)
             })
         }
+        val rawPrefill = input.preset.controlSettings.assistantPrefill
+        val expandedPrefill = ejs.evaluate(ASSISTANT_PREFILL_SOURCE, rawPrefill,
+            expand(rawPrefill, ASSISTANT_PREFILL_SOURCE, macroContext, transaction, diagnostics))
+        val after = if (world.after.isEmpty()) emptyList() else {
+            // Never expose the player's private turn guidance to a template.
+            val buffer = before.joinToString("") { it.content } + compiled.asSequence()
+                .filterNot { it.origin.stage == TURN_GUIDANCE_STAGE }.joinToString("") { restoreContent(it.content) }
+            renderHooks(world.after, buffer)
+        }
+        val contextSources = ContextSources(input, activation, trace) { ejs.resolve(restoreEjs(it)) }
         fun prepare(message: PreparedMessage): PreparedMessage {
             val requiredIds = requiredInjections.filterKeys { it in message.content }.values.flatMap { it.entryIds }
             val literal = message.copy(
-                content = restoreContent(message.content),
+                content = ejs.resolve(restoreContent(message.content)),
                 required = message.required || requiredIds.isNotEmpty(),
                 origin = if (requiredIds.isEmpty()) message.origin else
                     message.origin.copy(sourceIds = (message.origin.sourceIds + requiredIds).distinct()),
             )
+            if (literal.required && literal.content.isBlank() && message.content.isNotBlank()) {
+                diagnostics += error("FORCED_WORLD_BOOK_EMPTY", "必选条目的注入结果为空", literal.origin.sourceIds.firstOrNull())
+            }
             return contextSources.annotate(applyNamesBehavior(literal, input.preset.controlSettings.namesBehavior, trace))
         }
-        val prepared = compiled.flatMap { message ->
+        val body = compiled.flatMap { message ->
             val parts = depthGroups[message]
             when {
                 parts == null -> listOf(BudgetMessage(prepare(message)))
                 parts.any { it.injection != null } -> parts.map { BudgetMessage(prepare(it)) }
                 else -> listOf(mergeMessages(parts.map { BudgetMessage(prepare(it)) }, depth = true))
             }
-        }.bindStructuredMessages(diagnostics, trace)
+        }
+        val bound = (before.map { BudgetMessage(prepare(it)) } + body + after.map { BudgetMessage(prepare(it)) })
+            .filterNot { it.full.content.isBlank() && it.full.injection == null && it.full.origin.stage in setOf("prompt", "world-book") }
+            .bindStructuredMessages(diagnostics, trace)
+        val prepared = if (world.inject.isEmpty()) bound else {
+            // Preserve each original cut point, including the no-world alternative of a mixed depth group.
+            val originals = java.util.IdentityHashMap<PreparedMessage, BudgetMessage>()
+            bound.forEach { originals[it.full] = it }
+            injectEjsMessages(bound.map { it.full }, world.inject, diagnostics, trace) { renderHook(it) }
+                .map { originals[it] ?: BudgetMessage(prepare(it)) }
+        }
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
         val declarations = input.preset.outputTools
         val nativeTools = buildList {
@@ -757,13 +813,7 @@ class PromptCompiler(
             declarations.definitions.isNotEmpty() || nativeTools.isNotEmpty()
         val preparedForTransport = if (input.preset.controlSettings.squashSystemMessages)
             squashSystemMessages(prepared, trace, shouldProject) else prepared
-        val prefill = restoreContent(expand(
-            input.preset.controlSettings.assistantPrefill,
-            ASSISTANT_PREFILL_SOURCE,
-            macroContext,
-            transaction,
-            diagnostics,
-        ))
+        val prefill = ejs.resolve(restoreContent(expandedPrefill))
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
 
         val projectionDiagnostics = mutableListOf<CompilationDiagnostic>()
@@ -873,7 +923,8 @@ class PromptCompiler(
         )
         val texts = activation.entryTexts.associateBy { it.bookId to it.entryId }
         val statuses = input.character.worldBooks.associate { book -> book.id to book.entries.associate { entry ->
-            val text = texts[book.id to entry.id]?.content?.let(::restoreEjs)
+            val text = (texts[book.id to entry.id]?.content?.let(::restoreEjs)
+                ?: hookTexts[book.id to entry.id])?.let(ejs::resolve)
             val candidates = messages.filter { message ->
                 when {
                     message.origin.stage == TURN_GUIDANCE_STAGE -> false
@@ -903,10 +954,10 @@ class PromptCompiler(
                 toolChoice = request?.toolChoice,
                 nativeToolsEnabled = nativeTools.isNotEmpty(),
                 diagnostics = diagnostics.distinctBy { Triple(it.code, it.sourceId, it.message) },
-                trace = trace.map { it.copy(content = it.content?.let(::restoreContent)) },
+                trace = trace.map { it.copy(content = it.content?.let(::restoreContent)?.let(ejs::resolve)) },
                 runtimeState = nextRuntime,
                 tokenAccounting = budget.report,
-                activatedWorldBookEntries = activation.activatedEntryIds,
+                activatedWorldBookEntries = activation.activatedEntryIds + hookTexts.keys.map { it.second },
                 worldBookInjections = statuses,
                 contextNotes = contextSources.notes(statuses, activation, activationOverrides, trace),
                 nativeAdaptation = input.character.nativeAdaptation,
@@ -1104,6 +1155,7 @@ class PromptCompiler(
 
     private fun resolvePrompt(
         prompt: PromptDefinition,
+        ejs: GenerationEjs,
         enabledIds: Set<String>,
         input: NormalGenerationInput,
         world: List<WorldBookInjection>,
@@ -1138,24 +1190,36 @@ class PromptCompiler(
         var candidate = dynamic
         var expansionContext = context
         val nested = input.preset.sPreset.macroNest
+        fun original(replacement: String): String {
+            val text = expand(prompt.content, prompt.identifier, context, transaction, diagnostics, nested)
+            return if (ORIGINAL_MACRO.containsMatchIn(replacement))
+                ejs.evaluate("original:${prompt.identifier}", prompt.content, text) else text
+        }
         if (
             prompt.identifier == MAIN_MARKER && prompt.identifier in enabledIds &&
             input.character.systemPrompt.isNotBlank() && !prompt.forbidOverrides
         ) {
-            val original = expand(prompt.content, prompt.identifier, context, transaction, diagnostics, nested)
             candidate = input.character.systemPrompt
-            expansionContext = context.copy(original = original)
+            expansionContext = context.copy(original = original(candidate))
             trace += trace("character-override", prompt.identifier, "main overridden by Character Snapshot")
         } else if (
             prompt.identifier == JAILBREAK_MARKER && prompt.identifier in enabledIds &&
             input.character.postHistoryInstructions.isNotBlank() && !prompt.forbidOverrides
         ) {
-            val original = expand(prompt.content, prompt.identifier, context, transaction, diagnostics, nested)
             candidate = input.character.postHistoryInstructions
-            expansionContext = context.copy(original = original)
+            expansionContext = context.copy(original = original(candidate))
             trace += trace("character-override", prompt.identifier, "post-history instruction applied")
         }
-        val content = expand(candidate, prompt.identifier, expansionContext, transaction, diagnostics, nested)
+        val expanded = expand(candidate, prompt.identifier, expansionContext, transaction, diagnostics, nested)
+        val content = when {
+            prompt.identifier == PERSONA_DESCRIPTION_MARKER -> expanded
+            prompt.identifier == WORLD_INFO_BEFORE_MARKER || prompt.identifier == WORLD_INFO_AFTER_MARKER -> {
+                // World book bodies are data here, even if a macro or an author script supplied EJS text.
+                if (candidate.isEmpty()) "" else ejs.evaluate("format:${prompt.identifier}",
+                    input.preset.controlSettings.worldInfoFormat, expanded)
+            }
+            else -> ejs.evaluate("prompt:${prompt.identifier}", candidate, expanded)
+        }
         val entryIds = when (prompt.identifier) {
             WORLD_INFO_BEFORE_MARKER -> world.filter { it.position == WorldBookPosition.BEFORE_CHARACTER && !it.literal }.flatMap(WorldBookInjection::entryIds)
             WORLD_INFO_AFTER_MARKER -> world.filter { it.position == WorldBookPosition.AFTER_CHARACTER }.flatMap(WorldBookInjection::entryIds)
@@ -1225,24 +1289,27 @@ class PromptCompiler(
         transaction: MacroTransaction,
         diagnostics: MutableList<CompilationDiagnostic>,
         trace: MutableList<CompilationTraceEntry>,
+        ejs: GenerationEjs,
     ): List<PreparedMessage> = buildList {
         world.filter { it.position == WorldBookPosition.EXAMPLES_TOP }.forEach { injection ->
             add(PreparedMessage(injection.role, injection.content, PromptOrigin("world-book", injection.entryIds)))
         }
-        val raw = expand(input.character.rawMessageExamples, "character-examples", context, transaction, diagnostics)
+        val source = input.character.rawMessageExamples
+        val raw = ejs.evaluate("character-examples", source, expand(source, "character-examples", context, transaction, diagnostics))
         parseDialogueExamples(raw, input.character.promptName, input.persona.name).forEachIndexed { exampleIndex, example ->
-            expand(
+            val newExample = input.preset.controlSettings.newExampleChatPrompt
+            ejs.evaluate("$NEW_EXAMPLE_SOURCE-$exampleIndex", newExample, expand(
                 input.preset.controlSettings.newExampleChatPrompt,
                 "$NEW_EXAMPLE_SOURCE-$exampleIndex",
                 context,
                 transaction,
                 diagnostics,
-            )
+            ))
                 .takeIf(String::isNotBlank)
                 ?.let { add(PreparedMessage(MessageRole.SYSTEM, it, PromptOrigin("dialogue-example", listOf("$NEW_EXAMPLE_SOURCE-$exampleIndex")))) }
             example.messages.forEachIndexed { messageIndex, message ->
                 val sourceId = "example-$exampleIndex-$messageIndex"
-                val expanded = expand(message.content, sourceId, context, transaction, diagnostics)
+                val expanded = if ("<%" in source) message.content else expand(message.content, sourceId, context, transaction, diagnostics)
                 add(
                     PreparedMessage(
                         role = message.role,
@@ -1453,6 +1520,7 @@ class PromptCompiler(
         private const val PERSONA_DESCRIPTION_MARKER = "personaDescription"
         private const val DIALOGUE_EXAMPLES_MARKER = "dialogueExamples"
         private const val CHAT_HISTORY_MARKER = "chatHistory"
+        private val ORIGINAL_MACRO = Regex("""\{\{\s*original\b""", RegexOption.IGNORE_CASE)
         private const val JAILBREAK_MARKER = "jailbreak"
         private const val CHARACTER_DEPTH_SOURCE = "characterDepthPrompt"
         private const val NEW_CHAT_SOURCE = "newChatPrompt"

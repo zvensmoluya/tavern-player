@@ -17,6 +17,8 @@
 | C-11 | ERA 聊天变量、消息回滚与状态栏查询 | 原件 SHA-256 `eaa0451cfbc70b9f1f2d1fc239bc22e0d018ff2b61935ea0b840a322c8545a1b` |
 | P-01 | 本轮原生玩法与关系分析实验使用的社区预设 | 本机生成的测试资产 `community-preset.json`，原始文件 SHA-256 见下方 |
 | P-02 | [预设浮窗与快捷选项](#p-02-浮窗与快捷选项) | 原件 SHA-256 `914f62ad4543747f3395542e032c6c8b9f8282505c0abcfef6c3c049398c195f` |
+| P-03 | [两项 EJS 提示词开关](prompt-template.md#离线验证) | 原件 SHA-256 `efbf48b25b2f11a872f0f1254c57e2c1681428b98cc593b9afb30dc0c4888e45` |
+| P-04 | [默认预设请求对照样本](prompt-template.md#离线验证) | 原件 SHA-256 `e5f18f99d2cf646564bf7031db7873c81330acb082091fd986e0ea1f8d4f2a81` |
 
 C-05 曾同时被用于指代一个 JSON 原件（SHA-256 `68c9429e69a9c38d8e8b79cace03675c99ca48830ed25a49ac89ce61dda961a9`，见 [web-runtime 记录](../web-runtime.md)）。该 JSON 与 C-03 的 PNG 解出同一份卡数据，不是独立样本；正确编号以本表为准。HTML Surface 探针的历史编号 S-01/S-02/S-03 分别对应当前 C-05/C-06/C-07 的原件。复杂原件的 Player API 依赖核查见[样本依赖核查](sample-dependency-audit.md)。
 

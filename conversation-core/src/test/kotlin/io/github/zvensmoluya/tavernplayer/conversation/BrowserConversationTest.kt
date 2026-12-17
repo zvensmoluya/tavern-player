@@ -123,6 +123,24 @@ class BrowserConversationTest {
         assertEquals(JsonPrimitive(2), BrowserConversation.variables(changed.turns.last().selected)["choice"])
     }
 
+    @Test fun `explicit empty message data is distinct from an unset floor unless MVU owns the state`() {
+        val actor = BrowserActor("script")
+        val empty = args("""{"type":"message","data":{}}""")
+        val replaced = BrowserConversation.apply(record(), actor, "variables.replace", empty)
+        assertTrue(replaced.turns.single().selected.browserOwnVariables)
+        assertFalse(replaced.turns.single().variants.last().browserOwnVariables)
+        val swiped = BrowserConversation.apply(record(), actor, "messages.set",
+            args("""{"messages":[{"message_id":0,"swipes_data":[{},{}]}]}"""))
+        assertTrue(swiped.turns.single().variants.all { it.browserOwnVariables })
+        val mvu = ConversationRuntimeState(mvuState = MvuStateSnapshot("b", "p", args("""{"schema":{},"stat_data":{"score":8}}""")))
+        val initial = BrowserConversation.withRuntime(record(), mvu)
+        val next = BrowserConversation.apply(initial, actor, "variables.replace",
+            args("""{"type":"message","data":{"schema":{},"stat_data":{}}}"""))
+        assertFalse(next.turns.single().selected.browserOwnVariables)
+        val restored = BrowserConversation.withRuntime(next, mvu)
+        assertEquals(mvu.mvuState!!.data, BrowserConversation.variables(restored.turns.single().selected))
+    }
+
     @Test fun `regex replacement changes display but preserves prompt and original message`() {
         val initial = record().copy(character = record().character.copy(regexScripts = listOf(
             io.github.zvensmoluya.tavernplayer.content.RegexDefinition("r", "sample", "Opening", "Before", disabled = true,

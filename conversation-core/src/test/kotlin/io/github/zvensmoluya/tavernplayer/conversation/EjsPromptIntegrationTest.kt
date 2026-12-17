@@ -35,7 +35,7 @@ class EjsPromptIntegrationTest {
             assertEquals("PROJECTED_TEXT", request.history.single().content)
             assertEquals("user", request.history.single().role)
             assertEquals(base.runtimeState.mvuState!!.data, request.variables)
-            literal
+            EjsResult(literal)
         })) as CompilationResult.Success
         assertTrue(result.plan.messages.any { literal in it.content })
         assertFalse(result.plan.runtimeState.localVariables.containsKey("evil"))
@@ -50,7 +50,7 @@ class EjsPromptIntegrationTest {
         for ((state, expected) in listOf(runtime to runtime.mvuState!!.data, runtime.copy(mvuState = null) to chat)) {
             val result = PromptCompiler().compile(base.copy(runtimeState = state, ejsRenderer = { request ->
                 assertEquals(expected, request.variables)
-                "SCORE=" + request.variables.getValue("stat_data").jsonObject.getValue("score")
+                EjsResult("SCORE=" + request.variables.getValue("stat_data").jsonObject.getValue("score"))
             })) as CompilationResult.Success
             assertTrue(result.plan.messages.any { "SCORE=" in it.content })
         }
@@ -74,10 +74,10 @@ class EjsPromptIntegrationTest {
 
     @Test fun `world budget measures rendered output and does not commit dropped entry macros`() {
         val small = input("<% if (false) { %>" + "discard ".repeat(2000) + "<% } %>small", budget = 50)
-        val accepted = PromptCompiler().compile(small.copy(ejsRenderer = { "small" })) as CompilationResult.Success
+        val accepted = PromptCompiler().compile(small.copy(ejsRenderer = { EjsResult("small") })) as CompilationResult.Success
         assertTrue("template" in accepted.plan.activatedWorldBookEntries)
         val large = input("{{setvar::dropped::yes}}<%= 'expand' %>", budget = 10)
-        val dropped = PromptCompiler().compile(large.copy(ejsRenderer = { "expanded ".repeat(2000) })) as CompilationResult.Success
+        val dropped = PromptCompiler().compile(large.copy(ejsRenderer = { EjsResult("expanded ".repeat(2000)) })) as CompilationResult.Success
         assertFalse("template" in dropped.plan.activatedWorldBookEntries)
         assertFalse("dropped" in dropped.plan.runtimeState.localVariables)
         assertFalse(dropped.plan.messages.any { "expanded" in it.content })
@@ -94,7 +94,7 @@ class EjsPromptIntegrationTest {
         val staticEntry = base.character.worldBooks.single().entries.single().copy(content = "{{user}}")
         val result = PromptCompiler().compile(base.copy(character = base.character.copy(worldBooks =
             base.character.worldBooks + WorldBookDefinition("other", entries = listOf(staticEntry))),
-            ejsRenderer = { "{{user}}" })) as CompilationResult.Success
+            ejsRenderer = { EjsResult("{{user}}") })) as CompilationResult.Success
         val world = result.plan.messages.filter { "template" in it.origin.sourceIds }.joinToString("\n") { it.content }
         assertTrue(world.contains("{{user}}"))
         assertTrue(world.contains("Traveler"))
@@ -116,7 +116,7 @@ class EjsPromptIntegrationTest {
         val noOutputRecursion = base.copy(character = base.character.copy(worldBooks = listOf(WorldBookDefinition("book", recursiveScanning = true,
             entries = listOf(original, ghost.copy(keys = listOf("output-only-key")))))))
         var evaluations = 0
-        val literal = PromptCompiler().compile(noOutputRecursion.copy(ejsRenderer = { evaluations++; "output-only-key" })) as CompilationResult.Success
+        val literal = PromptCompiler().compile(noOutputRecursion.copy(ejsRenderer = { evaluations++; EjsResult("output-only-key") })) as CompilationResult.Success
         assertEquals(listOf("template"), literal.plan.activatedWorldBookEntries)
         assertEquals(1, evaluations)
     }

@@ -11,6 +11,7 @@
 | [实现架构](architecture.md) | 仓库实际运行方式、模块和状态归属 |
 | [首页布局探索与首版验证](design-explorations/2026-09-17-navigation-layout/README.md) | 四项底栏、全局对话与角色双视图；概念图不代表视觉风格定稿 |
 | [网页运行契约](web-runtime.md) | 原程序接口、资源固定、状态与恢复的已实现范围 |
+| [EJS 提示词模板](reference/prompt-template.md) | ST-Prompt-Template 生成阶段的语法、状态、世界书、注入和兼容边界 |
 | [本地试验版安装包](experimental-build.md) | 构建入口、独立包名、调试签名与覆盖更新限制 |
 | [HTML Surface 与免编译游玩](html-surface-discussion-20260909.md) | 路线讨论与背景；实现状态以网页运行契约为准 |
 | [性能调查与设计方向（2026-09-14）](performance-study-20260914.md) | 全链路源码调查、桌面规模实验与待讨论设计；不表示优化已实现 |

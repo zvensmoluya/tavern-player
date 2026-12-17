@@ -50,9 +50,9 @@ DISPLAY 正则的替换模板若用一对 Markdown 围栏包住一张 HTML 作�
 
 [SPreset 绑定工具](reference/spreset-tools.md#社区预设工具)在主聊天生成时使用独立的 QuickJS 环境。构建产物 `tool-host.js` 与网页包共用会话、变量、消息和世界书的数据转换逻辑，单独装入 QuickJS。两处不共享全局对象或事件，网页不能替预设授权或注册工具。工具读取当前对话快照，写入随本轮成功结束提交。
 
-独立的 MVU 加载语句与登记的 `mvu_zod` Schema 模块由已有 QuickJS MVU 宿主处理。原加载器不再进入 WebView，避免同一回复执行两次 MVU 更新。混合 MVU 加载器与其他副作用的脚本明确停用；多份 Schema 或不能在无 DOM 宿主装载的 Schema 不自动拆分。世界书中的 EJS 原模板按来源哈希登记，使用已有只读 QuickJS EJS 引擎；触发、Regex/Macro、求值缓存与预算继续走 PromptCompiler，无需模型适配产物。
+独立的 MVU 加载语句与登记的 `mvu_zod` Schema 模块由已有 QuickJS MVU 宿主处理。原加载器不再进入 WebView，避免同一回复执行两次 MVU 更新。混合 MVU 加载器与其他副作用的脚本明确停用；多份 Schema 或不能在无 DOM 宿主装载的 Schema 不自动拆分。生成时，QuickJS 独立执行选中的预设、角色提示和已登记的世界书模板。模板通过快照读取状态，不能直接访问 WebView。
 
-EJS 可通过 `await getwi(null, "标题")` 或 `await getwi("标题")` 读取普通世界书正文，别名为 `getWorldInfo`。按本轮参与编排的书序精确匹配标题（优先 comment，缺省用 name），首个命中生效，未命中返回空串。作者关闭自动激活的条目仍可被引用；玩家手动停用的条目跳过，玩家改写的正文以本轮快照为准。宿主按需传递命中的文字，计入 EJS 输入限额；返回文字按字面量使用。具名书、UID、正则匹配、附加上下文与嵌套 EJS 求值超出这组接口的支持范围。
+EJS 的 `getwi` 和 `getWorldInfo` 支持标题、具名书、书内 UID、正则和附加数据。仅对来源匹配的嵌套模板继续求值，限制引用深度和总次数。状态优先级、装饰器、注入与不支持的接口见 [EJS 提示词模板](reference/prompt-template.md)。
 
 MagVarUpdate 的 jsDelivr 入口由同一套规则识别，覆盖角色和预设的脚本准备、WebView 的直接请求及资源重定向后的最终地址。支持 `cdn`、`testingcf`、`fastly` 三个 HTTPS 镜像。无 ref、`@master`、`@beta` 表示使用播放器内置的固定 MVU。独立的静态导入、字面量动态导入（含 `await`），以及先用单个模块级 `const` 保存字面地址再动态导入，均可在开场前识别。解析仅检查语法。与其他作者逻辑混用的已识别导入会停用，运行时才算出的地址由 WebView 资源入口复核。指定其他版本或不受支持的镜像时会显示来源与原因，该程序内的 MVU 注册一并停用。
 
@@ -84,7 +84,7 @@ ERA 的 `retrieveDisplayedMessage` 取得该楼层 Markdown 展示正文的副�
 | 事件 | 注册、注销、一次性监听、顺序调整、自定义异步事件；消息、候选、渲染、生成和 MVU 更新事件 | 不提供完整扩展事件集合；同一作者会话内支持跨页面同步 `eventEmitAndWait`，不访问其他对话 |
 | 生成 | `generate` 使用当前连接和预设；`generateRaw` 接受显式 role/content 数组；生成 ID、流式事件与停止 | 不接受 custom_api、凭据、任意 Provider、工具、图片或注入/覆盖参数；raw 不接受内置 marker 名称 |
 | MVU | 初始化、完整回复更新、候选检查点读取和直接替换 | 替换保留原 schema；不提供完整扩展编辑器/设置、跨引擎共享闭包 |
-| EJS | 已登记原世界书模板的只读求值 | 页面私有状态须先通过宿主保存；未完成初始化导致缺少变量时明确失败 |
+| EJS | 在生成阶段执行预设、角色提示和登记世界书，读取所选候选与会话变量 | 网页私有状态需先经宿主保存。未提供 DOM、跨轮写入和回复渲染钩子 |
 | 世界书 | `getWorldbook` 与旧版 `getLorebookEntries` 读取；条目读写 `createWorldbookEntries` / `updateWorldbookWith` / `replaceWorldbook` / `deleteWorldbookEntries` 及旧版 `setLorebookEntries` / `replaceLorebookEntries` / `createLorebookEntries` / `deleteLorebookEntries` / `updateLorebookEntriesWith`；书级 `getWorldbookNames` / `getCharWorldbookNames` / `getCharLorebooks` / `rebindCharWorldbooks` / `createWorldbook` / `createOrReplaceWorldbook` / `deleteWorldbook`；`setWorldbookEnabled` / `setWorldbookEntryEnabled` 启停 | 只改当前对话快照与本次对话的世界书意图，不改变其他角色资产；启停与改写属于会话、不随候选回退；作者接口尚未接入独立全局书库与聊天文件作用域（`getGlobalWorldbookNames` 仍返回空、`rebindGlobalWorldbooks` 明确拒绝；玩家全局书由生成入口单独捕获）；不提供世界书引擎设置（`getLorebookSettings` / `setLorebookSettings`）；条目 `filters` 与 `automation_id` 不支持 |
 | Regex | `getTavernRegexes` / `replaceTavernRegexes` / `updateTavernRegexesWith` 管理当前角色及 `type: 'preset'` 的指定预设或 `in_use` | 旧 scope=character/all 仍指角色规则。全局规则、任意角色资产、同步格式化及 Macro 回调未接入 |
 | 预设控制台 | `getPresetNames`、`getLoadedPresetName`、`loadPreset`、`getPreset`、`createPreset`、`createOrReplacePreset`、`deletePreset`、`renamePreset`、`replacePreset`、`setPreset`、`updatePresetWith`、三个提示词分类函数和 `default_preset` | `render` 接受原枚举，界面由原生状态驱动。未提供完整 `SillyTavern.getContext()` 和生成前请求改写 |
@@ -189,12 +189,12 @@ C-05 JSON SHA-256 为 `68c9429e69a9c38d8e8b79cace03675c99ca48830ed25a49ac89ce61d
 - 书级操作：新建的书先不参与编排，要由 `rebindCharWorldbooks` 或 `setWorldbookEnabled` 显式启用。`rebindCharWorldbooks` 在本次对话的书集合内同时决定参与项与顺序，不新增或删除书。这些作者接口的书集合与参与状态仍属于这场对话；玩家的独立全局书库由原生管理页维护，尚未映射到作者接口的注册表或绑定。这与上游“全局世界书目录 + 绑定”的结构不同。
 - 书级三态：「不参与」（`setWorldbookEnabled(name,false)`）／「自动」（默认，按作者规则）／「必定生效」（`worldbook.books.force`）。必定生效使该书**当前已启用**条目按常开处理并跳过概率，启停、互斥分组、预算、顺序与位置照常——因此它不会把成对的默认关闭变体一起塞进提示词。这是 Player 自己的产品能力，ST 没有按书强制激活的概念。
 - 正文改写留痕：条目正文被改写（界面上编辑或作者程序写入）时记下改写前的原文，会话内据此显示「已改过」并提供恢复（`worldbook.entries.restore`，可按条目或整本书）。恢复只动正文，不影响启停与必定生效；把内容改回原文会让留痕自动消失。恢复入口需要向用户说明：作者的设计可能已经被改动破坏，恢复只还原正文、不还原剧情影响。
-- 条目内容变化后的 EJS 模板：模板引用按登记时的原文哈希校验。内容被改写后，该模板不再执行，而是记一条 `STALE_EJS_TEMPLATE` 警告并继续本轮编排；这取代了此前“整张卡编译失败、这场对话无法再生成”的行为。改写后内容仍含 `<%` 的条目不注入模板源码，避免把无法执行的片段塞进提示词；作者把它改成普通文字后，该条目按普通世界书条目正常进入下一轮提示词。已安装的 Native 适配仍按来源哈希保持严格失败。
+- 世界书来源核对覆盖 EJS 正文、`@@if` 条件、初始变量与预处理用的动态关键字。改写导致来源失效时报告 `STALE_EJS_TEMPLATE`。新建或改写的未登记程序跳过并提示，改成普通正文后仍能参与扫描。强制项无法生成有效文字时阻止请求。旧 Native 适配保持严格校验。
 - 提交与原子性沿用变量写入：一次提交保存成功后才发布，失败停止整个网页运行实例。`getLorebookSettings` / `setLorebookSettings`、全局与聊天文件作用域保留为兼容缺口，不返回假成功。
 
 兼容目录已按本机 helper 检出 `dd8327d4` 重生成，`audit-contract.mjs --check` 通过；世界书域相关名称的状态随之更新。
 
-验证：`conversation-core` 新增 `BrowserWorldBookTest`（15 项），覆盖写入后按关键字进入下一轮提示词的实际内容、未命中时不注入、角色资产与另一场对话不受影响、序列化恢复、uid 分配与删除后的状态回收、条目级启停按对外 uid 寻址、旧版扁平结构双向映射与原样回写不改变含义、uid 歧义明确失败、显式 `null` 清除计时效果、读取改写回写后新逻辑压过被带回的旧扩展，以及失效模板的两种去向（仍是模板则跳过注入，改成普通文字则正常参与）；`tools/web-runtime` 的 `host.test.mjs` 新增 10 项覆盖新旧接口到桥方法的映射与调用序。本轮实际执行 `:conversation-core:test` 与 `:app:testDebugUnitTest`（17 项沿用可选条件跳过），全部通过；`tools/web-runtime` 的 `npm test` 40 项通过。两侧都用模拟宿主或单元行为，不代表真机与真实模型验收；作者新建的含 `<%` 条目不在已登记模板内，仍会作为普通文本注入。
+验证：`conversation-core` 新增 `BrowserWorldBookTest`（15 项），覆盖写入后按关键字进入下一轮提示词的实际内容、未命中时不注入、角色资产与另一场对话不受影响、序列化恢复、uid 分配与删除后的状态回收、条目级启停按对外 uid 寻址、旧版扁平结构双向映射与原样回写不改变含义、uid 歧义明确失败、显式 `null` 清除计时效果、读取改写回写后新逻辑压过被带回的旧扩展，以及失效模板的两种去向（仍是模板则跳过注入，改成普通文字则正常参与）；`tools/web-runtime` 的 `host.test.mjs` 新增 10 项覆盖新旧接口到桥方法的映射与调用序。本轮实际执行 `:conversation-core:test` 与 `:app:testDebugUnitTest`（17 项沿用可选条件跳过），全部通过；`tools/web-runtime` 的 `npm test` 40 项通过。两侧都用模拟宿主或单元行为，不代表真机与真实模型验收。当时未登记的模板会作为普通文本注入，当前处理见上文的世界书来源核对。
 
 ## 资源与恢复
 

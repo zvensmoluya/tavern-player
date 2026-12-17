@@ -77,7 +77,7 @@ class GlobalWorldBookSnapshotTest {
     @Test fun `global browser templates share rendering and reject edited forced templates`() {
         val template = entry.copy(content = "<%= 'rendered' %>", enabled = true, constant = true, probability = 100, delay = 0)
         val source = book.copy(tokenBudget = null, entries = listOf(template))
-        val original = input().let { it.copy(character = it.character.copy(browserProgram = BrowserProgram()), ejsRenderer = { "RENDERED GLOBAL" }) }
+        val original = input().let { it.copy(character = it.character.copy(browserProgram = BrowserProgram()), ejsRenderer = { EjsResult("RENDERED GLOBAL") }) }
         val captured = GlobalWorldBookSnapshot(listOf(source))
         assertTrue(plan(captured.apply(original)).messages.any { "RENDERED GLOBAL" in it.content })
         val changed = captured.copy(overrides = mapOf(book.id to mapOf(entry.id to WorldBookEntryOverride(WorldBookEntryMode.FORCED, "<%= 'edited' %>"))))

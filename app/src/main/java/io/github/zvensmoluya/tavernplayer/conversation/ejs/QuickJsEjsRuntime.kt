@@ -14,7 +14,9 @@ class QuickJsEjsRuntime(
     private val loadBundle: suspend () -> String = { error("此构建未提供 EJS 运行资源") },
     private val timeoutMillis: Long = 2_000,
 ) {
-    suspend fun render(request: EjsTemplateRequest): String {
+    suspend fun render(request: EjsTemplateRequest): String = evaluate(request).text
+
+    private suspend fun evaluate(request: EjsTemplateRequest): EjsResult {
         val wire = Json.encodeToString(request)
         require(wire.length <= 2 * 1024 * 1024) { "EJS 输入超过限制" }
         val bundle = withContext(Dispatchers.IO) { loadBundle() }
@@ -28,17 +30,29 @@ class QuickJsEjsRuntime(
                 js.maxStackSize = 1024L * 1024
                 js.evaluationTimeoutMillis = timeoutMillis
                 var remainingInput = 2 * 1024 * 1024 - wire.length
-                js.function<String, String>("playerReadWorldInfo") { title ->
-                    val content = request.worldInfoByTitle[title].orEmpty()
-                    require(content.length <= remainingInput) { "EJS 输入超过限制" }
-                    require("<%" !in content) { "getwi 不支持嵌套 EJS 模板" }
-                    remainingInput -= content.length
-                    content
+                fun read(value: String): String {
+                    require(value.length <= remainingInput) { "EJS 输入超过限制" }
+                    remainingInput -= value.length
+                    return value
+                }
+                js.function<Int, String>("playerReadMessageVariables") { index ->
+                    read(request.history.getOrNull(index)?.variables?.toString() ?: "null")
+                }
+                js.function<Int, String>("playerReadEntry") { index ->
+                    if (index == -1) read(Json.encodeToString(request.worldInfo))
+                    else request.worldInfo[index].let { entry ->
+                        require(entry.template || "<%" !in entry.content) { "getwi 模板来源未经核对" }
+                        read(entry.content)
+                    }
                 }
                 withTimeout(timeoutMillis) {
                     js.evaluate<Any?>(bundle, filename = "ejs-runtime.js")
-                    js.evaluate<String>("await PlayerEjs.render(JSON.parse(${JsonPrimitive(wire)}), playerReadWorldInfo)", filename = "ejs-template.js")
-                        .also { require(it.length <= 262_144) { "EJS 输出超过限制" } }
+                    val result = js.evaluate<String>(
+                        "await PlayerEjs.renderWithEffects(JSON.parse(${JsonPrimitive(wire)}), undefined, playerReadMessageVariables, playerReadEntry)",
+                        filename = "ejs-template.js",
+                    )
+                    require(result.length <= 2 * 1024 * 1024) { "EJS 输出超过限制" }
+                    Json.decodeFromString<EjsResult>(result).also { require(it.text.length <= 262_144) }
                 }
             }
         } finally {
@@ -51,7 +65,7 @@ class QuickJsEjsRuntime(
     suspend fun compile(
         compiler: GenerationPlanner,
         input: NormalGenerationInput,
-        cache: MutableMap<EjsTemplateRequest, String>,
+        cache: MutableMap<EjsTemplateRequest, EjsResult>,
     ): CompilationResult {
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -60,7 +74,7 @@ class QuickJsEjsRuntime(
             } catch (needed: EjsRenderRequired) {
                 try {
                     require(cache.size < 128) { "EJS 本轮求值次数超过限制" }
-                    cache[needed.request] = render(needed.request)
+                    cache[needed.request] = evaluate(needed.request)
                 } catch (cancelled: CancellationException) {
                     if (cancelled !is TimeoutCancellationException) throw cancelled
                     currentCoroutineContext().ensureActive()

@@ -227,7 +227,10 @@ data class NormalGenerationInput(
     val evaluationInstant: Instant = Instant.now(),
     val evaluationZoneId: ZoneId = ZoneId.systemDefault(),
     val chatRangeResolutionPass: Int = 0,
-    val ejsRenderer: (EjsTemplateRequest) -> String = { throw EjsRenderRequired(it) },
+    val ejsRenderer: (EjsTemplateRequest) -> EjsResult = { throw EjsRenderRequired(it) },
+    val ejsSnapshot: EjsVariableSnapshot? = null,
+    /** Literal placeholders inside templates must be stable across re-clipping of this same generation. */
+    internal val literalNonce: String = java.util.UUID.randomUUID().toString(),
     val turnGuidance: String = "",
     val spresetDecisions: SPresetEntryDecisions = SPresetEntryDecisions(),
     val spresetPostScript: SPresetPostScript? = null,

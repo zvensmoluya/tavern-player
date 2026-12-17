@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.zvensmoluya.tavernplayer.content.CharacterAsset
 import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
+import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
+import io.github.zvensmoluya.tavernplayer.content.hasEjsSource
 import io.github.zvensmoluya.tavernplayer.conversation.CharacterSetting
 import io.github.zvensmoluya.tavernplayer.conversation.ConversationWorldBookState
 import io.github.zvensmoluya.tavernplayer.conversation.WorldBookEntryMode
@@ -185,7 +187,7 @@ fun WorldBookReaderScreen(
                 isEditing -> ReaderEditor(
                     title = selected.title, draft = draft, original = selected.original,
                     changed = draft != content, busy = busy, message = message, global = global,
-                    showTemplateHint = bookEntry != null && "<%" in selected.original,
+                    showTemplateHint = draft != selected.original && selected.hasTemplate(draft),
                     onChange = { draft = it }, onRestore = { draft = selected.original },
                 )
                 selected != null -> key(selected.target.key) {
@@ -243,7 +245,7 @@ fun WorldBookReaderScreen(
                         }
                         if (entries.isEmpty()) item("empty-$id") { ReaderEmptyState("暂无条目") }
                         itemsIndexed(entries, key = { _, row -> row.target.key }) { index, row ->
-                            ReaderEntryRow(title = row.title, content = row.content,
+                            ReaderEntryRow(title = row.title, content = row.content, template = remember(row) { row.hasTemplate(row.content) },
                                 mode = row.mode, changed = row.changed, first = index == 0, last = index == entries.lastIndex,
                                 onClick = { select(row) }, tag = row.tag)
                         }
@@ -294,7 +296,7 @@ private fun ReaderEditor(
             Text(title, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold,
                 color = ReaderColors.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
-            if (showTemplateHint && draft != original && "<%" in draft) Text("已改写的模板将跳过执行。",
+            if (showTemplateHint) Text("已改写的模板将跳过执行。",
                 fontSize = 12.sp, lineHeight = 19.sp, color = ReaderColors.Muted, modifier = Modifier.padding(top = 8.dp))
         }
         message?.let { ReaderMessage(it, Modifier.padding(top = 8.dp)) }
@@ -334,7 +336,10 @@ private sealed class ReaderTarget(val key: String) {
 private data class ReaderEntry(
     val target: ReaderTarget, val title: String, val source: String?, val original: String,
     val content: String, val changed: Boolean, val mode: WorldBookEntryMode?, val tag: String,
-)
+    val definition: WorldBookEntryDefinition? = null,
+) {
+    fun hasTemplate(text: String): Boolean = definition?.hasEjsSource(text) ?: ("<%" in text)
+}
 
 private fun readerEntries(
     books: List<WorldBookDefinition>, settings: Map<CharacterSetting, String>, state: ConversationWorldBookState?,
@@ -361,7 +366,7 @@ private fun readerEntries(
                 target = ReaderTarget.BookEntry(book.id, entry.id, index), title = entry.displayTitle(index), source = source,
                 original = entry.content, content = edited ?: entry.content, changed = edited != null,
                 mode = state?.entryMode(book.id, entry) ?: if (entry.enabled) WorldBookEntryMode.AUTO else WorldBookEntryMode.DISABLED,
-                tag = "worldBookEntry-$bookIndex-$index",
+                tag = "worldBookEntry-$bookIndex-$index", definition = entry,
             ))
         }
     }
