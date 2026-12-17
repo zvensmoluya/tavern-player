@@ -121,6 +121,15 @@ data class TokenBudgetResult(
     val failure: CompilationDiagnostic? = null,
 )
 
+/** 合并消息时保留可裁剪的世界书 ID 和裁剪后的正文。仅用于本次编排，不进入持久化的请求。 */
+internal class BudgetMessage(
+    val full: PreparedMessage,
+    val optionalWorldIds: List<String>? = full.origin.sourceIds.takeIf { !full.required && full.origin.stage == "world-book" },
+    val replacement: PreparedMessage? = null,
+) {
+    val withoutOptionalWorld: PreparedMessage? get() = if (optionalWorldIds == null) full else replacement
+}
+
 class ContextBudgeter(
     private val accounting: TokenAccounting = DefaultTokenAccounting(),
 ) {
@@ -145,6 +154,11 @@ class ContextBudgeter(
     fun budget(
         messages: List<PreparedMessage>,
         input: NormalGenerationInput,
+    ): TokenBudgetResult = budgetCompiled(messages.map { BudgetMessage(it) }, input)
+
+    internal fun budgetCompiled(
+        messages: List<BudgetMessage>,
+        input: NormalGenerationInput,
     ): TokenBudgetResult {
         val contextLimit = contextLimit(input)
         val outputTokens = outputLimit(input)
@@ -152,7 +166,8 @@ class ContextBudgeter(
             contextLimit?.let { (it - outputTokens).coerceAtLeast(0) } ?: Int.MAX_VALUE,
             input.maxInputTokens ?: Int.MAX_VALUE,
         )
-        val working = messages.toMutableList()
+        val working = messages.mapTo(mutableListOf()) { it.full }
+        val candidates = messages.toMutableList()
         val trace = mutableListOf<CompilationTraceEntry>()
         val diagnostics = mutableListOf<CompilationDiagnostic>()
         if (input.modelContextTokens == null) {
@@ -206,17 +221,30 @@ class ContextBudgeter(
                 verified = true
                 if (count.tokens <= inputLimit) break
             }
-            val removableIndex = oldestRemovableIndex(working)
+            val removableIndex = oldestRemovableIndex(working, candidates)
             if (removableIndex < 0) break
-            val removed = working.removeAt(removableIndex)
+            val candidate = candidates[removableIndex]
+            val removed = candidate.full
+            val retained = candidate.replacement
             trace += CompilationTraceEntry(
                 stage = "context-budget",
-                sourceIds = removed.origin.sourceIds,
-                decision = "dropped ${removed.origin.stage} to fit context",
+                sourceIds = candidate.optionalWorldIds ?: removed.origin.sourceIds,
+                decision = if (retained == null) "dropped ${removed.origin.stage} to fit context"
+                    else "dropped optional world-book content from ${removed.origin.stage} to fit context",
                 role = removed.role,
             )
-            count = if (costs != null && !verified) count.copy(tokens = count.tokens - costs.removeAt(removableIndex))
-                else accounting.count(working, input.modelId)
+            if (retained != null) {
+                working[removableIndex] = retained
+                candidates[removableIndex] = BudgetMessage(retained)
+                // 替换后原消息成本失效，重新核算含分隔符和消息开销的完整请求。
+                count = accounting.count(working, input.modelId)
+                verified = true
+            } else {
+                working.removeAt(removableIndex)
+                candidates.removeAt(removableIndex)
+                count = if (costs != null && !verified) count.copy(tokens = count.tokens - costs.removeAt(removableIndex))
+                    else accounting.count(working, input.modelId)
+            }
         }
         if (!verified) count = accounting.count(working, input.modelId)
 
@@ -249,13 +277,12 @@ class ContextBudgeter(
         return TokenBudgetResult(working, report, diagnostics, trace, failure)
     }
 
-    private fun oldestRemovableIndex(messages: List<PreparedMessage>): Int {
+    private fun oldestRemovableIndex(messages: List<PreparedMessage>, candidates: List<BudgetMessage>): Int {
         val history = messages.indexOfFirst { !it.required && it.origin.stage == "chat-history" && !it.isLastUserMessage(messages) }
         if (history >= 0) return history
         val examples = messages.indexOfFirst { !it.required && it.origin.stage == "dialogue-example" }
         if (examples >= 0) return examples
-        val world = messages.indexOfFirst { !it.required && it.origin.stage == "world-book" }
-        return world
+        return candidates.indexOfFirst { it.optionalWorldIds != null }
     }
 
     private fun PreparedMessage.isLastUserMessage(messages: List<PreparedMessage>): Boolean =

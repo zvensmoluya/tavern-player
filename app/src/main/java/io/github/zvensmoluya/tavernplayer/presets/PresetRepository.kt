@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -120,6 +121,8 @@ class PresetRepository(
         loadState()
     })
     val library: StateFlow<PresetLibraryState> = _library.asStateFlow()
+    private val _activeChanges = MutableStateFlow(0)
+    internal val activeChanges = _activeChanges.asStateFlow()
     private val _activePreset = MutableStateFlow(_library.value.activePreset)
     override val activePreset: StateFlow<PresetAsset> = _activePreset.asStateFlow()
     override fun captureActive(): PresetAsset = _library.value.activePreset.snapshot()
@@ -127,8 +130,23 @@ class PresetRepository(
     fun get(presetId: String): PresetAsset? =
         _library.value.presets.firstOrNull { it.id == presetId }?.snapshot()
 
+    // Register intent before dispatching IO. Several sessions may write concurrently,
+    // and a sequence of native taps must stay pending across the intermediate saves.
+    internal suspend fun <T> changingActive(block: suspend () -> T): T {
+        _activeChanges.update { it + 1 }
+        try {
+            return block()
+        } finally {
+            _activeChanges.update { it - 1 }
+        }
+    }
+
+    private suspend fun <T> write(affectsActive: Boolean = true, block: suspend () -> T): T =
+        if (affectsActive) changingActive { withContext(ioDispatcher) { block() } }
+        else withContext(ioDispatcher) { block() }
+
     suspend fun importPreset(sourceBytes: ByteArray, sourceName: String): PresetLibraryImportResult =
-        withContext(ioDispatcher) {
+        write {
             mutex.withLock {
                 when (val result = importer.import(sourceBytes, sourceName)) {
                     is PresetImportResult.Rejected -> PresetLibraryImportResult.Rejected(result.diagnostics)
@@ -168,7 +186,7 @@ class PresetRepository(
             }
         }
 
-    suspend fun activate(presetId: String): PresetAsset = withContext(ioDispatcher) {
+    suspend fun activate(presetId: String): PresetAsset = write {
         mutex.withLock {
             val preset = findRequired(presetId)
             if (_library.value.activePresetId != presetId) {
@@ -178,7 +196,7 @@ class PresetRepository(
         }
     }
 
-    suspend fun save(preset: PresetAsset): PresetAsset = withContext(ioDispatcher) {
+    suspend fun save(preset: PresetAsset): PresetAsset = write(preset.id == library.value.activePresetId) {
         mutex.withLock {
             val existing = findRequired(preset.id)
             require(existing.contentSha256 == preset.contentSha256) { "预设已被修改，请重新打开或另存为" }
@@ -202,7 +220,7 @@ class PresetRepository(
     suspend fun rename(presetId: String, name: String): PresetAsset =
         save(findRequiredSnapshot(presetId).copy(name = name))
 
-    suspend fun saveAs(preset: PresetAsset, requestedName: String): PresetAsset = withContext(ioDispatcher) {
+    suspend fun saveAs(preset: PresetAsset, requestedName: String): PresetAsset = write {
         mutex.withLock {
             findRequired(preset.id)
             val requested = requestedName.trim().takeIf(String::isNotEmpty) ?: throw InvalidPresetNameException()
@@ -242,7 +260,7 @@ class PresetRepository(
         ).snapshot()
     }
 
-    suspend fun delete(presetId: String): PresetAsset = withContext(ioDispatcher) {
+    suspend fun delete(presetId: String): PresetAsset = write(presetId == library.value.activePresetId) {
         mutex.withLock {
             val preset = findRequired(presetId)
             if (preset.builtIn) throw BuiltInPresetMutationException()
@@ -258,7 +276,9 @@ class PresetRepository(
     }
 
     /** Compare and commit under the same lock as import, the editor and native activation. */
-    internal suspend fun writeFromBrowser(args: JsonObject): JsonObject = withContext(ioDispatcher) {
+    internal suspend fun writeFromBrowser(args: JsonObject): JsonObject = write(
+        affectsActive = args.text("operation") == "load" || args["id"] == args["activeId"],
+    ) {
         mutex.withLock {
             val before = _library.value
             require(args.getValue("version").jsonPrimitive.long == before.version &&

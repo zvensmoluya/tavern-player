@@ -123,6 +123,7 @@ data class ChatUiState(
     val lastTrace: GenerationTraceState? = null,
     val conversationState: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
     val turnGuidance: String = "",
+    val presetSaving: Boolean = false,
 ) {
     val running: Boolean get() = !browserOperationRunning && generationPhase != GenerationPhase.IDLE
     val browserGenerating: Boolean get() = browserOperationRunning && generationPhase != GenerationPhase.IDLE
@@ -130,7 +131,7 @@ data class ChatUiState(
     internal val eraScriptId: String? get() = browserSnapshot["era146ScriptId"]?.jsonPrimitive?.contentOrNull
     val canLeave: Boolean get() = !storageFailed && !editingMessage && !worldBookSaving && !loadingConversation && !browserOperationRunning
     val canDraft: Boolean get() = canLeave && !preparingTurn
-    val canRequestTurn: Boolean get() = !anotherGenerating && (!busy || (browserOperationRunning && generationPhase == GenerationPhase.IDLE &&
+    val canRequestTurn: Boolean get() = !presetSaving && !anotherGenerating && (!busy || (browserOperationRunning && generationPhase == GenerationPhase.IDLE &&
         !storageFailed && !editingMessage && !worldBookSaving && !loadingConversation && eraScriptId != null))
     val selectedConnection: StoredConnection?
         get() = readyConnections.firstOrNull { it.id == selectedConnectionId }
@@ -155,6 +156,7 @@ class ConversationSession(
 ) {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
     private val presetRepository = presetSource as? PresetRepository
+    private val presetSaving get() = (presetRepository?.activeChanges?.value ?: 0) > 0
     private var sessionPreset = presetRepository?.library?.value?.let { SessionPreset(it.activePreset, it.browserView) }
         ?: SessionPreset(presetSource.activePreset.value, null)
     private val currentPreset get() = sessionPreset.asset
@@ -172,7 +174,7 @@ class ConversationSession(
             activePreset = sessionPreset,
             displayContents = displayCache,
             displayReasoning = displayReasoningCache,
-        ),
+        ).copy(presetSaving = presetSaving),
     )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
     private val browserHostMutex = Mutex()
@@ -210,6 +212,11 @@ class ConversationSession(
     private var pendingAssistantRuntime: ConversationRuntimeState? = null
 
     init {
+        if (presetRepository != null) scope.launch {
+            presetRepository.activeChanges.collect { count ->
+                _uiState.update { it.copy(presetSaving = count > 0) }
+            }
+        }
         scope.launch {
             replies.generatingId.collect { id ->
                 _uiState.update { it.copy(anotherGenerating = id != null && id != record.id) }
@@ -423,7 +430,7 @@ class ConversationSession(
     /** Accept a player's tap while ERA is finishing. Leave the bridge writable until it acknowledges. */
     private fun waitForEra(draft: String? = null, action: () -> Unit): Boolean {
         val state = _uiState.value
-        if (!state.canRequestTurn || state.readOnlyReason != null || replies.generatingId.value != null) return true
+        if (presetSaving || !state.canRequestTurn || state.readOnlyReason != null || replies.generatingId.value != null) return true
         val selection = eraSelection(state) ?: return state.busy
         if (pendingEraAction?.isActive == true) return true
         if (!state.busy && savedEraSelection.value == selection) return false
@@ -434,7 +441,7 @@ class ConversationSession(
                 uiState.combine(savedEraSelection) { ui, saved ->
                     val current = eraSelection(ui)
                     when {
-                        current != selection || ui.storageFailed || !sameDraft(ui) -> false
+                        current != selection || ui.storageFailed || ui.presetSaving || !sameDraft(ui) -> false
                         saved == selection && !ui.busy -> true
                         else -> null
                     }
@@ -796,6 +803,14 @@ class ConversationSession(
 
     suspend fun invokeBrowser(actor: BrowserActor, revision: String, method: String, args: JsonObject): JsonObject {
         _uiState.value.readOnlyReason?.let { error(it) }
+        // The bridge can queue behind a preset.write. Reject a request made during
+        // that save even if the lock would only become available after a failure.
+        fun checkPresetReady() {
+            if (method == "chat.send" || method == "generation.generate") {
+                require(!presetSaving && !_uiState.value.presetSaving) { "预设正在保存，请稍后重试" }
+            }
+        }
+        checkPresetReady()
         if (method == "generation.stop") {
             BrowserConversation.authorize(record, actor, BrowserConversation.revision(record))
             require(args.keys.all { it == "id" }) { "未支持的停止参数" }
@@ -804,6 +819,7 @@ class ConversationSession(
             return buildJsonObject { put("snapshot", BrowserConversation.snapshot(record)); put("value", JsonNull) }
         }
         return browserHostMutex.withLock {
+            checkPresetReady()
             if (method == "preset.write") {
                 BrowserConversation.authorize(record, actor, revision)
                 val repository = presetRepository ?: error("当前环境没有预设库")
@@ -894,6 +910,7 @@ class ConversationSession(
     }
 
     private suspend fun executeBrowserCommand(actor: BrowserActor, revision: String, method: String, args: JsonObject): JsonElement {
+        val preset = if (method == "generation.generate") presetSource.captureActive() else null
         var result: JsonElement = JsonNull
         try { persistNow() } catch (error: Exception) {
             if (error is CancellationException) throw error
@@ -909,7 +926,7 @@ class ConversationSession(
             }
             "worldbook.entries.read" -> result = BrowserConversation.readWorldBookEntries(record, args)
             "generation.generate", "generation.raw" -> {
-                result = JsonPrimitive(generateBrowserText(method, args))
+                result = JsonPrimitive(generateBrowserText(method, args, preset))
                 setBrowserGenerationStatus("complete")
             }
             else -> {
@@ -950,13 +967,12 @@ class ConversationSession(
         _uiState.update { it.copy(browserGeneration = JsonObject(it.browserGeneration + ("status" to JsonPrimitive(status)))) }
     }
 
-    private suspend fun generateBrowserText(method: String, args: JsonObject): String {
+    private suspend fun generateBrowserText(method: String, args: JsonObject, preset: PresetAsset?): String {
         val allowed = if (method == "generation.raw") setOf("ordered_prompts", "should_stream", "generation_id")
             else setOf("user_input", "should_stream", "generation_id", "max_chat_history")
         require(args.keys.all { it in allowed }) { "生成参数超出 player-web-1 范围" }
         args["should_stream"]?.let { require(it.jsonPrimitive.booleanOrNull != null) { "should_stream 必须为布尔值" } }
         val connection = requireNotNull(_uiState.value.selectedConnection) { "请先配置模型" }
-        val preset = presetSource.captureActive()
         val globalBooks = if (method == "generation.raw") GlobalWorldBookSnapshot() else globalWorldBooks()
         val limits = connection.effectiveTokenLimits()
         val plan = if (method == "generation.raw") {
@@ -984,7 +1000,7 @@ class ConversationSession(
             var history = record.promptMessages().let { if (count == null) it else it.takeLast(count) }
             if (input.isNotBlank()) history = history + ConversationMessage(idGenerator(), MessageRole.USER, input, record.persona.name)
             val compileInput = globalBooks.apply(NormalGenerationInput(
-                character = record.character, persona = record.persona, history = history, preset = preset,
+                character = record.character, persona = record.persona, history = history, preset = requireNotNull(preset),
                 worldBookState = record.worldBookState,
                 runtimeState = record.runtimeState, conversationId = record.id, generationId = browserGenerationId.orEmpty(),
                 modelId = connection.selectedModel, modelContextTokens = limits.contextTokens?.toIntSafe(),
@@ -1072,7 +1088,7 @@ class ConversationSession(
                     selectedConnectionId = state.selectedConnectionId,
                     displayContents = displayCache,
                     displayReasoning = displayReasoningCache,
-                ).copy(loadingConversation = true)
+                ).copy(loadingConversation = true, presetSaving = presetSaving)
                 persistNow()
                 refreshDisplayCache()
             } catch (error: Exception) {
@@ -1686,7 +1702,7 @@ class ConversationSession(
         ).copy(readOnlyReason = current.readOnlyReason, loadingConversation = current.loadingConversation,
             worldBookSaving = current.worldBookSaving, worldBookMessage = current.worldBookMessage,
             generationPhase = current.generationPhase, editingMessage = current.editingMessage,
-            preparingTurn = current.preparingTurn,
+            preparingTurn = current.preparingTurn, presetSaving = presetSaving,
             anotherGenerating = replies.generatingId.value?.let { it != record.id } == true,
             browserOperationRunning = current.browserOperationRunning, browserGeneration = current.browserGeneration, storageFailed = storageFailure != null)
     }

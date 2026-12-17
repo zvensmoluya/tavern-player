@@ -214,6 +214,7 @@ fun ChatScreen(
     val modelFeedback = remember { SnackbarHostState() }
     var requestedPreset by remember(state.conversationId) { mutableStateOf<String?>(null) }
     val pending = presetState.pendingActivationId
+    val turnState = if (pending != null && !state.presetSaving) state.copy(presetSaving = true) else state
     val switchingTo = presetState.presets.firstOrNull { it.id == pending }
     val canChoosePreset = !state.busy && (!presetState.busy || pending != null)
     LaunchedEffect(pending, requestedPreset, state.activePresetId, presetState.activationError) {
@@ -320,7 +321,7 @@ fun ChatScreen(
                             OutlinedButton(onClick = actions.retrySave, modifier = Modifier.testTag("retrySave")) { Text("重试保存") }
                         }
                     }
-                    if (state.readOnlyReason == null) ChatComposer(state, actions, focusInput, onFocused,
+                    if (state.readOnlyReason == null) ChatComposer(turnState, actions, focusInput, onFocused,
                         expanded = writing, onExpandedChange = { writing = it })
                     else Text("仅可阅读历史 · ${state.readOnlyReason}", modifier = Modifier.padding(12.dp))
                 }
@@ -330,7 +331,7 @@ fun ChatScreen(
         // 全屏书写时保留网页实例和上次的视口，不将整页高的输入栏折算成零高度的网页。
         val messageArea = if (writing) Modifier.layout { _, _ -> layout(0, 0) {} }
             else Modifier.fillMaxSize().padding(padding)
-        io.github.zvensmoluya.tavernplayer.conversation.web.WebMessageView(state, browserEnvironment, browserInvoke,
+        io.github.zvensmoluya.tavernplayer.conversation.web.WebMessageView(turnState, browserEnvironment, browserInvoke,
             showChatAvatars = showChatAvatars,
             startAtOpening = startAtOpening,
             links = links,
@@ -364,7 +365,7 @@ fun ChatScreen(
     }
     editingMessageId?.let { id ->
         state.messages.firstOrNull { it.message.id == id }?.let { target ->
-            MessageEditor(target.message, enabled = !state.busy && !state.anotherGenerating, onDismiss = { editingMessageId = null },
+            MessageEditor(target.message, enabled = !state.busy && turnState.canRequestTurn, onDismiss = { editingMessageId = null },
                 laterCount = state.messages.lastIndex - state.messages.indexOf(target),
                 otherVariants = target.variantCount - 1,
                 onRestart = { text ->

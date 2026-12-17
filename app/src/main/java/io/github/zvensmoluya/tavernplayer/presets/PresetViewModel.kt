@@ -11,6 +11,7 @@ import io.github.zvensmoluya.tavernplayer.content.PresetReasoningEffort
 import io.github.zvensmoluya.tavernplayer.content.PresetVerbosity
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -80,28 +81,32 @@ class PresetViewModel(
         _uiState.update { it.copy(busy = true, pendingActivationId = presetId, activationError = null, message = null) }
         if (switching) return
 
-        // Finish the atomic write already in progress, then apply only the latest tap.
-        // Selecting the previously active preset while writing is also a new request.
-        viewModelScope.launch {
-            while (true) {
-                val target = _uiState.value.pendingActivationId ?: return@launch
-                val result = runCatching { repository.activate(target) }
-                val error = result.exceptionOrNull()
-                if (error is CancellationException) throw error
-                if (_uiState.value.pendingActivationId != target) continue
-                _uiState.update { current ->
-                    val ready = current.copy(busy = false, pendingActivationId = null)
-                    if (error != null) {
-                        val message = "切换预设失败，${error.displayMessage()}"
-                        ready.copy(message = message, activationError = message.takeUnless { editAfterActivation })
-                    } else {
-                        val active = result.getOrThrow()
-                        if (editAfterActivation) ready.copy(selectedPresetId = active.id, draft = active, dirty = false)
-                        else ready.copy(message = "已切换到 ${active.name}")
-                    }
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            repository.changingActive { applyPendingActivation() }
+        }
+    }
+
+    // Finish the atomic write already in progress, then apply only the latest tap.
+    // Selecting the previously active preset while writing is also a new request.
+    private suspend fun applyPendingActivation() {
+        while (true) {
+            val target = _uiState.value.pendingActivationId ?: return
+            val result = runCatching { repository.activate(target) }
+            val error = result.exceptionOrNull()
+            if (error is CancellationException) throw error
+            if (_uiState.value.pendingActivationId != target) continue
+            _uiState.update { current ->
+                val ready = current.copy(busy = false, pendingActivationId = null)
+                if (error != null) {
+                    val message = "切换预设失败，${error.displayMessage()}"
+                    ready.copy(message = message, activationError = message.takeUnless { editAfterActivation })
+                } else {
+                    val active = result.getOrThrow()
+                    if (editAfterActivation) ready.copy(selectedPresetId = active.id, draft = active, dirty = false)
+                    else ready.copy(message = "已切换到 ${active.name}")
                 }
-                return@launch
             }
+            return
         }
     }
 

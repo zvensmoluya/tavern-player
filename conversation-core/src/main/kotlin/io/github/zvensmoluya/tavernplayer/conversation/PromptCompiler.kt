@@ -601,9 +601,9 @@ class PromptCompiler(
         val requiredPattern = Regex(Regex.escape(requiredPrefix) + "[0-9]+\uE001")
         fun restoreContent(text: String): String = restoreEjs(requiredPattern.replace(text) { requiredInjections.getValue(it.value).content })
         val contextSources = ContextSources(input, activation, trace, ::restoreEjs)
-        val injectedHistory = injectAbsolute(projectedHistory, absolute, trace) { prompt, text ->
-            contextSources.annotate(prompt.toPreparedMessage(restoreContent(text)))
-        }
+        // 同一深度的内容在消息中仍按原顺序合并。保留各段来源，等必选标记还原后再决定哪些能裁。
+        val depthGroups = java.util.IdentityHashMap<PreparedMessage, List<PreparedMessage>>()
+        val injectedHistory = injectAbsolute(projectedHistory, absolute, trace, depthGroups)
         val historyCollection = buildList {
             expand(input.preset.controlSettings.newChatPrompt, NEW_CHAT_SOURCE, macroContext, transaction, diagnostics)
                 .takeIf(String::isNotBlank)
@@ -701,12 +701,6 @@ class PromptCompiler(
                 content = content,
             )
         }
-        compiled.indices.forEach { index ->
-            val message = compiled[index]
-            val requiredIds = requiredInjections.filterKeys { it in message.content }.values.flatMap { it.entryIds }
-            if (requiredIds.isNotEmpty()) compiled[index] = message.copy(required = true,
-                origin = message.origin.copy(sourceIds = (message.origin.sourceIds + requiredIds).distinct()))
-        }
         val missingRequired = requiredInjections.filterKeys { marker -> compiled.none { marker in it.content } }
         if (missingRequired.isNotEmpty()) {
             val index = compiled.indexOfFirst { it.origin.stage == "chat-history" }.takeIf { it >= 0 } ?: compiled.size
@@ -716,12 +710,23 @@ class PromptCompiler(
                 PreparedMessage(injection.role, marker, PromptOrigin("world-book", injection.entryIds), required = true)
             })
         }
-        val literalCompiled = compiled.map { it.copy(content = restoreContent(it.content)) }
-        val preparedForTransport = applyNamesBehavior(literalCompiled, input.preset.controlSettings.namesBehavior, trace)
-            .map(contextSources::annotate)
-            .let { messages ->
-                if (input.preset.controlSettings.squashSystemMessages) squashSystemMessages(messages, trace) else messages
-            }
+        fun prepare(message: PreparedMessage): PreparedMessage {
+            val requiredIds = requiredInjections.filterKeys { it in message.content }.values.flatMap { it.entryIds }
+            val literal = message.copy(
+                content = restoreContent(message.content),
+                required = message.required || requiredIds.isNotEmpty(),
+                origin = if (requiredIds.isEmpty()) message.origin else
+                    message.origin.copy(sourceIds = (message.origin.sourceIds + requiredIds).distinct()),
+            )
+            return contextSources.annotate(applyNamesBehavior(literal, input.preset.controlSettings.namesBehavior, trace))
+        }
+        val prepared = compiled.map { message ->
+            val parts = depthGroups[message]
+            if (parts == null) BudgetMessage(prepare(message))
+            else mergeMessages(parts.map { BudgetMessage(prepare(it)) }, depth = true)
+        }
+        val preparedForTransport = if (input.preset.controlSettings.squashSystemMessages)
+            squashSystemMessages(prepared, trace) else prepared
         val prefill = restoreContent(expand(
             input.preset.controlSettings.assistantPrefill,
             ASSISTANT_PREFILL_SOURCE,
@@ -731,7 +736,7 @@ class PromptCompiler(
         ))
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
 
-        val budget = contextBudgeter.budget(preparedForTransport, input)
+        val budget = contextBudgeter.budgetCompiled(preparedForTransport, input)
         diagnostics += budget.diagnostics
         trace += budget.trace
         val firstIncludedMessageId = input.history.indexOfFirst { historyMessage ->
@@ -1164,12 +1169,12 @@ class PromptCompiler(
     }
 
     private fun applyNamesBehavior(
-        messages: List<PreparedMessage>,
+        message: PreparedMessage,
         behavior: PresetNamesBehavior,
         trace: MutableList<CompilationTraceEntry>,
-    ): List<PreparedMessage> = messages.map { message ->
+    ): PreparedMessage {
         val author = message.authorName?.trim().orEmpty()
-        when {
+        return when {
             message.role == MessageRole.SYSTEM || author.isEmpty() -> message.copy(authorName = null)
             behavior == PresetNamesBehavior.CONTENT -> {
                 trace += CompilationTraceEntry(
@@ -1185,35 +1190,55 @@ class PromptCompiler(
         }
     }
 
-    private fun squashSystemMessages(
-        messages: List<PreparedMessage>,
-        trace: MutableList<CompilationTraceEntry>,
-    ): List<PreparedMessage> = messages.fold(mutableListOf()) { result, message ->
-        val previous = result.lastOrNull()
-        if (previous?.role == MessageRole.SYSTEM && message.role == MessageRole.SYSTEM) {
-            result[result.lastIndex] = previous.copy(
-                required = previous.required || message.required,
-                content = listOf(previous.content, message.content).filter(String::isNotBlank).joinToString("\n\n"),
-                sources = when {
-                    previous.content.isBlank() -> message.sources
-                    message.content.isBlank() -> previous.sources
-                    else -> previous.sources + message.sources.map { it.copy(offset = previous.content.length + 2 + it.offset) }
-                },
-                origin = PromptOrigin(
-                    stage = "system-squash",
-                    sourceIds = previous.origin.sourceIds + message.origin.sourceIds,
-                ),
+    private fun mergeMessages(parts: List<BudgetMessage>, depth: Boolean): BudgetMessage {
+        val separator = if (depth) "\n" else "\n\n"
+        fun merge(messages: List<PreparedMessage>): PreparedMessage {
+            if (!depth && messages.size == 1) return messages.single()
+            val sources = mutableListOf<ContextSource>()
+            val content = buildString {
+                for (message in messages) {
+                    if (message.content.isBlank()) continue
+                    if (isNotEmpty()) append(separator)
+                    for (source in message.sources) sources += source.copy(offset = source.offset + length)
+                    append(message.content)
+                }
+            }
+            val stage = when {
+                !depth -> "system-squash"
+                messages.all { it.origin.stage == "world-book" } -> "world-book"
+                else -> "depth-injection"
+            }
+            return messages.first().copy(
+                content = content,
+                sources = sources,
+                required = messages.any { it.required },
+                origin = PromptOrigin(stage, messages.flatMap { it.origin.sourceIds }),
             )
-            trace += CompilationTraceEntry(
-                stage = "system-squash",
-                sourceIds = message.origin.sourceIds,
-                decision = "merged with preceding system message",
-                role = MessageRole.SYSTEM,
-            )
-        } else {
-            result += message
         }
-        result
+        val full = merge(parts.map { it.full })
+        val optionalIds = parts.flatMap { it.optionalWorldIds.orEmpty() }
+        if (optionalIds.isEmpty()) return BudgetMessage(full)
+        val retained = parts.mapNotNull { it.withoutOptionalWorld }.takeIf { it.isNotEmpty() }?.let(::merge)
+        return BudgetMessage(full, optionalIds, retained)
+    }
+
+    private fun squashSystemMessages(
+        messages: List<BudgetMessage>,
+        trace: MutableList<CompilationTraceEntry>,
+    ): List<BudgetMessage> = buildList {
+        var start = 0
+        while (start < messages.size) {
+            var end = start + 1
+            if (messages[start].full.role == MessageRole.SYSTEM) {
+                while (end < messages.size && messages[end].full.role == MessageRole.SYSTEM) {
+                    trace += CompilationTraceEntry("system-squash", messages[end].full.origin.sourceIds,
+                        "merged with preceding system message", MessageRole.SYSTEM)
+                    end++
+                }
+            }
+            add(if (end == start + 1) messages[start] else mergeMessages(messages.subList(start, end), depth = false))
+            start = end
+        }
     }
 
     private fun formatWorldInfo(template: String, content: String): String =
@@ -1226,7 +1251,7 @@ class PromptCompiler(
         chronologicalHistory: List<PreparedMessage>,
         prompts: List<ResolvedPrompt>,
         trace: MutableList<CompilationTraceEntry>,
-        sourceMessage: (ResolvedPrompt, String) -> PreparedMessage,
+        depthGroups: MutableMap<PreparedMessage, List<PreparedMessage>>,
     ): List<PreparedMessage> {
         if (prompts.isEmpty()) return chronologicalHistory
         val reverse = chronologicalHistory.reversed().toMutableList()
@@ -1238,22 +1263,12 @@ class PromptCompiler(
             atDepth.groupBy { it.definition.injectionOrder }.toSortedMap(compareByDescending { it }).forEach { (order, values) ->
                 MessageRole.entries.forEach { role ->
                     val matches = values.filter { it.definition.role.toMessageRole() == role }
-                    val content = matches.mapNotNull { it.content?.trim() }.filter(String::isNotEmpty).joinToString("\n")
-                    if (content.isNotEmpty()) {
-                        val worldIds = matches.flatMap { it.worldBookEntryIds }
-                        var offset = 0
-                        val sources = matches.flatMap { prompt ->
-                            val part = sourceMessage(prompt, prompt.content.orEmpty().trim())
-                            val shifted = part.sources.map { it.copy(offset = it.offset + offset) }
-                            offset += part.content.length + 1
-                            shifted
-                        }
-                        messages += PreparedMessage(
-                            role,
-                            content,
-                            PromptOrigin(if (worldIds.isEmpty()) "depth-injection" else "world-book", worldIds.ifEmpty { matches.map { it.definition.identifier } }),
-                            sources = sources,
-                        )
+                    if (matches.isNotEmpty()) {
+                        val parts = matches.map { it.toPreparedMessage(it.content.orEmpty().trim()) }
+                        val content = parts.joinToString("\n") { it.content }
+                        val group = PreparedMessage(role, content, PromptOrigin("depth-injection", matches.map { it.definition.identifier }))
+                        depthGroups[group] = parts
+                        messages += group
                         trace += CompilationTraceEntry(
                             "depth-injection",
                             matches.map { it.definition.identifier },

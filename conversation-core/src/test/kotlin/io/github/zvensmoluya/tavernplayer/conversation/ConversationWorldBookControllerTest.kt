@@ -1,6 +1,8 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
+import io.github.zvensmoluya.tavernplayer.content.CharacterDepthPrompt
+import io.github.zvensmoluya.tavernplayer.content.ContentRole
 import io.github.zvensmoluya.tavernplayer.content.NativeAdaptation
 import io.github.zvensmoluya.tavernplayer.content.NativeWorldBookReference
 import io.github.zvensmoluya.tavernplayer.content.NativeWorldBookTextSelectionValidator
@@ -94,6 +96,53 @@ class ConversationWorldBookControllerTest {
         assertTrue(parts.any { "中性设定" in it.title && entry.content in it.text })
         assertTrue(parts.any { it.title == "角色卡 · 角色描述" && "Captain" in it.text })
         assertTrue(compiled.plan.contextNotes.contains(ContextPassage("世界书 · 未开放区域", "已停用")))
+    }
+
+    @Test fun `trimming a depth group keeps preset and character instructions with or without forced lore`() {
+        val optional = entry.copy(content = "Optional detail.", position = WorldBookPosition.AT_DEPTH, depth = 0)
+        val forced = optional.copy(id = "fixed", content = "Required detail.", comment = "固定设定")
+        val tone = PromptDefinition("tone", role = ContentRole.SYSTEM, name = "语气", content = "Use short sentences.",
+            injectionPosition = InjectionPosition.ABSOLUTE, injectionDepth = 0, injectionOrder = 100)
+        for (squash in listOf(false, true)) for (includeForced in listOf(false, true)) {
+            val source = if (includeForced) ConversationWorldBookController.setMode(
+                record(listOf(optional, forced)), "book", forced.id, WorldBookEntryMode.FORCED
+            ) else record(listOf(optional))
+            val base = input(source)
+            val characterNote = CharacterDepthPrompt("Stay in character.", depth = 0, order = 100)
+            val preset = base.preset.copy(
+                prompts = base.preset.prompts + tone + PromptDefinition("tail", role = ContentRole.SYSTEM, content = "End rule."),
+                promptOrder = base.preset.promptOrder + PromptOrderEntry("tone") + PromptOrderEntry("tail"),
+                controlSettings = base.preset.controlSettings.copy(squashSystemMessages = squash),
+            )
+            val request = base.copy(character = base.character.copy(depthPrompt = characterNote), preset = preset)
+            val compiler = PromptCompiler()
+            fun compile(input: NormalGenerationInput) = (compiler.compile(input) as CompilationResult.Success).plan
+            val full = compile(request)
+            val group = full.messages.single { tone.content in it.content }
+            assertTrue(group.content.startsWith("${tone.content}\n${characterNote.content}\n"))
+            assertTrue(optional.content in group.content)
+            assertEquals(squash, group.content.endsWith("\n\nEnd rule."))
+            val withoutOptional = compile(request.copy(worldBookState =
+                ConversationWorldBookController.setMode(source, "book", optional.id, WorldBookEntryMode.DISABLED).worldBookState))
+            val limit = requireNotNull(withoutOptional.tokenAccounting).inputTokens
+            val clipped = compile(request.copy(maxInputTokens = limit))
+            assertEquals(withoutOptional.messages, clipped.messages)
+            assertEquals(limit, clipped.tokenAccounting?.inputTokens)
+            assertEquals(listOf(optional.id), clipped.trace.single { it.stage == "context-budget" }.sourceIds)
+            assertTrue(clipped.contextNotes.contains(ContextPassage("世界书 · 中性设定", "超出上下文预算")))
+            assertEquals(WorldBookInjectionStatus.NOT_INCLUDED, clipped.worldBookInjections?.get("book")?.get(optional.id))
+            val kept = clipped.messages.single { tone.content in it.content }
+            assertEquals(kept.content, kept.contextPassages().joinToString("") { it.text })
+            assertTrue(kept.contextPassages().any { it.title == "预设 · 语气" && tone.content in it.text })
+            assertTrue(kept.contextPassages().any { it.title == "角色卡 · 深度提示" && characterNote.content in it.text })
+            if (includeForced) {
+                assertTrue(kept.required)
+                assertEquals(1, Regex.fromLiteral(forced.content).findAll(kept.content).count())
+                assertEquals(WorldBookInjectionStatus.INCLUDED, clipped.worldBookInjections?.get("book")?.get(forced.id))
+            }
+            val failure = compiler.compile(request.copy(maxInputTokens = limit - 1)) as CompilationResult.Failure
+            assertTrue(failure.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" })
+        }
     }
 
     @Test fun `same entry id in another book is untouched and disabling releases forced injection`() {

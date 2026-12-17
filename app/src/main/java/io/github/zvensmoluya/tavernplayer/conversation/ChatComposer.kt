@@ -103,6 +103,7 @@ internal fun ChatComposer(
         val notice = when {
             !state.loadingConnections && state.readyConnections.isEmpty() -> "尚未配置模型，输入会保留，发送时可前往配置。"
             state.anotherGenerating -> "另一场对话正在生成回复，可以先写草稿"
+            state.presetSaving && !state.busy -> "正在保存预设，完成后可发送。"
             expanded -> state.message
             else -> null
         }

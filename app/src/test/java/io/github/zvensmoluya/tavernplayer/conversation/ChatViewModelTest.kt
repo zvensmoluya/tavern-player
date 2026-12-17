@@ -17,6 +17,8 @@ import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
 import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
 import io.github.zvensmoluya.tavernplayer.presets.ActivePresetSource
+import io.github.zvensmoluya.tavernplayer.presets.PresetRepository
+import io.github.zvensmoluya.tavernplayer.presets.PresetViewModel
 import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -31,8 +33,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonObject
@@ -1596,6 +1600,120 @@ class ChatViewModelTest {
         assertEquals("{{getglobalvar::mood}}", viewModel.uiState.value.messages[1].message.content)
         assertTrue(viewModel.uiState.value.lastTrace?.compileDiagnostics.orEmpty().any { it.code == "UNSUPPORTED_MACRO" })
         assertEquals(1, generator.calls)
+    }
+
+    @Test
+    fun `pending preset choices block new turns until the final save without consuming drafts`() = runTest {
+        val root = Files.createTempDirectory("preset-switch").toFile()
+        val presets = PresetRepository(root, ioDispatcher = StandardTestDispatcher(testScheduler))
+        val original = presets.captureActive()
+        val first = presets.saveAs(original, "First")
+        val last = presets.saveAs(original, "Last")
+        presets.activate(original.id)
+        val picker = PresetViewModel(presets)
+        val plans = mutableListOf<GenerationPlan>()
+        val vm = ChatViewModel(repository(), PromptCompiler(), FakeGenerator { _, plan ->
+            plans += plan
+            flow {
+                if (plans.size == 1) throw IOException("offline")
+                emit(GenerationEvent.TextDelta("reply"))
+                emit(GenerationEvent.Finished("stop"))
+            }
+        }, presetSource = presets, projectionDispatcher = mainDispatcherRule.dispatcher)
+        try {
+            vm.updateInput("草稿")
+            val readiness = mutableListOf<Boolean>()
+            val observer = backgroundScope.launch(mainDispatcherRule.dispatcher) {
+                vm.uiState.map { it.canRequestTurn }.distinctUntilChanged().collect { readiness += it }
+            }
+            picker.activate(first.id)
+            picker.activate(last.id)
+            assertFalse(vm.uiState.value.canRequestTurn)
+            assertTrue(vm.uiState.value.canDraft)
+            vm.updateTurnGuidance("放慢节奏")
+            vm.send()
+            testScheduler.runCurrent()
+            observer.cancel()
+            assertEquals("中间选择落盘后仍须等待最后一次切换", listOf(true, false, true), readiness)
+            assertTrue(plans.isEmpty())
+            assertEquals("草稿", vm.uiState.value.input)
+            assertEquals("放慢节奏", vm.uiState.value.turnGuidance)
+            assertTrue(vm.uiState.value.canRequestTurn)
+            vm.send()
+            assertEquals(last.id, plans.single().presetId)
+            assertTrue(vm.uiState.value.retryAvailable)
+
+            picker.activate(first.id)
+            vm.retry()
+            testScheduler.runCurrent()
+            assertEquals(1, plans.size)
+            vm.retry()
+            assertEquals(first.id, plans.last().presetId)
+            val player = vm.uiState.value.messages.single { it.message.role == MessageRole.USER }
+            picker.activate("missing")
+            vm.regenerate()
+            vm.editMessage(player.message.id, "重来", MessageEditMode.RESTART)
+            testScheduler.runCurrent()
+            assertNotNull(picker.uiState.value.activationError)
+            assertEquals(2, plans.size)
+            assertTrue(vm.uiState.value.canRequestTurn)
+            assertEquals(player.message, vm.uiState.value.messages.single { it.message.role == MessageRole.USER }.message)
+            picker.activate(last.id)
+            testScheduler.runCurrent()
+            vm.regenerate()
+            assertEquals(listOf(last.id, first.id, last.id), plans.map { it.presetId })
+        } finally {
+            androidx.lifecycle.ViewModelStore().apply { put("chat", vm); put("picker", picker); clear() }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `browser preset switch blocks only requests needing the active preset in other chats`() = runTest {
+        val root = Files.createTempDirectory("browser-switch").toFile()
+        val presets = PresetRepository(root, ioDispatcher = StandardTestDispatcher(testScheduler))
+        val original = presets.captureActive()
+        val selected = presets.saveAs(original, "Selected")
+        val plans = mutableListOf<GenerationPlan>()
+        val conversations = ConversationRepository(root, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher)
+        fun chat() = ChatViewModel(repository(), PromptCompiler(), FakeGenerator { _, plan ->
+            plans += plan
+            flow { emit(GenerationEvent.TextDelta("reply")); emit(GenerationEvent.Finished("stop")) }
+        }, conversations, presets, projectionDispatcher = mainDispatcherRule.dispatcher)
+        val first = chat()
+        val second = chat()
+        suspend fun ChatViewModel.invoke(method: String, args: JsonObject = JsonObject(emptyMap())) =
+            invokeBrowser(BrowserActor("script"), uiState.value.browserSnapshot.getValue("revision").jsonPrimitive.content, method, args)
+        try {
+            for (vm in listOf(first, second)) {
+                val saved = conversations.create(DemoConversationContent.character, DemoConversationContent.persona, selected)
+                vm.loadConversation(saved.id)
+            }
+            second.updateInput("draft")
+            val switch = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                first.invoke("preset.write", JsonObject(mapOf("operation" to JsonPrimitive("load"),
+                    "version" to JsonPrimitive(presets.library.value.version),
+                    "activeId" to JsonPrimitive(selected.id), "id" to JsonPrimitive(original.id))))
+            }
+            second.send()
+            for (method in listOf("chat.send", "generation.generate")) {
+                val error = runCatching { second.invoke(method) }.exceptionOrNull()
+                assertEquals("预设正在保存，请稍后重试", error?.message)
+            }
+            val raw = kotlinx.serialization.json.Json.parseToJsonElement(
+                """{"ordered_prompts":[{"role":"user","content":"test"}]}""").jsonObject
+            second.invoke("generation.raw", raw)
+            assertEquals("browser-raw", plans.single().presetId)
+            assertFalse(second.uiState.value.canRequestTurn)
+            switch.join()
+            assertEquals("draft", second.uiState.value.input)
+            second.invoke("chat.send")
+            assertEquals(listOf("browser-raw", original.id), plans.map { it.presetId })
+        } finally {
+            androidx.lifecycle.ViewModelStore().apply { put("first", first); put("second", second); clear() }
+            conversations.close()
+            root.deleteRecursively()
+        }
     }
 
     @Test

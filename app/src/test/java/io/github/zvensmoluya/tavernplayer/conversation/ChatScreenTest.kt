@@ -540,7 +540,7 @@ class ChatScreenTest {
         compose.setContent {
             TavernPlayerTheme {
                 ChatScreen(
-                    state = state().copy(activePresetId = active.id, activePresetName = active.name),
+                    state = state(input = "草稿").copy(activePresetId = active.id, activePresetName = active.name),
                     presetState = PresetUiState(presets = listOf(first, second),
                         pendingActivationId = pending, busy = pending != null),
                     actions = actions(
@@ -556,6 +556,10 @@ class ChatScreenTest {
         compose.onNodeWithTag("quick-preset-second-preset").performClick()
         assertEquals("second-preset", selected)
         compose.onNodeWithText("已切换到 Focused").assertDoesNotExist()
+        compose.onNodeWithText("正在保存预设，完成后可发送。").assertIsDisplayed()
+        compose.onNodeWithTag("sendMessage").assertIsNotEnabled()
+        compose.onNodeWithTag("chatInput").assertIsEnabled().assertTextEquals("草稿")
+        compose.onNodeWithTag("turnGuidance").assertIsEnabled()
         compose.onNodeWithTag("chatMore").performClick()
         compose.onNodeWithTag("choosePreset").performClick()
         compose.onNodeWithText("切换中").assertIsDisplayed()
@@ -563,6 +567,7 @@ class ChatScreenTest {
         assertEquals(first.id, selected)
         compose.runOnIdle { pending = null }
         compose.onNodeWithText("已切换到 ${active.name}").assertIsDisplayed()
+        compose.onNodeWithTag("sendMessage").assertIsEnabled()
 
         compose.onNodeWithTag("chatMore").performClick()
         compose.onNodeWithTag("choosePreset").performClick()

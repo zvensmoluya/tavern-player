@@ -106,6 +106,8 @@ Prompt 文本与兼容字段、Preset 名称 / 控制格式 / 结构 marker、�
 5. Player 固定的 Conversation State system projection、assistant prefill 与 context 预算 / 裁剪；
 6. Provider 最终计数与必要的重新裁剪。
 
+深度、顺序和角色相同的提示按原顺序合并，相邻系统消息也可按预设合并。编排期间保留每组移除可选世界书内容后的文字和来源。预算不足时先裁早期历史和示例，再处理世界书。混合消息原位保留预设、角色提示和强制注入项，重算分隔符、来源偏移和请求成本。若必选内容仍超限则停止发送。诊断只把实际移除的世界书条目标为超出预算。
+
 Macro 采用固定 ST 1.18.0（commit `8172dcd0ee672d3cd9a5e5f7af134f91a45cd2b8`）行为基线的新 Macro Engine 子集。local variables 的变更、稳定随机数和 World Book timed state 都属于求值事务：编排预览不会重复提交；请求成功准备后才提交 prompt runtime，完整回复的 AI_OUTPUT 投影在结束时提交。
 
 Regex 来源顺序为 Preset 后 Character。canonical storage、Provider prompt 和安全 display 是不同投影；Provider 原始 reasoning / signature 不被破坏，当前 Preset 只控制其展示投影。斜杠字面量允许 flags 后有空白，裸正则的首尾空格参与匹配。开头的 JavaScript 正向后向断言会改写为保留前缀的等价前向匹配，编号捕获组与 `{{match}}` 仍按原规则求值，以避开 Android 可变长度 lookbehind 的性能陷阱。不支持的 JS 正则语义会跳过并报告，生产执行使用共享有界 worker 和 250 ms 单规则熔断；测试可以注入确定性执行策略。
@@ -153,6 +155,8 @@ app mapper 先拔除 Preset 中已关闭的 generation settings，再在 adapter
 角色自定义卡面保存在角色私有 `covers/` 目录，按照片方向生成静态缩略图后原子更新 manifest 中的文件名与当前选择。切回原图时保留自定义图片。播放器界面订阅角色卡面状态，作者网页的 `/avatar` 继续读取导入时生成的原卡头像。
 
 `PresetRepository` 在同一把锁内原子保存后发布。私有 `library.json`（schema 3）流式读写预设、初始 source 树、写入时的全局 active ID 和内容版本 `revision`。内置默认的初始版本由代码注入。单纯切换只原子替换 `selection.json` 中的版本和 active ID，复用原资产与网页条目。重启时仅在版本匹配且 ID 存在时采纳选择。旧库的版本为 null，可直接切换。导入新内容、保存、另存或删除时随主文件生成新版本，旧选择随即失效。导入去重、大小写不敏感唯一命名和删除当前项后回退仍在同一事务内完成。导出保留完整 JSON 数据，不保证原文件的空白与键格式。按键排序分段计算内容指纹，恢复时复用初始 JSON 对象。
+
+`PresetRepository` 在调度写入前登记涉及活跃预设的操作，保存结束、失败或取消时解除登记。原生连续选择从第一次点击到最后一次保存完成都保持登记。各会话在开始生成前检查保存状态，发送按钮和网页操作共享这一限制，已开始的请求继续使用捕获的快照。
 
 `PersonaRepository` 原子保存一份全局默认 Persona。「我的」中的身份编辑器允许修改 name、description 与可选头像；创建 Conversation 时捕获当前值，之后修改默认身份不会改写已有 Conversation。当前没有身份列表、选择器或 Character 绑定。
 
