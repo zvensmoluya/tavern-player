@@ -729,10 +729,13 @@ class PromptCompiler(
             if (parts == null) BudgetMessage(prepare(message))
             else mergeMessages(parts.map { BudgetMessage(prepare(it)) }, depth = true)
         }
-        val squash = input.preset.sPreset.chatSquash
+        val spreset = input.preset.sPreset
+        val squash = spreset.chatSquash
         val shouldSquash = squash.enabled && SPresetChatSquash.matches(prepared.map { it.full }, squash)
+        val processHistory = shouldSquash || (!squash.enabled && squash.squashedPostScriptEnable)
+        val shouldProject = processHistory || spreset.finalRequestProcessing.enabled || !spreset.forcedPostProcessing.isNullOrEmpty()
         val preparedForTransport = if (input.preset.controlSettings.squashSystemMessages)
-            squashSystemMessages(prepared, trace, shouldSquash) else prepared
+            squashSystemMessages(prepared, trace, shouldProject) else prepared
         val prefill = restoreContent(expand(
             input.preset.controlSettings.assistantPrefill,
             ASSISTANT_PREFILL_SOURCE,
@@ -743,25 +746,47 @@ class PromptCompiler(
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
 
         val projectionDiagnostics = mutableListOf<CompilationDiagnostic>()
-        var projected: List<PreparedMessage>? = null
+        var finalRequest: SPresetRequest? = null
         var projectionState: MacroTransaction? = null
-        fun project(messages: List<PreparedMessage>): List<PreparedMessage> {
+        fun projectHistoryForRequest(messages: List<PreparedMessage>): List<PreparedMessage> {
+            if (!processHistory) return messages
             if (projectionDiagnostics.any { it.code == "SPRESET_CHAT_SQUASH_SKIPPED" }) {
-                projected = messages
                 return messages
             }
             // Budget probes must not advance the final variable/random state.
             projectionDiagnostics.clear()
             val probe = transaction.fork()
-            val output = SPresetChatSquash.apply(messages, squash, projectionDiagnostics) {
+            val output = SPresetChatSquash.apply(messages, squash, projectionDiagnostics, input.spresetPostScript) {
                 expand(it, "spreset-affix", macroContext, probe, projectionDiagnostics)
             }
-            projected = output
             projectionState = probe.takeUnless { output === messages }
             return output
         }
-        val budget = contextBudgeter.budgetCompiled(preparedForTransport, input, if (shouldSquash) ::project else null)
-        val messages = projected ?: budget.messages
+        fun project(messages: List<PreparedMessage>): List<PreparedMessage> {
+            val history = projectHistoryForRequest(messages)
+            val draft = SPresetRequest(history, input.preset.generationSettings, outputLimit, spreset.stopStrings, spreset.forcedPostProcessing)
+            val processed = if (spreset.finalRequestProcessing.enabled) {
+                input.spresetFinalRequest?.process(draft) ?: throw SPresetRequestFailure()
+            } else draft
+            val formatted = SPresetPostProcessing.apply(processed.messages, processed.mode, input.character.promptName, input.persona.name)
+            finalRequest = processed.copy(messages = formatted)
+            return formatted
+        }
+        val budget = try {
+            contextBudgeter.budgetCompiled(preparedForTransport, input, if (shouldProject) ::project else null)
+        } catch (failure: SPresetRequestFailure) {
+            val reason = when (failure.reason) {
+                SPresetRequestFailure.Reason.DISABLED_PARAMETER -> "尝试写入已关闭的生成参数"
+                SPresetRequestFailure.Reason.FIXED_FIELD -> "改动了模型、来源、流式开关或身份等固定字段"
+                SPresetRequestFailure.Reason.UNSUPPORTED_FIELD -> "添加了暂不支持的请求字段"
+                SPresetRequestFailure.Reason.OUTPUT_LIMIT -> "设置的回复上限超出允许范围 1 至 $outputLimit"
+                SPresetRequestFailure.Reason.INVALID -> "执行失败、超过资源限制或返回了无效的请求"
+            }
+            diagnostics += error("SPRESET_FINAL_REQUEST_FAILED", "预设的最终请求脚本$reason，已中止发送")
+            return CompilationResult.Failure(diagnostics, trace)
+        }
+        val request = finalRequest
+        val messages = request?.messages ?: budget.messages
         diagnostics += projectionDiagnostics
         diagnostics += budget.diagnostics
         trace += budget.trace
@@ -800,8 +825,11 @@ class PromptCompiler(
         }
         projectionState?.let {
             transaction.commitFrom(it)
-            trace += CompilationTraceEntry("spreset-chat-squash", emptyList(), "${budget.messages.size} -> ${messages.size}")
+            val stage = if (shouldSquash) "spreset-chat-squash" else "spreset-post-script"
+            trace += CompilationTraceEntry(stage, emptyList(), "${budget.messages.size} -> ${messages.size}")
         }
+        if (spreset.finalRequestProcessing.enabled) trace += CompilationTraceEntry("spreset-final-request", emptyList(), "applied")
+        request?.mode?.takeIf { it.isNotEmpty() }?.let { trace += CompilationTraceEntry("spreset-post-processing", emptyList(), it) }
         messages.forEach { message ->
             trace += CompilationTraceEntry(
                 stage = "final-message",
@@ -836,14 +864,14 @@ class PromptCompiler(
         return CompilationResult.Success(
             GenerationPlan(
                 messages = messages,
-                maxOutputTokens = budget.report.reservedOutputTokens,
+                maxOutputTokens = request?.outputLimit ?: budget.report.reservedOutputTokens,
                 declaredContextTokens = budget.report.contextLimit,
                 assistantPrefill = prefill,
                 presetId = input.preset.id,
                 presetName = input.preset.name,
                 presetContentSha256 = input.preset.contentSha256,
-                generationSettings = input.preset.generationSettings.copy(),
-                stopStrings = input.preset.sPreset.stopStrings,
+                generationSettings = request?.settings ?: input.preset.generationSettings,
+                stopStrings = request?.stop ?: spreset.stopStrings,
                 diagnostics = diagnostics.distinctBy { Triple(it.code, it.sourceId, it.message) },
                 trace = trace.map { it.copy(content = it.content?.let(::restoreContent)) },
                 runtimeState = nextRuntime,

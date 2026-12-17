@@ -60,6 +60,9 @@ class SPresetTest {
             assertEquals(hash, count, preset.regexScripts.size)
             assertEquals(hash, native.map { it.jsonObject["id"] }, roundTrip(preset).regexScripts.map { JsonPrimitive(it.id) })
             assertFalse(preset.sPreset.chatSquash.enabled || preset.sPreset.macroNest)
+            assertFalse(preset.sPreset.chatSquash.squashedPostScriptEnable)
+            assertFalse(preset.sPreset.finalRequestProcessing.enabled || preset.sPreset.outputPreprocessing.enabled)
+            assertTrue(preset.sPreset.forcedPostProcessing.isNullOrEmpty())
             assertTrue(preset.prompts.none { it.spresetConditionEnabled })
             assertTrue(preset.diagnostics.none { it.code == "UNSUPPORTED_SPRESET_FEATURE" })
         }
@@ -148,6 +151,17 @@ class SPresetTest {
     }
 
     @Test
+    fun onlyEnabledStructuredBindingsShowCompatibilityWarnings() {
+        for (feature in listOf("ToolBindings", "MessageInjections")) {
+            for (enabled in listOf(true, false)) {
+                val asset = preset(extensions = """{"SPreset":{"$feature":{"entry":{"enabled":$enabled}}}}""")
+                val warnings = asset.diagnostics.filter { it.code == "UNSUPPORTED_SPRESET_FEATURE" }
+                assertEquals(if (enabled) listOf("SPreset.$feature") else emptyList(), warnings.map { it.source })
+            }
+        }
+    }
+
+    @Test
     fun malformedSettingsArePreservedAndOnlyEnabledUnsupportedProcessorsAreReported() {
         val broken = roundTrip(preset(settings = "{oops", bindings = "bad"))
         assertEquals("{oops", broken.prompts[1].content)
@@ -157,11 +171,19 @@ class SPresetTest {
         assertEquals(SPresetSettings(), broken.sPreset)
         val partial = preset(extensions = """
             {"SPreset":{"ChatSquash":{"role":"bad","enabled":true},
-            "OutputPreprocessing":{"enabled":false},"FinalRequestProcessing":{"enabled":true}}}
+            "ForcedPostProcessing":{"enabled":true,"mode":"strict"},
+            "OutputPreprocessing":{"enabled":true,"script":"x => x.chunk","consumeToolCalls":true},
+            "FinalRequestProcessing":{"enabled":true,"script":"x => x.request"}}}
         """)
         assertEquals("assistant", partial.sPreset.chatSquash.role)
         assertTrue(partial.sPreset.chatSquash.enabled)
         val unsupported = partial.diagnostics.single { it.code == "UNSUPPORTED_SPRESET_FEATURE" }
-        assertEquals("SPreset.FinalRequestProcessing", unsupported.source)
+        assertEquals("SPreset.OutputPreprocessing.consumeToolCalls", unsupported.source)
+        val restored = roundTrip(partial).sPreset
+        assertEquals("strict", restored.forcedPostProcessing)
+        assertEquals(SPresetScriptSettings(true, "x => x.request"), restored.finalRequestProcessing)
+        assertEquals(SPresetScriptSettings(true, "x => x.chunk"), restored.outputPreprocessing)
+        val stale = partial.copy(diagnostics = partial.diagnostics + unsupported.copy(source = "SPreset.FinalRequestProcessing"))
+        assertEquals(partial.diagnostics.toSet(), stale.currentCompatibilityDiagnostics().toSet())
     }
 }

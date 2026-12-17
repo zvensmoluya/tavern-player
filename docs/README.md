@@ -26,6 +26,7 @@
 | --- | --- |
 | [SillyTavern 单轮生成研究](reference/st-research.md) | 固定上游版本的 Macro、Regex、世界书和生成语义；不是 Player 规范 |
 | [Preset 能力调查](reference/preset-import-capabilities.md) | 样本结构与上游依赖，不能据此承诺完整兼容 |
+| [SPreset 结构化消息与工具设计](reference/spreset-tools.md) | 消息注入、工具调用转正文和条目绑定工具的依赖、实现顺序与验收条件 |
 | [Shelf 传输协议 v1](reference/transfer-protocol-v1.md) | 当前传输格式与接收边界 |
 | [社区样本编号](reference/community-samples.md) | 中性编号、夹具与原件哈希的追溯规则 |
 | [样本依赖核查](reference/sample-dependency-audit.md) | 原卡作者程序的源码引用、运行时证据与阻塞缺口三档清单；不是兼容性结论 |

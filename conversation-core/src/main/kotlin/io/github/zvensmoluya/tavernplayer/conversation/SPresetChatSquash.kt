@@ -13,19 +13,22 @@ internal object SPresetChatSquash {
 
     fun matches(messages: List<PreparedMessage>, settings: ChatSquashSettings): Boolean =
         settings.enabled && messages.isNotEmpty() && (!settings.conditionalEnabled ||
-            (settings.conditionalTag.isNotEmpty() && messages.any { !it.isProtected && settings.conditionalTag in it.content }))
+            (settings.conditionalTag.isNotEmpty() && messages.any { !it.isSPresetProtected && settings.conditionalTag in it.content }))
 
     fun apply(
         messages: List<PreparedMessage>,
         settings: ChatSquashSettings,
         diagnostics: MutableList<CompilationDiagnostic>,
+        postScript: SPresetPostScript? = null,
         expand: (String) -> String,
     ): List<PreparedMessage> {
+        val post = if (settings.squashedPostScriptEnable) SPresetPostProcessor(postScript, diagnostics) else null
+        if (!settings.enabled) return post?.messages(messages) ?: messages
         if (!matches(messages, settings)) return messages
         val tag = settings.conditionalTag.takeIf { settings.conditionalEnabled }
-        if (settings.separateChatHistory && messages.none { it.history && !it.isProtected }) {
+        if (settings.separateChatHistory && messages.none { it.history && !it.isSPresetProtected }) {
             if (tag == null) return messages
-            return messages.map { if (it.isProtected) it else it.withContent(it.content.replace(tag, "")) }
+            return messages.map { if (it.isSPresetProtected) it else it.withContent(it.content.replace(tag, "")) }
                 .takeIf { result -> result.any { it.content.isNotBlank() || it.reasoning.isNotEmpty() } } ?: messages
         }
 
@@ -35,9 +38,27 @@ internal object SPresetChatSquash {
             MessageRole.ASSISTANT to Affix(expand(settings.charPrefix), expand(settings.charSuffix)),
             MessageRole.SYSTEM to Affix(expand(settings.prefixSystem), expand(settings.suffixSystem)),
         )
-        val result = FutureRegexExecutionStrategy.execute(CharacterRegexEngine.DEFAULT_RULE_TIMEOUT_MILLIS) {
+        val merged = bounded(diagnostics) {
             transform(messages, settings, tag, affixes)
+        } ?: return messages
+        // Keep script evaluation out of regex workers. Upstream processes a single string
+        // after Clewd substitutions and before optional re-splitting, once per group.
+        val processed = if (post == null) merged else merged.map { message ->
+            if (message.origin.stage == MERGED) message.withContent(post.text(message.content)) else message
         }
+        if (!settings.reSplit) return processed
+        return bounded(diagnostics) {
+            processed.flatMap { if (it.origin.stage == MERGED) split(it, affixes) else listOf(it) }
+        } ?: messages
+    }
+
+    private const val MERGED = "spreset-chat-squash"
+
+    private fun bounded(
+        diagnostics: MutableList<CompilationDiagnostic>,
+        transform: () -> List<PreparedMessage>,
+    ): List<PreparedMessage>? {
+        val result = FutureRegexExecutionStrategy.execute(CharacterRegexEngine.DEFAULT_RULE_TIMEOUT_MILLIS, transform)
         val reason = when (result) {
             is RegexExecutionResult.Success -> return result.value
             RegexExecutionResult.TimedOut -> "处理超时"
@@ -47,15 +68,10 @@ internal object SPresetChatSquash {
         diagnostics += CompilationDiagnostic(
             DiagnosticSeverity.WARNING, "SPRESET_CHAT_SQUASH_SKIPPED", "聊天合并失败，沿用原消息（$reason）",
         )
-        return messages
+        return null
     }
 
     private data class Affix(val prefix: String, val suffix: String)
-
-    // Required passages must survive both Clewd rewriting and re-splitting verbatim.
-    private val PreparedMessage.isProtected: Boolean
-        get() = required || origin.stage == TURN_GUIDANCE_STAGE || origin.stage == "conversation-state" ||
-            origin.stage == "mvu-state" || origin.stage == "assistant-state-contract" || origin.stage == "assistant-state-reminder"
 
     private val PreparedMessage.history: Boolean
         get() = origin.stage == "chat-history" || origin.stage == "depth-injection" ||
@@ -87,12 +103,12 @@ internal object SPresetChatSquash {
             if (parts.isEmpty()) return
             val merged = merge(parts, fixedRole ?: follow, affixes, settings.parseClewd, remaining)
             remaining -= merged.content.length
-            if (settings.reSplit) output += split(merged, affixes) else output += merged
+            output += merged
             parts.clear()
         }
         var inHistory = false
         for (source in messages) {
-            if (source.isProtected) {
+            if (source.isSPresetProtected) {
                 flush()
                 output += source
                 continue
@@ -166,7 +182,7 @@ internal object SPresetChatSquash {
         val result = if (parseClewd) clewd(text) else text
         require(result.isNotBlank() && result.length <= limit) { "合并结果为空或超出限制" }
         return PreparedMessage(
-            role, result, PromptOrigin("spreset-chat-squash", parts.flatMap { it.origin.sourceIds }),
+            role, result, PromptOrigin(MERGED, parts.flatMap { it.origin.sourceIds }),
             sources = if (result == text) sources else listOf(ContextSource(0, "预设 · 合并消息")),
         )
     }

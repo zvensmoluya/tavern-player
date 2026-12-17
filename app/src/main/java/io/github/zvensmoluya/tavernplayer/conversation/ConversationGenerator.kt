@@ -85,7 +85,7 @@ data class ProviderTokenValidation(
 
 sealed interface GenerationEvent {
     data class RequestPrepared(val preview: ProviderRequestPreview) : GenerationEvent
-    data class TextDelta(val text: String) : GenerationEvent
+    data class TextDelta(val text: String, val replace: Boolean = false) : GenerationEvent
     data object ReasoningStarted : GenerationEvent
     data class ReasoningDelta(val text: String) : GenerationEvent
     data class ReasoningSignature(val signature: String) : GenerationEvent

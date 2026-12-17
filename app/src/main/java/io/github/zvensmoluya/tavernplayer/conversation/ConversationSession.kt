@@ -6,9 +6,6 @@ import io.github.zvensmoluya.tavernplayer.conversation.mvu.MvuMessageResult
 import io.github.zvensmoluya.tavernplayer.conversation.mvu.MvuConversationRuntime
 import io.github.zvensmoluya.tavernplayer.conversation.ejs.QuickJsEjsRuntime
 import io.github.zvensmoluya.modelgateway.GatewayException
-import io.github.zvensmoluya.modelgateway.ModelProtocol
-import io.github.zvensmoluya.tavernplayer.connections.ConnectionTemplates
-import io.github.zvensmoluya.tavernplayer.connections.isOpenRouter
 import io.github.zvensmoluya.tavernplayer.connections.ConnectionRepository
 import io.github.zvensmoluya.tavernplayer.connections.CredentialStatus
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
@@ -1010,7 +1007,7 @@ class ConversationSession(
                 modelOutputTokens = limits.outputTokens?.toIntSafe(),
             ))
             val compiled = withContext(projectionDispatcher) {
-                ejsRuntime.compile(compiler, compileInput.withEntryConditions(connection, "quiet"), mutableMapOf())
+                ejsRuntime.compile(compiler, compileInput.withPresetScripts(connection, "quiet"), mutableMapOf())
             }
             when (compiled) {
                 is CompilationResult.Success -> compiled.plan
@@ -1030,8 +1027,15 @@ class ConversationSession(
             syncRecord()
         }
         currentCoroutineContext().ensureActive()
-        generator.stream(connection, plan).collect { event -> when (event) {
-            is GenerationEvent.TextDelta -> { require(text.length + event.text.length <= 2 * 1024 * 1024) { "生成正文超过限制" }; text.append(event.text); _uiState.update { it.copy(browserGeneration = JsonObject(it.browserGeneration + ("text" to JsonPrimitive(text.toString())))) } }
+        val stream = generator.stream(connection, plan)
+        val output = preset?.sPreset?.outputPreprocessing?.let { stream.preprocessSPresetOutput(it) } ?: stream
+        output.collect { event -> when (event) {
+            is GenerationEvent.TextDelta -> {
+                if (event.replace) text.setLength(0)
+                require(text.length + event.text.length <= 2 * 1024 * 1024) { "生成正文超过限制" }
+                text.append(event.text)
+                _uiState.update { it.copy(browserGeneration = JsonObject(it.browserGeneration + ("text" to JsonPrimitive(text.toString())))) }
+            }
             is GenerationEvent.Finished -> if (event.reason != null) finished = replyIssue(event.reason) == null
             else -> Unit
         } }
@@ -1104,23 +1108,17 @@ class ConversationSession(
         }
     }
 
-    private suspend fun NormalGenerationInput.withEntryConditions(connection: StoredConnection, type: String): NormalGenerationInput {
-        if (preset.prompts.none { it.spresetConditionEnabled }) return this
-        val source = when (connection.protocol) {
-            ModelProtocol.ANTHROPIC_MESSAGES -> "claude"
-            ModelProtocol.GEMINI_INTERACTIONS, ModelProtocol.GEMINI_GENERATE_CONTENT ->
-                if (connection.templateId == ConnectionTemplates.vertexExpress.id) "vertexai" else "makersuite"
-            ModelProtocol.OPENAI_CHAT_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES -> {
-                val host = runCatching { java.net.URI(connection.streamEndpoint).host }.getOrNull()
-                when {
-                    connection.isOpenRouter || host == "openrouter.ai" -> "openrouter"
-                    host == "api.deepseek.com" -> "deepseek"
-                    host == "api.openai.com" -> "openai"
-                    else -> "custom"
-                }
-            }
-        }
-        return copy(spresetDecisions = QuickJsSPresetConditions().evaluate(this, source, type))
+    private suspend fun NormalGenerationInput.withPresetScripts(connection: StoredConnection, type: String): NormalGenerationInput {
+        val settings = preset.sPreset
+        val squash = settings.chatSquash
+        val source = connection.spresetSource()
+        return copy(
+            spresetDecisions = QuickJsSPresetConditions().evaluate(this, source, type),
+            spresetPostScript = if (squash.squashedPostScriptEnable) QuickJsSPresetPostScript(squash.squashedPostScript) else null,
+            spresetFinalRequest = settings.finalRequestProcessing.takeIf { it.enabled }?.let {
+                QuickJsSPresetFinalRequest(it.script, source, modelId, type, character.promptName, persona.name)
+            },
+        )
     }
 
     private suspend fun generate(
@@ -1170,7 +1168,7 @@ class ConversationSession(
             evaluationZoneId = evaluationZoneId,
         ))
         // One decision per generation, including EJS passes and provider-driven re-clips.
-        val baseInput = generationInput.withEntryConditions(connection, generationInput.runtimeState.lastGenerationType)
+        val baseInput = generationInput.withPresetScripts(connection, generationInput.runtimeState.lastGenerationType)
         var localInputLimit: Int? = null
         val validationDiagnostics = mutableListOf<CompilationDiagnostic>()
         val validationTrace = mutableListOf<CompilationTraceEntry>()
@@ -1351,7 +1349,7 @@ class ConversationSession(
         try {
             currentCoroutineContext().ensureActive()
             var mappedRequest: ProviderRequestPreview? = null
-            generator.stream(connection, finalPlan).collect { event ->
+            generator.stream(connection, finalPlan).preprocessSPresetOutput(preset.sPreset.outputPreprocessing).collect { event ->
                 if (event is GenerationEvent.RequestPrepared) mappedRequest = event.preview
                 else if (event !is GenerationEvent.Diagnostic) mappedRequest?.let { preview ->
                     val passages = preview.captureText(finalPlan)
@@ -1422,6 +1420,7 @@ class ConversationSession(
         when (event) {
             is GenerationEvent.RequestPrepared -> updateTrace { copy(providerPreview = event.preview) }
             is GenerationEvent.TextDelta -> {
+                if (event.replace) assistantBuffer.setLength(0)
                 assistantBuffer.append(event.text)
                 requestPreview(variantId, generationId, connection, preset, evaluationInstant, evaluationZoneId)
                 schedulePersist()

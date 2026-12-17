@@ -226,6 +226,8 @@ data class NormalGenerationInput(
     val ejsRenderer: (EjsTemplateRequest) -> String = { throw EjsRenderRequired(it) },
     val turnGuidance: String = "",
     val spresetDecisions: SPresetEntryDecisions = SPresetEntryDecisions(),
+    val spresetPostScript: SPresetPostScript? = null,
+    val spresetFinalRequest: SPresetFinalRequest? = null,
 )
 
 @Serializable

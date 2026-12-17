@@ -377,9 +377,14 @@ class RoomConversationRepositoryTest {
             val streaming = repository.save(initial.copy(turns = initial.turns.map { turn -> turn.copy(
                 variants = turn.variants.map { it.copy(status = PersistedMessageStatus.STREAMING) }) }))
             repository.startStream("g", streaming, streaming.turns.last().selected.id, context("g"))
-            repository.appendStream("g", listOf(StreamChunk(1, "text", "Recovered text"),
-                StreamChunk(2, "reasoning", "Private thought"), StreamChunk(3, "signature", "opaque"),
-                StreamChunk(4, "finish", "\"stop\""), StreamChunk(5, "usage", "{\"input\":12,\"output\":3}")), 0, null)
+            val journal = StreamJournal("g", streaming.turns.last().selected.id)
+            journal.receive(GenerationEvent.TextDelta("transformed prefix"))
+            journal.receive(GenerationEvent.ReasoningDelta("Private thought"))
+            journal.receive(GenerationEvent.ReasoningSignature("opaque"))
+            journal.receive(GenerationEvent.TextDelta("Recovered", replace = true))
+            journal.receive(GenerationEvent.TextDelta(" text"))
+            repository.appendStream("g", journal.pending + listOf(
+                StreamChunk(6, "finish", "\"stop\""), StreamChunk(7, "usage", "{\"input\":12,\"output\":3}")), 0, null)
             streaming.id
         }
         ConversationRepository(root, compiler).use { repository ->

@@ -24,7 +24,7 @@ class SPresetChatSquashTest {
         messages: List<PreparedMessage>,
         config: ChatSquashSettings = settings,
         expand: (String) -> String = { it },
-    ) = SPresetChatSquash.apply(messages, config, diagnostics, expand)
+    ) = SPresetChatSquash.apply(messages, config, diagnostics, expand = expand)
 
     @Test
     fun disabledOrMissingConditionNeverEvaluatesMacros() {

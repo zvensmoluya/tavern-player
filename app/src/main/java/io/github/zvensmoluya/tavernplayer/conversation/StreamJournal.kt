@@ -29,7 +29,7 @@ internal class StreamJournal(val id: String, val variantId: String) {
 }
 
 private fun encodeStreamEvent(event: GenerationEvent): Pair<String, String> = when (event) {
-    is GenerationEvent.TextDelta -> "text" to event.text
+    is GenerationEvent.TextDelta -> (if (event.replace) "text-replace" else "text") to event.text
     GenerationEvent.ReasoningStarted -> "reasoning-start" to ""
     is GenerationEvent.ReasoningDelta -> "reasoning" to event.text
     is GenerationEvent.ReasoningSignature -> "signature" to event.signature
@@ -78,6 +78,7 @@ internal fun recoverConversation(record: ConversationRecord, streams: List<Recov
                 check(event.seq == expected++) { "已保存生成事件不连续，停止恢复" }
                 when (event.kind) {
                     "text" -> raw.append(event.payload)
+                    "text-replace" -> { raw.setLength(0); raw.append(event.payload) }
                     "reasoning-start" -> if (reasoning.lastOrNull()?.let { it.first.isEmpty() && it.second == null } != true) reasoning += StringBuilder() to null
                     "reasoning" -> { if (reasoning.isEmpty()) reasoning += StringBuilder() to null; reasoning.last().first.append(event.payload) }
                     "signature" -> {

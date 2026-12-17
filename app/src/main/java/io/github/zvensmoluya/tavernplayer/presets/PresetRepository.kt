@@ -7,6 +7,7 @@ import io.github.zvensmoluya.tavernplayer.content.PresetExporter
 import io.github.zvensmoluya.tavernplayer.content.PresetImportResult
 import io.github.zvensmoluya.tavernplayer.content.PresetImporter
 import io.github.zvensmoluya.tavernplayer.content.PresetInitialState
+import io.github.zvensmoluya.tavernplayer.content.currentCompatibilityDiagnostics
 import io.github.zvensmoluya.tavernplayer.storage.AtomicFileStore
 import java.io.File
 import java.io.IOException
@@ -256,7 +257,6 @@ class PresetRepository(
             name = existing.name,
             source = initial.source,
             initialState = initial,
-            diagnostics = existing.diagnostics,
             builtIn = existing.builtIn,
         ).snapshot()
     }
@@ -444,6 +444,7 @@ class PresetRepository(
     private fun normalize(preset: PresetAsset): PresetAsset {
         val current = PresetExporter.withCurrentSource(preset)
         return current.copy(
+            diagnostics = current.currentCompatibilityDiagnostics(),
             initialState = preset.initialState ?: PresetInitialState(current.source),
             contentSha256 = PresetExporter.fingerprint(current.source),
         )

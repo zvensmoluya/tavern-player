@@ -88,15 +88,23 @@ Player 从预设快照读取配置，导入时不执行脚本，无需安装社�
 | `MacroNest` | 对提示词按闭合顺序从内向外求值。内层返回值直接作为外层参数，结果中的花括号按字面量保留。沿用 Player 支持的宏、32 层和 1 MiB 限额。 |
 | `spreset_condition_enabled` | 在主生成、重新生成、使用预设的网页辅助生成开始时，分别以 `normal`、`regenerate`、`quiet` 求值 `spreset_condition_script`。布尔值只覆盖本轮 order 开关，原有触发类型仍生效。EJS 补算、上下文和 Provider 重裁剪复用该决定。 |
 | `ChatSquash` | 支持全消息或仅历史、按标签启用和移除标签、角色映射、连续同角色前后缀、字面量或正则分隔、重分段和常用 Clewd 空白指令及内联替换。沿用 JVM 正则语义，不能保证覆盖全部 JS 正则。 |
+| `squashed_post_script_enable` | 开启合并时，每段合并正文在 Clewd 处理后、重分段前交给同步函数。关闭合并时，函数可原地修改或返回消息数组。条件标签未命中时跳过合并和脚本。失败时保留脚本之前的值并记录诊断。 |
+| `FinalRequestProcessing` | 同步或异步函数可修改 `request` 并返回 undefined，也可返回替代对象。可读 `provider`、`model`、`source`、`stream`、`preview`。失败、尝试切换连接或返回不支持的字段时，以 `SPRESET_FINAL_REQUEST_FAILED` 中止发送。 |
+| `ForcedPostProcessing` | 先给请求填入 `custom_prompt_post_processing`，最终请求脚本可以覆盖它。脚本后再执行相邻同角色合并（merge）、转换中间 system（semi）、补首轮 user（strict）、合成 user（single）或不处理（空值）。claude 按合并处理，带 `_tools` 的模式只支持纯文本部分。 |
+| `OutputPreprocessing` | 主正文增量经脚本后进入预览、保存与后续正文处理。每次生成独立维护闭包、state 和 hold，结束时调用一次 final。出错时以模型原文替换已处理前缀，后续正文直通。推理、签名、用量和独立状态事件不经过脚本。 |
 | `enable_stop_string` | 合并和停止开关均开启时，纯文本或 JSON 字符串列表按原序去重。即使本轮未命中合并标签也生效。Chat Completions 取前 4 个，Gemini GenerateContent 取前 5 个，Anthropic Messages 和 Gemini Interactions 传递列表。Responses 及匹配 o3、o4 的 Chat 模型省略。裁减和省略写入请求诊断。 |
 
 条目条件在独立 QuickJS 实例中执行，支持返回布尔值的同步或异步函数。只提供 `model`、`source`、`type`、当前 `entry`、`provider` 摘要以及 `chat` 中的 name、mes、is_user、is_system。来源按连接协议和已知服务判断，未知 OpenAI 兼容地址归入 custom。每条最多 250 ms、32 MiB 堆、1 MiB 栈，输入最多 2,097,152 个 UTF-16 代码单元，整批时间预算 2 s。没有宿主桥、网络、凭据或页面环境。异常、超时和非布尔结果只停用该条，诊断不回显异常正文。
 
 消息重组只改本次发送投影。保留本轮提示、强制世界书内容、状态消息、具名消息和推理签名的边界。合并使用有界执行器，超时、分段失败或结果为空时回退原消息并记录诊断。预算按重组后的正文核算，仍按原来源裁剪。前后缀宏只提交最终成功的那次变量和随机数进度。
 
-工具绑定、结构化消息注入、强制后处理、合并后脚本、最终请求和输出处理脚本保留配置，导入发现已启用的功能时提示限制。未接入日志采集、上传或远程更新。
+最终请求使用酒馆适配前的字段。允许编辑文本消息、stop、消息整理模式和已开放的采样、推理强度、详略参数。max_tokens 只能在原预留范围内缩小，裁剪仍按原上限留足空间。模型、来源、流式开关、生成类型、用户名和角色名固定。脚本无权访问 HTTP 请求头、凭据或连接地址。适配器继续检查模型能力、参数范围并报告省略项。编排预算会按裁剪后的不同输入重新求值，最后一次有效结果直接交给适配器。
 
-回归入口为 `SPresetTest`、`PresetRepositoryTest`、`SPresetCompilationTest`、`SPresetChatSquashTest`、`QuickJsSPresetConditionsTest`、`GenerationRequestMapperTest` 和 `ProtocolClientsTest`。本地样本测试按 SHA-256 识别四份预设，缺少素材时跳过。功能开关、异常和实际请求字段由独立夹具覆盖。
+这些脚本沿用上述 QuickJS 隔离和单次限额。历史和最终请求脚本每类每轮累计执行预算各 2 s。正文脚本仅处理 `main` 通道，接收 chunk、hold、buffer、raw、output、state、stream 和 final，返回增量字符串或带 output、hold、state 的对象。处理时间累计预算 10 s，等待模型不计时。使用预设的网页辅助生成沿用这条路径，裸请求不套用预设。
+
+工具绑定、结构化消息注入和工具调用转正文保留配置。导入和旧库加载时按启用状态计算兼容提示，显示在预设卡片上。底层依赖与验收顺序见[结构化消息与工具设计](reference/spreset-tools.md)。未接入远程加载器、日志采集、上传或远程更新。
+
+回归入口为各模块的 `*SPreset*Test`、`PresetRepositoryTest`、`RoomConversationRepositoryTest`、`GenerationRequestMapperTest` 和 `ProtocolClientsTest`。本地样本测试按 SHA-256 识别四份预设，缺少素材时跳过。功能开关、异常和实际请求字段由独立夹具覆盖。
 
 ## 全局 World Book
 

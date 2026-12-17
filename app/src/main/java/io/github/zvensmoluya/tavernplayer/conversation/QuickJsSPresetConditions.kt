@@ -1,6 +1,5 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
-import com.dokar.quickjs.QuickJs
 import io.github.zvensmoluya.tavernplayer.content.PresetExporter
 import java.util.concurrent.Executors
 import kotlinx.coroutines.*
@@ -62,10 +61,8 @@ internal class QuickJsSPresetConditions(private val timeoutMillis: Long = 250) {
         require(entry.spresetConditionScript.isNotBlank() && entry.spresetConditionScript.length <= MAX_INPUT)
         val wire = PresetExporter.exportPrompt(entry).toString()
         require(wire.length + snapshot.length <= MAX_INPUT)
-        val js = QuickJs.create(dispatcher)
+        val js = SPresetJs.create(dispatcher)
         try {
-            js.memoryLimit = 32L * 1024 * 1024
-            js.maxStackSize = 1024L * 1024
             js.evaluationTimeoutMillis = timeout
             return withTimeout(timeout) {
                 js.evaluate<Boolean>(
@@ -73,11 +70,7 @@ internal class QuickJsSPresetConditions(private val timeoutMillis: Long = 250) {
                     await (async () => {
                         const context = JSON.parse(${JsonPrimitive(snapshot)});
                         context.entry = JSON.parse(${JsonPrimitive(wire)});
-                        const code = context.entry.spreset_condition_script.trim().replace(/;+\s*$/, '');
-                        const noop = () => {};
-                        const logger = {log: noop, debug: noop, info: noop, warn: noop, error: noop};
-                        const condition = Function('console', '"use strict"; return (\n' + code + '\n);')(logger);
-                        if (typeof condition !== 'function') throw new TypeError();
+                        const condition = ${SPresetJs.functionExpression(entry.spresetConditionScript)};
                         const result = await condition(context);
                         if (typeof result !== 'boolean') throw new TypeError();
                         return result;
@@ -93,23 +86,11 @@ internal class QuickJsSPresetConditions(private val timeoutMillis: Long = 250) {
 
     private fun snapshot(input: NormalGenerationInput, source: String, type: String): String? {
         if (input.history.sumOf { it.content.length.toLong() + it.authorName.length + 50 } > MAX_INPUT) return null
-        val (adapter, label) = when (source) {
-            "makersuite", "vertexai" -> "gemini" to "Gemini 原生"
-            "claude" -> "claude" to "Claude 原生"
-            "openrouter" -> "openrouter" to "OpenRouter"
-            "deepseek" -> "deepseek" to "DeepSeek"
-            else -> "openai" to source
-        }
         return buildJsonObject {
             put("source", source)
             put("model", input.modelId)
             put("type", type)
-            putJsonObject("provider") {
-                put("source", source)
-                put("model", input.modelId)
-                put("adapter", adapter)
-                put("label", if (input.modelId.isEmpty()) label else "$label · ${input.modelId}")
-            }
+            put("provider", spresetProvider(source, input.modelId))
             putJsonArray("chat") {
                 input.history.forEach { message ->
                     addJsonObject {
