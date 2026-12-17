@@ -2,6 +2,7 @@ package io.github.zvensmoluya.tavernplayer.conversation
 
 import io.github.zvensmoluya.modelgateway.AuthScheme
 import io.github.zvensmoluya.modelgateway.GatewayException
+import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.catalog.ModelCatalog
 import io.github.zvensmoluya.tavernplayer.connections.ConnectionRepository
@@ -57,6 +58,143 @@ import org.junit.Test
 class ChatViewModelTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    private val roll = GeneratedToolCall("call-1", "player_roll_dice", """{"sides":6,"count":2}""")
+
+    @Test fun `a dice reply saves two requests as one candidate without replay on reopen or fork`() = runTest {
+        val root = Files.createTempDirectory("dice-reply").toFile()
+        val plans = mutableListOf<GenerationPlan>()
+        val generator = FakeGenerator { connection, plan -> flow {
+            plans += plan
+            emit(GenerationEvent.RequestPrepared(GenerationRequestMapper.map(connection, plan).preview))
+            when (plans.size) {
+                1 -> {
+                    emit(GenerationEvent.TextDelta("判定"))
+                    emit(GenerationEvent.ReasoningSignature("first signature"))
+                    emit(GenerationEvent.Usage(GenerationUsage(100, 20, 120)))
+                    emit(GenerationEvent.ToolCalls(listOf(roll)))
+                    emit(GenerationEvent.Finished("tool_calls"))
+                }
+                2 -> {
+                    emit(GenerationEvent.Usage(GenerationUsage(inputTokens = 200)))
+                    emit(GenerationEvent.TextDelta("结束。"))
+                    emit(GenerationEvent.Usage(GenerationUsage(200, 13, 213)))
+                    emit(GenerationEvent.Finished("stop"))
+                }
+                else -> {
+                    emit(GenerationEvent.TextDelta("普通回复"))
+                    emit(GenerationEvent.Finished("stop"))
+                }
+            }
+        } }
+        fun model(repo: ConversationRepository) = ChatViewModel(repository(), PromptCompiler(), generator,
+            repo, FixedPresetSource(), projectionDispatcher = mainDispatcherRule.dispatcher)
+        fun database() = ConversationRepository(root, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher)
+        val id = database().use { repo ->
+            val saved = repo.create(DemoConversationContent.character, DemoConversationContent.persona, DemoConversationContent.preset)
+            val vm = model(repo)
+            vm.loadConversation(saved.id)
+            assertFalse(vm.uiState.value.diceToolEnabled)
+            vm.setDiceToolEnabled(true)
+            vm.updateInput("掷两枚六面骰")
+            vm.send()
+            assertEquals(vm.uiState.value.message, 2, plans.size)
+            val (initial, next) = plans
+            assertTrue(initial.nativeDiceEnabled)
+            assertEquals(initial.messages, next.messages.dropLast(1))
+            assertEquals(initial.maxOutputTokens - 20, next.maxOutputTokens)
+            assertEquals("none", next.toolChoice)
+            assertEquals("", next.assistantPrefill)
+            val step = next.messages.last()
+            assertEquals("判定", step.content)
+            assertEquals("call-1", step.injection!!.toolResults.single().toolCallId)
+            val record = repo.get(saved.id)!!
+            assertEquals(saved.turns.size + 2, record.turns.size)
+            val candidate = record.turns.last().variants.single()
+            assertEquals(PersistedMessageStatus.COMPLETE, candidate.status)
+            assertEquals("判定结束。", candidate.message.content)
+            assertTrue(candidate.message.reasoning.all { it.signature == null })
+            assertEquals("stop", candidate.finishReason)
+            assertEquals(300L, candidate.inputTokens)
+            assertEquals(33L, candidate.outputTokens)
+            assertEquals(333L, candidate.totalTokens)
+            val execution = candidate.generationPlan!!.nativeToolCall!!
+            assertEquals(step.injection!!.toolResults.single().content, execution.result)
+            assertTrue(execution.followUpConfirmed && execution.followUpStarted)
+            assertTrue(candidate.generationPlan!!.sentStructure.any { "本地掷骰结果" in it.title })
+            vm.regenerate()
+            assertNull(vm.uiState.value.lastTrace!!.plan!!.nativeToolCall)
+            vm.previousVariant()
+            assertEquals(execution, vm.uiState.value.lastTrace!!.plan!!.nativeToolCall)
+            saved.id
+        }
+        database().use { repo ->
+            val vm = model(repo)
+            vm.loadConversation(id)
+            assertTrue(vm.uiState.value.diceToolEnabled)
+            val original = vm.uiState.value.lastTrace!!.plan!!.nativeToolCall!!
+            assertEquals(plans[1].messages.last().injection!!.toolResults.single().content, original.result)
+            vm.branchFromMessage(vm.uiState.value.messages.last().message.id)
+            assertNotEquals(id, vm.uiState.value.conversationId)
+            assertEquals(original, vm.uiState.value.lastTrace!!.plan!!.nativeToolCall)
+            assertEquals(3, plans.size)
+            vm.setDiceToolEnabled(false)
+            vm.updateInput("继续")
+            vm.send()
+            assertEquals(4, plans.size)
+            assertTrue(plans.last().tools.isEmpty())
+            assertTrue(plans.last().messages.any { it.content == "判定结束。" })
+            assertTrue(plans.last().messages.none { it.injection != null })
+            assertTrue(repo.get(id)!!.diceToolEnabled)
+        }
+    }
+
+    @Test fun `stop during continuation validation retains the roll and prevents sending`() = runTest {
+        var requests = 0
+        val generator = object : ConversationGenerator {
+            override suspend fun validateTokens(connection: StoredConnection, plan: GenerationPlan): ProviderTokenValidation? {
+                if (plan.toolChoice == "none") awaitCancellation()
+                return null
+            }
+            override fun stream(connection: StoredConnection, plan: GenerationPlan) = flow {
+                requests++
+                emit(GenerationEvent.TextDelta("前文"))
+                emit(GenerationEvent.ToolCalls(listOf(roll)))
+                emit(GenerationEvent.Finished("stop"))
+            }
+        }
+        val vm = ChatViewModel(repository(), PromptCompiler(), generator, presetSource = FixedPresetSource(),
+            projectionDispatcher = mainDispatcherRule.dispatcher)
+        vm.setDiceToolEnabled(true)
+        vm.updateInput("roll")
+        vm.send()
+        assertNotNull(vm.uiState.value.toolProgress)
+        vm.setDiceToolEnabled(false)
+        assertTrue(vm.uiState.value.diceToolEnabled)
+        vm.cancel()
+        val stopped = vm.uiState.value
+        assertEquals(1, requests)
+        assertEquals(ChatMessageStatus.CANCELLED, stopped.messages.last().status)
+        assertNull(stopped.toolProgress)
+        assertFalse(stopped.lastTrace!!.plan!!.nativeToolCall!!.followUpStarted)
+    }
+
+    @Test fun `another tool call on the continuation never starts a third request`() = runTest {
+        val generator = FakeGenerator { _, plan -> flow {
+            if (plan.toolChoice == "none") emit(GenerationEvent.TextDelta("保留片段"))
+            emit(GenerationEvent.ToolCalls(listOf(roll)))
+            emit(GenerationEvent.Finished("tool_calls"))
+        } }
+        val vm = ChatViewModel(repository(), PromptCompiler(), generator, presetSource = FixedPresetSource(),
+            projectionDispatcher = mainDispatcherRule.dispatcher)
+        vm.setDiceToolEnabled(true)
+        vm.updateInput("roll")
+        vm.send()
+        assertEquals(2, generator.calls)
+        assertEquals(ChatMessageStatus.PARTIAL, vm.uiState.value.messages.last().status)
+        assertEquals("保留片段", vm.uiState.value.messages.last().message.content)
+        assertTrue(vm.uiState.value.lastTrace!!.error!!.contains("未重复执行"))
+    }
 
     @Test fun `a saved conversation from an older web build accepts another reply`() = runTest {
         val root = Files.createTempDirectory("web-upgrade").toFile()

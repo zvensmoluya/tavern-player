@@ -19,6 +19,7 @@ data class GatewayStructure(
     val reasoning: String = "",
     val signature: String = "",
     val openRouter: Boolean = false,
+    val replay: JsonArray? = null,
 )
 
 internal fun JsonObjectBuilder.putToolOptions(protocol: ModelProtocol, tools: List<GatewayTool>, choice: String?) {

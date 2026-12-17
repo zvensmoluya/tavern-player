@@ -39,6 +39,8 @@ import io.github.zvensmoluya.tavernplayer.content.*
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
 import io.github.zvensmoluya.tavernplayer.presets.PresetUiState
 import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -83,6 +85,53 @@ class ChatScreenTest {
         compose.onAllNodesWithContentDescription("编辑消息")[0].assertIsNotEnabled()
         compose.onNodeWithTag("backToCharacter").performClick()
         assertTrue(left)
+    }
+
+    @Config(sdk = [35], qualifiers = "w320dp-h480dp")
+    @Test fun `dice is opt in per conversation and explains billing before enabling`() {
+        var screen by mutableStateOf(state().copy(conversationId = "first"))
+        val changes = mutableListOf<Boolean>()
+        compose.setContent {
+            TavernPlayerTheme {
+                ChatScreen(screen, actions().copy(setDiceToolEnabled = { enabled ->
+                    changes += enabled
+                    screen = screen.copy(diceToolEnabled = enabled, diceToolPaused = false)
+                }))
+            }
+        }
+        fun openDice() {
+            compose.onNodeWithTag("chatMore").performClick()
+            compose.onNodeWithTag("diceTool").performClick()
+        }
+        openDice()
+        compose.onNodeWithText("可能多一次计费请求", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        assertTrue(changes.isEmpty())
+        openDice()
+        compose.onNodeWithText("开启掷骰").performClick()
+        compose.onNodeWithText("掷骰已开启", substring = true).assertIsDisplayed()
+        compose.runOnIdle { screen = screen.copy(diceToolPaused = true) }
+        compose.onNodeWithText("掷骰已暂停", substring = true).assertIsDisplayed()
+        openDice()
+        compose.onNodeWithText("关闭掷骰").performClick()
+        assertEquals(listOf(true, false), changes)
+        openDice()
+        compose.runOnIdle { screen = screen.copy(conversationId = "next") }
+        compose.onNodeWithText("开启掷骰").assertDoesNotExist()
+    }
+
+    @Test fun `dice follow up keeps progress and cancel visible but prevents toggling during a reply`() {
+        val progress = "已掷出 7 点，正在发送额外续写请求"
+        val screen = state(running = true).copy(conversationId = "current", diceToolEnabled = true, toolProgress = progress)
+        compose.setContent {
+            TavernPlayerTheme {
+                Box(Modifier.size(320.dp, 260.dp)) { ChatScreen(screen, actions()) }
+            }
+        }
+        compose.onNodeWithText(progress).assertIsDisplayed()
+        compose.onNodeWithTag("cancelGeneration").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithTag("chatMore").performClick()
+        compose.onNodeWithTag("diceTool").assertIsNotEnabled()
     }
 
     @Test fun `composer shows stop throughout generation and reports finalization`() {
@@ -408,6 +457,34 @@ class ChatScreenTest {
         // 键盘高度由消息区让出，输入栏随之抬到键盘之上，而不是被压在下面。
         assertEquals(300f, before.height - after.height, 1f)
         assertTrue(send.top >= window.top - 0.5f && send.bottom <= window.bottom + 0.5f)
+    }
+
+    @Test
+    fun `saved dice results distinguish local rolls from attempted and confirmed follow ups`() {
+        val roll = NativeToolCallRecord(
+            generationId = "turn", callId = "call", name = "player_roll_dice",
+            arguments = Json.parseToJsonElement("""{"count":2,"sides":6}""").jsonObject,
+            result = Json.parseToJsonElement("""{"count":2,"sides":6,"rolls":[3,4],"total":7}""").jsonObject,
+        )
+        var record by mutableStateOf(roll)
+        compose.setContent {
+            val plan = GenerationPlan(emptyList(), 512, null, "", "demo", "Demo",
+                diagnostics = emptyList(), trace = emptyList(), nativeToolCall = record)
+            TavernPlayerTheme {
+                GenerationContextScreen(GenerationTraceState(plan = plan), null, { null }, {})
+            }
+        }
+        compose.onNodeWithText("上一轮上下文").assertIsDisplayed()
+        compose.onNodeWithText("本机掷骰 · 合计 7 点").assertIsDisplayed()
+        compose.onNodeWithText("2 枚 6 面骰 · 3、4").assertIsDisplayed()
+        compose.onNodeWithText("技术详情").performClick()
+        compose.onNodeWithText("未发起额外请求").assertIsDisplayed()
+        compose.runOnIdle { record = roll.copy(followUpStarted = true, followUpInputTokens = 120, followUpMaxOutputTokens = 512) }
+        compose.onNodeWithText("尚未确认模型收到请求", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("续写输入计数 · 120 Token", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("续写回复上限 · 512 Token", substring = true).assertIsDisplayed()
+        compose.runOnIdle { record = record.copy(followUpConfirmed = true) }
+        compose.onNodeWithText("已收到模型的续写响应", substring = true).assertIsDisplayed()
     }
 
     @Test

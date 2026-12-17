@@ -7,6 +7,7 @@ import io.github.zvensmoluya.modelgateway.GatewayTool
 import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.ToolCallStream
+import io.github.zvensmoluya.modelgateway.ToolReplay
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
 import io.github.zvensmoluya.modelgateway.putToolOptions
@@ -62,6 +63,8 @@ data class AnthropicMessagesRequest(
     val stopSequences: List<String> = emptyList(),
     val tools: List<GatewayTool> = emptyList(),
     val toolChoice: String? = null,
+    val captureToolReplay: Boolean = false,
+    val replayPrefill: String? = null,
 )
 
 data class AnthropicUsage(
@@ -110,6 +113,7 @@ class AnthropicMessagesClient internal constructor(
         }
         validateRequest(request)
         val calls = ToolCallStream<AnthropicMessagesEvent>(AnthropicMessagesEvent::ToolCalls)
+        if (request.captureToolReplay) calls.replay = ToolReplay().also { replay -> request.replayPrefill?.let(replay::prefill) }
         transport.postSse(
             target = target,
             url = target.resolveStreamUrl(request.model),
@@ -233,14 +237,30 @@ fun AnthropicMessagesRequest.toJson(): JsonObject = buildJsonObject {
                 put("role", message.role.wire)
                 val data = message.structure
                 if (data == null) put("content", message.text) else putJsonArray("content") {
-                    if (data.reasoning.isNotBlank() && data.signature.isNotBlank()) addJsonObject {
+                    var prefix = ""
+                    data.replay?.forEach { entry ->
+                        val block = entry as? JsonObject ?: return@forEach
+                        when (block.string("type")) {
+                            "prefix" -> prefix = block.string("text").orEmpty()
+                            "thinking" -> addJsonObject {
+                                put("type", "thinking")
+                                put("thinking", block.string("thinking").orEmpty())
+                                put("signature", requireNotNull(block.string("signature")))
+                            }
+                            "redacted_thinking" -> addJsonObject {
+                                put("type", "redacted_thinking")
+                                put("data", requireNotNull(block.string("data")))
+                            }
+                        }
+                    }
+                    if (data.replay == null && data.reasoning.isNotBlank() && data.signature.isNotBlank()) addJsonObject {
                         put("type", "thinking")
                         put("thinking", data.reasoning)
                         put("signature", data.signature)
                     }
-                    if (message.text.isNotEmpty()) addJsonObject {
+                    if (prefix.isNotEmpty() || message.text.isNotEmpty()) addJsonObject {
                         put("type", "text")
-                        put("text", message.text)
+                        put("text", prefix + message.text)
                     }
                     data.calls.forEach { call ->
                         addJsonObject {
@@ -296,6 +316,7 @@ private fun parse(data: String, calls: ToolCallStream<AnthropicMessagesEvent>): 
         throw GatewayException.Protocol("Malformed Anthropic event JSON", error)
     }
     val index = raw.long("index")
+    calls.replay?.anthropic(raw, index)
     return when (raw.string("type")) {
         "message_start" -> buildList {
             val message = raw.obj("message")

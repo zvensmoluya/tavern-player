@@ -7,6 +7,7 @@ import io.github.zvensmoluya.modelgateway.GatewayTool
 import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.ToolCallStream
+import io.github.zvensmoluya.modelgateway.ToolReplay
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
 import io.github.zvensmoluya.modelgateway.putToolOptions
@@ -55,6 +56,7 @@ data class ChatCompletionsRequest(
     val stopSequences: List<String> = emptyList(),
     val tools: List<GatewayTool> = emptyList(),
     val toolChoice: String? = null,
+    val captureToolReplay: Boolean = false,
 )
 
 data class ChatCompletionsUsage(
@@ -98,6 +100,7 @@ class OpenAiChatCompletionsClient internal constructor(
         }
         validateRequest(request)
         val calls = ToolCallStream<ChatCompletionsEvent>(ChatCompletionsEvent::ToolCalls)
+        if (request.captureToolReplay) calls.replay = ToolReplay()
         transport.postSse(
             target = target,
             url = target.resolveStreamUrl(request.model),
@@ -166,6 +169,7 @@ private fun validateRequest(request: ChatCompletionsRequest) {
 
 fun ChatCompletionsRequest.toJson(): JsonObject = buildJsonObject {
     putToolOptions(ModelProtocol.OPENAI_CHAT_COMPLETIONS, tools, toolChoice)
+    if (captureToolReplay) put("parallel_tool_calls", false)
     put("model", model)
     put("stream", true)
     put("n", 1)
@@ -179,7 +183,19 @@ fun ChatCompletionsRequest.toJson(): JsonObject = buildJsonObject {
                 message.structure?.let { data ->
                     if (data.openRouter) {
                         if (data.reasoning.isNotEmpty()) put("reasoning", data.reasoning)
-                        val details = buildJsonArray {
+                        val details = buildJsonArray details@{
+                            data.replay?.forEach { entry ->
+                                val item = entry as? JsonObject ?: return@forEach
+                                val type = item.string("type")
+                                if (type in listOf("reasoning.text", "reasoning.encrypted", "reasoning.summary")) addJsonObject {
+                                    put("type", type)
+                                    item.long("index")?.let { put("index", it) }
+                                    for (field in listOf("id", "format", "text", "data", "summary", "signature")) {
+                                        item.string(field)?.let { put(field, it) }
+                                    }
+                                }
+                            }
+                            if (data.replay != null) return@details
                             var index = 0
                             fun signed(id: String, signature: String) {
                                 if (signature.isEmpty()) return
@@ -207,6 +223,9 @@ fun ChatCompletionsRequest.toJson(): JsonObject = buildJsonObject {
                             addJsonObject {
                                 put("id", call.id)
                                 put("type", "function")
+                                if (!data.openRouter && call.signature.isNotEmpty()) putJsonObject("extra_content") {
+                                    putJsonObject("google") { put("thought_signature", call.signature) }
+                                }
                                 putJsonObject("function") {
                                     put("name", call.name)
                                     put("arguments", call.arguments.toString())
@@ -250,6 +269,7 @@ private fun parse(data: String, calls: ToolCallStream<ChatCompletionsEvent>): Li
     val choices = raw["choices"] as? JsonArray
     val firstChoice = choices?.firstOrNull() as? JsonObject
     val delta = firstChoice?.obj("delta")
+    calls.replay?.router(delta?.get("reasoning_details") as? JsonArray)
     val toolCalls = delta?.get("tool_calls") as? JsonArray
     toolCalls?.forEachIndexed { position, value ->
         val tool = value as? JsonObject ?: throw GatewayException.Protocol("Invalid Chat tool call")

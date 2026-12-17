@@ -17,6 +17,9 @@ internal class StreamJournal(val id: String, val variantId: String) {
     var seq = 0L; private set
     var projectedThrough = 0L
     var pendingChars = 0; private set
+    fun endToolStep() {
+        pending += StreamChunk(++seq, "tool-step-end", "")
+    }
     fun receive(event: GenerationEvent) {
         val (kind, payload) = encodeStreamEvent(event)
         pending += StreamChunk(++seq, kind, payload)
@@ -87,6 +90,10 @@ internal fun recoverConversation(record: ConversationRecord, streams: List<Recov
                         reasoning[reasoning.lastIndex] = reasoning.last().first to event.payload
                     }
                     "state" -> confirmation = event.payload
+                    "tool-step-end" -> {
+                        confirmation = null
+                        reasoning.indices.forEach { index -> reasoning[index] = reasoning[index].first to null }
+                    }
                     "finish" -> finishReason = Json.parseToJsonElement(event.payload).jsonPrimitive.contentOrNull
                     "usage" -> Json.parseToJsonElement(event.payload).jsonObject.let {
                         input = it["input"]?.jsonPrimitive?.longOrNull ?: input

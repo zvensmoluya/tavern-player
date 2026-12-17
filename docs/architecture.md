@@ -104,7 +104,9 @@ Player 从预设快照读取配置，导入时不执行脚本，无需安装社�
 
 这些脚本沿用上述 QuickJS 隔离和单次限额。历史和最终请求脚本每类每轮累计执行预算各 2 s。正文脚本仅处理 `main` 通道，接收 chunk、hold、buffer、raw、output、state、stream 和 final，返回增量字符串或带 output、hold、state 的对象。处理时间累计预算 10 s，等待模型不计时。使用预设的网页辅助生成沿用这条路径，裸请求不套用预设。
 
-条目工具绑定（`ToolBindings`）只保留配置。导入和旧库加载时按启用状态更新兼容提示，显示在预设卡片上。声明不包含 action，工具调用不会触发任意函数、额外请求或执行历史。未接入远程加载器、日志采集、上传或远程更新。协议差异、失败处理和后续设计见[结构化消息与工具设计](reference/spreset-tools.md)。
+条目工具绑定（`ToolBindings`）只保留配置。导入和旧库加载时按启用状态更新兼容提示，显示在预设卡片上。不运行绑定的 action，也未接入远程加载器、日志采集、上传或远程更新。
+
+原生掷骰由对话开关授权，默认关闭。主对话编排在预设最终请求脚本之后加入受限的 `player_roll_dice` 声明，计入裁剪预算。预设调用转正文优先。完整接收一次合法调用后，播放器保存点数并复用同一编排快照，将调用及结果追加给同一模型。续写禁用再次调用。两段流共用一个输出处理会话和候选，只在最终结束时提交回复与 MVU。详见[结构化消息与工具设计](reference/spreset-tools.md)。
 
 回归入口为各模块的 `*SPreset*Test`、`PresetRepositoryTest`、`RoomConversationRepositoryTest`、`GenerationRequestMapperTest` 和 `ProtocolClientsTest`。本地样本测试按 SHA-256 识别四份预设，缺少素材时跳过。功能开关、异常和实际请求字段由独立夹具覆盖。
 

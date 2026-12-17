@@ -1,6 +1,7 @@
 package io.github.zvensmoluya.modelgateway
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -11,6 +12,8 @@ data class GeneratedToolCall(
     val name: String,
     val arguments: String,
     val signature: String = "",
+    /** Transient provider context, only for a single native tool continuation. */
+    val replay: JsonArray? = null,
 )
 
 internal fun JsonElement?.toolArguments(): String? = when {
@@ -39,6 +42,7 @@ internal class ToolCallStream<E : Any>(private val batch: (List<GeneratedToolCal
     private var chars = 0
     val pending get() = calls.isNotEmpty()
     var stopReason: String? = null
+    var replay: ToolReplay? = null
 
     fun contains(index: Long?) = index != null && index in calls
 
@@ -125,7 +129,7 @@ internal class ToolCallStream<E : Any>(private val batch: (List<GeneratedToolCal
             val args = call.arguments.toString()
             val parsed = try { Json.parseToJsonElement(args) } catch (_: IllegalArgumentException) { invalid() }
             if (parsed !is JsonObject) invalid()
-            GeneratedToolCall(call.id, call.name, args, call.signature)
+            GeneratedToolCall(call.id, call.name, args, call.signature, if (calls.size == 1) replay?.snapshot() else null)
         }
         emit(batch(completed, raw))
         emit(event)

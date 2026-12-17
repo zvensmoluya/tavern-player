@@ -19,7 +19,9 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.*
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.Headers.Companion.headersOf
@@ -43,6 +45,40 @@ import org.junit.Test
  * triggers a second request.
  */
 class ConversationRouteFallbackTest {
+    // Use the same real clock for the transport and the execution timeout on Dispatchers.Default.
+    @Test fun `the live response call id and local roll reach exactly one HTTPS continuation`() = runBlocking {
+        RouteServer().use { server ->
+            val connection = server.connection()
+            val store = FakeConnectionStateStore().also { it.seed(GatewayAppState(connections = listOf(connection))) }
+            val request = plan().copy(tools = listOf(PlayerDiceTool.definition), nativeDiceEnabled = true, toolChoice = "auto")
+            server.enqueueSse("""
+                data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","encrypted_content":"opaque","unexpected":"drop"}}
+
+                data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":100,"output_tokens":32,"total_tokens":132},"output":[{"type":"reasoning","encrypted_content":"opaque"},{"type":"function_call","call_id":"real-id","name":"player_roll_dice","arguments":"{\"sides\":20}"}]}}
+
+            """.trimIndent() + "\n\n")
+            server.enqueueSse(responsesStream("门开了"))
+            val checkpoints = mutableListOf<NativeToolCallRecord>()
+            val events = server.generator(store).streamMainReply(connection, request, "gen", kotlinx.coroutines.Dispatchers.Default) {
+                checkpoint, _ -> checkpoints += checkpoint
+            }.toList()
+            assertEquals("门开了", events.filterIsInstance<GenerationEvent.TextDelta>().single().text)
+            assertEquals("completed", events.filterIsInstance<GenerationEvent.Finished>().single().reason)
+            assertEquals(2, server.requestCount)
+            assertEquals(JsonPrimitive("auto"), server.takeBody()["tool_choice"])
+            val next = server.takeBody()
+            assertEquals(JsonPrimitive("none"), next["tool_choice"])
+            assertEquals(JsonPrimitive(480), next["max_output_tokens"])
+            val rows = next.getValue("input").jsonArray.takeLast(3).map { it.jsonObject }
+            assertEquals(JsonPrimitive("opaque"), rows[0]["encrypted_content"])
+            assertFalse("drop" in next.toString())
+            assertEquals(JsonPrimitive("real-id"), rows[1]["call_id"])
+            assertEquals(rows[1]["call_id"], rows[2]["call_id"])
+            assertEquals(checkpoints.last().result, Json.parseToJsonElement(rows[2].getValue("output").jsonPrimitive.content))
+            assertTrue(checkpoints.last().followUpConfirmed)
+        }
+    }
+
     @Test
     fun `generation falls back to the versioned route and reuses it afterwards`() = runTest {
         RouteServer().use { server ->
@@ -457,6 +493,10 @@ class ConversationRouteFallbackTest {
         }
 
         val requestCount: Int get() = server.requestCount
+
+        fun takeBody() = Json.parseToJsonElement(
+            server.takeRequest(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)!!.body!!.utf8(),
+        ).jsonObject
 
         override fun close() = server.close()
 

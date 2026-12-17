@@ -743,11 +743,16 @@ class PromptCompiler(
         }.bindStructuredMessages(diagnostics, trace)
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
         val declarations = input.preset.outputTools
+        val dice = input.diceToolEnabled && !spreset.consumesToolCalls
+        if (input.diceToolEnabled && !dice) {
+            diagnostics += CompilationDiagnostic(DiagnosticSeverity.WARNING, "DICE_TOOL_PAUSED",
+                "本轮由预设将工具调用转为正文，已暂停本地掷骰")
+        }
         val squash = spreset.chatSquash
         val shouldSquash = squash.enabled && SPresetChatSquash.matches(prepared.map { it.full }, squash)
         val processHistory = shouldSquash || (!squash.enabled && squash.squashedPostScriptEnable)
         val shouldProject = processHistory || spreset.finalRequestProcessing.enabled || !spreset.forcedPostProcessing.isNullOrEmpty() ||
-            declarations.definitions.isNotEmpty()
+            declarations.definitions.isNotEmpty() || dice
         val preparedForTransport = if (input.preset.controlSettings.squashSystemMessages)
             squashSystemMessages(prepared, trace, shouldProject) else prepared
         val prefill = restoreContent(expand(
@@ -784,7 +789,9 @@ class PromptCompiler(
                 input.spresetFinalRequest?.process(draft) ?: throw SPresetRequestFailure()
             } else draft
             val formatted = SPresetPostProcessing.apply(processed.messages, processed.mode, input.character.promptName, input.persona.name)
-            finalRequest = processed.copy(messages = formatted)
+            // Preset scripts cannot add, remove or force an executable tool.
+            finalRequest = if (dice) processed.copy(messages = formatted, tools = listOf(PlayerDiceTool.definition),
+                toolChoice = "auto") else processed.copy(messages = formatted)
             return formatted
         }
         val budget = try {
@@ -892,6 +899,7 @@ class PromptCompiler(
                 stopStrings = request?.stop ?: spreset.stopStrings,
                 tools = request?.tools.orEmpty(),
                 toolChoice = request?.toolChoice,
+                nativeDiceEnabled = dice,
                 diagnostics = diagnostics.distinctBy { Triple(it.code, it.sourceId, it.message) },
                 trace = trace.map { it.copy(content = it.content?.let(::restoreContent)) },
                 runtimeState = nextRuntime,

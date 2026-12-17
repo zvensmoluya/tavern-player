@@ -79,6 +79,7 @@ class ChatViewModel(
     suspend fun readSavedPlan(variantId: String) = session.readSavedPlan(variantId)
     fun updateInput(value: String) = session.updateInput(value)
     fun updateTurnGuidance(value: String) = session.updateTurnGuidance(value)
+    fun setDiceToolEnabled(enabled: Boolean) = session.setDiceToolEnabled(enabled)
     fun setWorldBookEntryMode(bookId: String, entryId: String, mode: WorldBookEntryMode?) = session.setWorldBookEntryMode(bookId, entryId, mode)
     fun setWorldBookEntryContent(bookId: String, entryId: String, content: String, onSaved: () -> Unit = {}) = session.setWorldBookEntryContent(bookId, entryId, content, onSaved)
     fun setCharacterSetting(field: CharacterSetting, content: String, onSaved: () -> Unit) = session.setCharacterSetting(field, content, onSaved)

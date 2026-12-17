@@ -1,5 +1,18 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
+/** The continuation reuses the first request. Only retain its additions, never its transient replay. */
+internal fun GenerationPlan.withContinuationDetails(message: PreparedMessage?): GenerationPlan {
+    val call = nativeToolCall?.takeIf { it.followUpConfirmed } ?: return this
+    val step = requireNotNull(message)
+    val addedText = if (step.content.isBlank()) emptyList()
+        else listOf(ContextPassage("续写追加 · 模型掷骰前的正文", step.content))
+    return copy(sentPassages = sentPassages + addedText, sentStructure = sentStructure + listOf(
+        ContextPassage("续写 · 工具调用 · ${call.name} · ${call.callId}", call.arguments.toString()),
+        ContextPassage("续写 · 本地掷骰结果 · ${call.callId}", call.result.toString()),
+        ContextPassage("续写 · 工具选择", "none"),
+    ))
+}
+
 /** Keep structured examples in technical details, separate from the readable prompt. */
 internal fun ProviderRequestPreview.captureStructure(): List<ContextPassage> = buildList {
     if (tools.isNotEmpty()) {

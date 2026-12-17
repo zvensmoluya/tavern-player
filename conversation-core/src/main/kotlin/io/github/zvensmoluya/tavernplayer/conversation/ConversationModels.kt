@@ -14,7 +14,9 @@ import java.time.Instant
 import java.time.ZoneId
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 typealias CharacterAsset = io.github.zvensmoluya.tavernplayer.content.CharacterAsset
@@ -230,6 +232,7 @@ data class NormalGenerationInput(
     val spresetDecisions: SPresetEntryDecisions = SPresetEntryDecisions(),
     val spresetPostScript: SPresetPostScript? = null,
     val spresetFinalRequest: SPresetFinalRequest? = null,
+    val diceToolEnabled: Boolean = false,
 )
 
 @Serializable
@@ -246,8 +249,10 @@ data class PreparedMessage(
     /** 玩家要求始终注入的内容不能在最终上下文预算中被裁掉。 */
     val required: Boolean = false,
     val sources: List<ContextSource> = emptyList(),
-    /** Static preset example. The request adapter expands this indivisible turn into native blocks. */
+    /** An indivisible call/result pair, either a static example or a single live continuation. */
     val injection: SPresetMessageInjection? = null,
+    /** Provider-specific ordered content for this continuation only. Never persisted or supplied by scripts. */
+    @Transient val toolReplay: JsonArray? = null,
 )
 
 @Serializable
@@ -312,6 +317,22 @@ data class GenerationPlan(
     val toolChoice: String? = null,
     /** Only the provider-mapped fields, with signature values redacted. */
     val sentStructure: List<ContextPassage> = emptyList(),
+    val nativeToolCall: NativeToolCallRecord? = null,
+    /** A saved plan can describe a roll but can never authorize another one. */
+    @Transient val nativeDiceEnabled: Boolean = false,
+)
+
+@Serializable
+data class NativeToolCallRecord(
+    val generationId: String,
+    val callId: String,
+    val name: String,
+    val arguments: JsonObject,
+    val result: JsonObject,
+    val followUpStarted: Boolean = false,
+    val followUpConfirmed: Boolean = false,
+    val followUpInputTokens: Int? = null,
+    val followUpMaxOutputTokens: Int? = null,
 )
 
 @Serializable
@@ -410,6 +431,7 @@ data class ConversationRecord(
     val commitRevision: Long = 0,
     val draftSeq: Long = 0,
     val draftGuidance: String = "",
+    val diceToolEnabled: Boolean = false,
 )
 
 @Serializable

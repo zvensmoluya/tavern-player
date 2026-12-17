@@ -47,6 +47,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,16 +102,22 @@ internal fun ChatComposer(
             }
             HorizontalDivider(color = colors.outlineVariant)
         }
+        val progress = state.toolProgress?.takeIf { state.running && it.isNotBlank() }
         val notice = when {
+            progress != null -> progress
             !state.loadingConnections && state.readyConnections.isEmpty() -> "尚未配置模型，输入会保留，发送时可前往配置。"
             state.anotherGenerating -> "另一场对话正在生成回复，可以先写草稿"
             state.presetSaving && !state.busy -> "正在保存预设，完成后可发送。"
-            expanded -> state.message
+            expanded && !state.message.isNullOrBlank() -> state.message
+            state.diceToolPaused -> "掷骰已暂停 · 当前预设优先将工具调用转为正文"
+            state.diceToolEnabled && !state.browserGenerating -> "掷骰已开启 · 掷骰后可能多一次计费请求"
             else -> null
         }
         if (!notice.isNullOrBlank()) {
-            Text(notice, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                modifier = if (expanded) Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp) else Modifier.padding(bottom = 8.dp),
+            val noticePadding = if (expanded) Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp) else Modifier.padding(bottom = 8.dp)
+            Text(notice, style = MaterialTheme.typography.bodySmall,
+                color = if (progress != null) colors.primary else colors.onSurfaceVariant,
+                modifier = if (progress == null) noticePadding else noticePadding.semantics { liveRegion = LiveRegionMode.Polite },
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         // 保持同一个输入节点，让输入法组词、光标和选区随布局一起保留。

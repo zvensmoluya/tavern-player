@@ -7,6 +7,7 @@ import io.github.zvensmoluya.modelgateway.GatewayTool
 import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.ToolCallStream
+import io.github.zvensmoluya.modelgateway.ToolReplay
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
 import io.github.zvensmoluya.modelgateway.putInteractionChoice
@@ -44,6 +45,7 @@ data class GeminiInteractionsRequest(
     val stopSequences: List<String> = emptyList(),
     val tools: List<GatewayTool> = emptyList(),
     val toolChoice: String? = null,
+    val captureToolReplay: Boolean = false,
 )
 
 data class GeminiInteractionsUsage(
@@ -94,6 +96,7 @@ class GeminiInteractionsClient internal constructor(
         }
         validateRequest(request)
         val calls = ToolCallStream<GeminiInteractionsEvent>(GeminiInteractionsEvent::ToolCalls)
+        if (request.captureToolReplay) calls.replay = ToolReplay()
         transport.postSse(
             target = target,
             url = target.resolveStreamUrl(request.model),
@@ -169,7 +172,17 @@ fun GeminiInteractionsRequest.toJson(): JsonObject = buildJsonObject {
         input.forEach { step ->
             if (step is GeminiInteractionInputStep.ModelOutput && step.structure != null) {
                 val data = step.structure
-                if (data.signature.isNotEmpty() || data.reasoning.isNotEmpty()) addJsonObject {
+                data.replay?.forEach { entry ->
+                    val stepData = entry as? JsonObject ?: return@forEach
+                    if (stepData.string("type") == "thought") addJsonObject {
+                        put("type", "thought")
+                        stepData.string("signature")?.let { put("signature", it) }
+                        stepData.string("text")?.let { text ->
+                            putJsonArray("summary") { addJsonObject { put("type", "text"); put("text", text) } }
+                        }
+                    }
+                }
+                if (data.replay == null && (data.signature.isNotEmpty() || data.reasoning.isNotEmpty())) addJsonObject {
                     put("type", "thought")
                     if (data.signature.isNotEmpty()) put("signature", data.signature)
                     if (data.reasoning.isNotEmpty()) putJsonArray("summary") {
@@ -253,6 +266,7 @@ private fun parse(data: String, sseEvent: String?, calls: ToolCallStream<GeminiI
     }
     val index = raw.long("index")
     fun readStep(step: JsonObject?, position: Long?, open: Boolean) {
+        calls.replay?.interaction(step, position, snapshot = !open)
         if (step?.string("type") == "function_call") {
             calls.add(position, step.string("id"), step.string("name"), step["arguments"].toolArguments(),
                 signature = step.string("signature"), open = open)
@@ -273,6 +287,7 @@ private fun parse(data: String, sseEvent: String?, calls: ToolCallStream<GeminiI
         )
         "step.delta" -> {
             val delta = raw.obj("delta")
+            calls.replay?.interaction(delta, index, snapshot = false)
             when (delta?.string("type")) {
                 "arguments_delta" -> {
                     if (calls.contains(index)) calls.add(index, delta = delta.string("arguments")

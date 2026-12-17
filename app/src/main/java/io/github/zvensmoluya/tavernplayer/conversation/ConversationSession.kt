@@ -12,6 +12,7 @@ import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.BrowserProgram
 import io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
+import io.github.zvensmoluya.tavernplayer.content.consumesToolCalls
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import io.github.zvensmoluya.tavernplayer.worldbooks.GlobalWorldBook
 import io.github.zvensmoluya.tavernplayer.content.mvuProgram
@@ -124,6 +125,9 @@ data class ChatUiState(
     val conversationState: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
     val turnGuidance: String = "",
     val presetSaving: Boolean = false,
+    val diceToolEnabled: Boolean = false,
+    val diceToolPaused: Boolean = false,
+    val toolProgress: String? = null,
 ) {
     val running: Boolean get() = !browserOperationRunning && generationPhase != GenerationPhase.IDLE
     val browserGenerating: Boolean get() = browserOperationRunning && generationPhase != GenerationPhase.IDLE
@@ -258,6 +262,7 @@ class ConversationSession(
                 initial = false
                 _uiState.update {
                     it.copy(activePresetId = active.id, activePresetName = active.name,
+                        diceToolPaused = it.diceToolEnabled && active.sPreset.consumesToolCalls,
                         browserSnapshot = JsonObject(it.browserSnapshot + sessionPreset.browserFields(it.character)))
                 }
                 if (refresh) schedulePresetRefresh()
@@ -295,6 +300,14 @@ class ConversationSession(
     fun updateInput(value: String) = updateDraft(text = value)
 
     fun updateTurnGuidance(value: String) = updateDraft(guidance = value)
+
+    fun setDiceToolEnabled(enabled: Boolean) {
+        if (_uiState.value.busy || record.diceToolEnabled == enabled) return
+        launchChatOperation(generates = false) {
+            record = commit(record.copy(diceToolEnabled = enabled))
+            syncRecord()
+        }
+    }
 
     private fun updateDraft(text: String? = null, guidance: String? = null) {
         if (_uiState.value.readOnlyReason != null) return
@@ -396,7 +409,8 @@ class ConversationSession(
                 storageFailure != null -> ReplyResult.FAILED
                 else -> replyResult
             })
-            _uiState.update { it.copy(generationPhase = GenerationPhase.IDLE, preparingTurn = false, browserOperationRunning = false) }
+            _uiState.update { it.copy(generationPhase = GenerationPhase.IDLE, preparingTurn = false,
+                browserOperationRunning = false, toolProgress = null) }
         }
     }
 
@@ -1154,6 +1168,7 @@ class ConversationSession(
             persona = record.persona,
             history = requestRecord.promptMessages(),
             turnGuidance = player?.takeUnless { it.browserHidden }?.turnGuidance.orEmpty(),
+            diceToolEnabled = record.diceToolEnabled,
             preset = preset,
             runtimeState = runtimeBeforeGeneration.copy(
                 lastGenerationType = if (appendAssistantTurn) "normal" else "regenerate",
@@ -1352,22 +1367,41 @@ class ConversationSession(
         try {
             currentCoroutineContext().ensureActive()
             var mappedRequest: ProviderRequestPreview? = null
-            generator.stream(connection, finalPlan).preprocessSPresetOutput(
+            suspend fun saveRequest(call: NativeToolCallRecord? = null, continuation: PreparedMessage? = null) {
+                val preview = mappedRequest
+                mappedRequest = null
+                val planBefore = checkNotNull(record.findVariant(variant.id)?.generationPlan)
+                val updatedPlan = planBefore.copy(
+                    sentPassages = preview?.captureText(finalPlan) ?: planBefore.sentPassages,
+                    sentStructure = preview?.captureStructure() ?: planBefore.sentStructure,
+                    nativeToolCall = call,
+                ).withContinuationDetails(continuation)
+                updateVariant(variant.id) { it.copy(generationPlan = updatedPlan) }
+                // Stream previews omit plans. Never start the next request before the result is durable.
+                record = commit(record)
+                updateTrace { copy(plan = updatedPlan) }
+            }
+            val reply = generator.streamMainReply(connection, finalPlan, generationId, projectionDispatcher) { call, continuation ->
+                if (!call.followUpStarted) {
+                    previewJob?.cancelAndJoin()
+                    previewJob = null
+                    // The first response's signature belongs only to the tool exchange.
+                    rawReasoning.forEach { it.signature = null }
+                    rawStateConfirmation = null
+                    activeJournal.endToolStep()
+                    persistNow()
+                }
+                saveRequest(call, continuation)
+                val total = call.result.getValue("total").jsonPrimitive.int
+                _uiState.update { it.copy(toolProgress = if (call.followUpStarted)
+                    "掷出 ${total} 点 · 正在续写（第 2 次请求）" else "掷出 ${total} 点 · 正在核对续写预算") }
+            }
+            reply.preprocessSPresetOutput(
                 preset.sPreset.outputPreprocessing, connection.spresetSource(), connection.selectedModel,
             ).collect { event ->
                 if (event is GenerationEvent.ToolCalls) throw GatewayException.Protocol("收到未启用转正文的工具调用，未执行")
                 if (event is GenerationEvent.RequestPrepared) mappedRequest = event.preview
-                else if (event !is GenerationEvent.Diagnostic) mappedRequest?.let { preview ->
-                    val passages = preview.captureText(finalPlan)
-                    val structure = preview.captureStructure()
-                    updateVariant(variant.id) { current -> current.copy(
-                        generationPlan = current.generationPlan?.copy(sentPassages = passages, sentStructure = structure),
-                    ) }
-                    // Stream previews omit generation plans. Retain the confirmed request even if the process stops mid-reply.
-                    record = commit(record)
-                    updateTrace { copy(plan = this.plan?.copy(sentPassages = passages, sentStructure = structure)) }
-                    mappedRequest = null
-                }
+                else if (event !is GenerationEvent.Diagnostic && mappedRequest != null) saveRequest()
                 activeJournal.receive(event)
                 applyEvent(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId, event)
                 schedulePersist()
@@ -1736,6 +1770,7 @@ class ConversationSession(
             worldBookSaving = current.worldBookSaving, worldBookMessage = current.worldBookMessage,
             generationPhase = current.generationPhase, editingMessage = current.editingMessage,
             preparingTurn = current.preparingTurn, presetSaving = presetSaving,
+            toolProgress = current.toolProgress,
             anotherGenerating = replies.generatingId.value?.let { it != record.id } == true,
             browserOperationRunning = current.browserOperationRunning, browserGeneration = current.browserGeneration, storageFailed = storageFailure != null)
     }
@@ -1902,7 +1937,8 @@ class ConversationSession(
             return@withLock
         }
         val before = persistedRecord
-        if (before != null && record.turns === before.turns && record.character === before.character &&
+        if (before != null && record.diceToolEnabled == before.diceToolEnabled &&
+            record.turns === before.turns && record.character === before.character &&
             record.runtimeState === before.runtimeState && record.worldBookState === before.worldBookState && record.persona === before.persona) {
             conversationRepository?.saveDraft(record)
         } else { record = commit(record); syncRecord() }
@@ -2133,6 +2169,8 @@ private fun ConversationRecord.toUiState(
     selectedConnectionId = selectedConnectionId,
     activePresetId = activePreset.asset.id,
     activePresetName = activePreset.asset.name,
+    diceToolEnabled = diceToolEnabled,
+    diceToolPaused = diceToolEnabled && activePreset.asset.sPreset.consumesToolCalls,
     loadingConnections = loadingConnections,
     retryAvailable = retryAvailable,
     regenerateAvailable = turns.lastOrNull()?.role == MessageRole.ASSISTANT &&

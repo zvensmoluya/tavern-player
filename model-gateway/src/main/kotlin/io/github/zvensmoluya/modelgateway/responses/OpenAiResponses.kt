@@ -8,6 +8,7 @@ import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.OpenRouterClient
 import io.github.zvensmoluya.modelgateway.ToolCallStream
+import io.github.zvensmoluya.modelgateway.ToolReplay
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
 import io.github.zvensmoluya.modelgateway.putToolOptions
@@ -60,6 +61,7 @@ data class ResponsesRequest(
     val store: Boolean? = null,
     val tools: List<GatewayTool> = emptyList(),
     val toolChoice: String? = null,
+    val captureToolReplay: Boolean = false,
 )
 
 data class ResponsesUsage(
@@ -106,6 +108,7 @@ class OpenAiResponsesClient internal constructor(
         requireProtocol(target)
         validateRequest(request)
         val calls = ToolCallStream<ResponsesEvent>(ResponsesEvent::ToolCalls)
+        if (request.captureToolReplay) calls.replay = ToolReplay()
         val endpoint = target.openRouterEndpoints[request.model]
         if (endpoint != null && target.streamEndpoint != OpenRouterClient.RESPONSES_URL) {
             throw GatewayException.Configuration("Pinned provider requires the OpenRouter Responses endpoint")
@@ -180,6 +183,10 @@ private fun validateRequest(request: ResponsesRequest) {
 
 fun ResponsesRequest.toJson(providerTag: String? = null): JsonObject = buildJsonObject {
     putToolOptions(ModelProtocol.OPENAI_RESPONSES, tools, toolChoice)
+    if (captureToolReplay) {
+        put("include", JsonArray(listOf(JsonPrimitive("reasoning.encrypted_content"))))
+        put("parallel_tool_calls", false)
+    }
     providerTag?.let {
         put("provider", buildJsonObject {
             put("only", JsonArray(listOf(JsonPrimitive(it))))
@@ -190,6 +197,19 @@ fun ResponsesRequest.toJson(providerTag: String? = null): JsonObject = buildJson
     put("stream", true)
     put("input", buildJsonArray {
         input.forEach { message ->
+            message.structure?.replay?.forEach { entry ->
+                val item = entry as? JsonObject ?: return@forEach
+                if (item.string("type") == "reasoning") addJsonObject {
+                    put("type", "reasoning")
+                    item.string("id")?.let { put("id", it) }
+                    put("encrypted_content", requireNotNull(item.string("encrypted_content")))
+                    put("summary", buildJsonArray {
+                        item.keys.filter { it.startsWith("summary") }.forEach { key ->
+                            addJsonObject { put("type", "summary_text"); put("text", item.string(key).orEmpty()) }
+                        }
+                    })
+                }
+            }
             if (message.text.isNotEmpty() || message.structure == null) addJsonObject {
                 put("role", message.role.wire)
                 put("content", message.text)
@@ -240,6 +260,7 @@ private fun parse(data: String, calls: ToolCallStream<ResponsesEvent>): List<Res
         throw GatewayException.Protocol("Malformed Responses event JSON", error)
     }
     fun readItem(item: JsonObject?, index: Long?) {
+        if (raw.string("type") != "response.output_item.added") calls.replay?.response(item, index)
         if (item?.string("type") != "function_call") return
         calls.add(index, item.string("call_id"), item.string("name"), item["arguments"].toolArguments(),
             itemId = item.string("id"), open = item.string("status") == "incomplete")

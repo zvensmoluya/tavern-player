@@ -483,6 +483,7 @@ internal object GenerationRequestMapper {
             request = ResponsesRequest(
                 tools = plan.gatewayTools(),
                 toolChoice = plan.toolChoice,
+                captureToolReplay = plan.captureToolReplay,
                 model = connection.selectedModel,
                 input = messages,
                 instructions = instructions,
@@ -567,6 +568,7 @@ internal object GenerationRequestMapper {
         }
         return PreparedGenerationRequest.Chat(
             request = ChatCompletionsRequest(
+                captureToolReplay = plan.captureToolReplay,
                 tools = plan.gatewayTools(),
                 toolChoice = plan.toolChoice,
                 stopSequences = report.stops(plan.stopStrings, when (connection.selectedModel.substringBefore('-')) {
@@ -667,6 +669,11 @@ internal object GenerationRequestMapper {
                 capabilities.manualThinking -> {
                     val budget = settings.reasoningEffort.anthropicThinkingBudget(plan.maxOutputTokens)
                     if (budget == null) {
+                        if (plan.nativeDiceEnabled && plan.messages.lastOrNull()?.toolReplay?.any {
+                                (it as? JsonObject)?.get("type")?.jsonPrimitive?.content in setOf("thinking", "redacted_thinking")
+                            } == true) {
+                            throw GatewayException.Configuration("掷骰后剩余回复预算不足以继续 Claude 扩展思考")
+                        }
                         report.omitted("reasoning_effort", "回复上限不足以容纳 Anthropic 最小 thinking budget")
                     } else {
                         thinking = AnthropicThinking(AnthropicThinkingType.ENABLED, budget)
@@ -692,11 +699,11 @@ internal object GenerationRequestMapper {
             )
         }.mergeAnthropicRoles().toMutableList()
         val prefill = plan.assistantPrefill.takeIf(String::isNotBlank)?.takeIf {
-            if (capabilities.assistantPrefill) {
+            if (capabilities.assistantPrefill && !(plan.nativeDiceEnabled && thinking != null)) {
                 report.applied("assistant_prefill")
                 true
             } else {
-                report.omitted("assistant_prefill", "模型能力未知或该 Claude 版本不再支持最后一条 assistant prefill")
+                report.omitted("assistant_prefill", "当前 Claude 模型或扩展思考模式不支持最后一条 assistant prefill")
                 false
             }
         }
@@ -723,6 +730,8 @@ internal object GenerationRequestMapper {
             request = AnthropicMessagesRequest(
                 tools = plan.gatewayTools(),
                 toolChoice = choice,
+                captureToolReplay = plan.captureToolReplay,
+                replayPrefill = prefill.takeIf { plan.captureToolReplay },
                 stopSequences = report.stops(plan.stopStrings),
                 model = connection.selectedModel,
                 messages = mapped,
@@ -825,6 +834,7 @@ internal object GenerationRequestMapper {
             request = GeminiInteractionsRequest(
                 tools = plan.gatewayTools(),
                 toolChoice = plan.toolChoice,
+                captureToolReplay = plan.captureToolReplay,
                 stopSequences = report.stops(plan.stopStrings),
                 model = connection.selectedModel,
                 input = steps,
@@ -938,6 +948,7 @@ internal object GenerationRequestMapper {
             request = GeminiGenerateContentRequest(
                 tools = plan.gatewayTools(),
                 toolChoice = plan.toolChoice,
+                captureToolReplay = plan.captureToolReplay,
                 stopSequences = report.stops(plan.stopStrings, 5),
                 model = connection.selectedModel,
                 contents = contents,
@@ -955,7 +966,7 @@ internal object GenerationRequestMapper {
             ),
             preview = ProviderRequestPreview(
                 protocol = connection.protocol,
-                structuredMessages = plan.messages.filter { it.injection != null },
+                structuredMessages = plan.structurePreview(),
                 tools = plan.tools,
                 toolChoice = plan.toolChoice,
                 model = connection.selectedModel,
@@ -988,7 +999,7 @@ internal object GenerationRequestMapper {
         report: PresetMappingReport,
     ) = ProviderRequestPreview(
         protocol = connection.protocol,
-        structuredMessages = plan.messages.filter { it.injection != null },
+        structuredMessages = plan.structurePreview(),
         tools = plan.tools,
         toolChoice = toolChoice,
         model = connection.selectedModel,
@@ -1005,15 +1016,22 @@ internal object GenerationRequestMapper {
 
 private fun GenerationPlan.gatewayTools() = tools.map { GatewayTool(it.name, it.description, it.parameters) }
 
+private val GenerationPlan.captureToolReplay: Boolean
+    get() = nativeDiceEnabled && tools.isNotEmpty() && toolChoice != "none"
+
+private fun GenerationPlan.structurePreview() = messages.filter { it.injection != null }
+    .map { if (it.toolReplay == null) it else it.copy(toolReplay = null) }
+
 private fun PreparedMessage.structure(openRouter: Boolean = false) = injection?.let { data ->
     GatewayStructure(
         calls = data.toolCalls.map { GatewayToolCall(it.id, it.name, it.arguments, it.signature) },
         results = data.toolResults.map { GatewayToolResult(it.toolCallId, it.name, it.content, it.isError) },
         reasoning = data.reasoning, signature = data.signature, openRouter = openRouter,
+        replay = toolReplay,
     )
 }
 
-/** Translate only preset-owned structure. Conversation signatures stay on their original adapter path. */
+/** Live signatures belong to the original response part, never to a static example. */
 private fun PresetMappingReport.projectStructures(connection: StoredConnection, plan: GenerationPlan): GenerationPlan {
     if (plan.tools.isEmpty() && plan.toolChoice == null && plan.messages.none { it.injection != null }) return plan
     val protocol = connection.protocol
@@ -1026,8 +1044,15 @@ private fun PresetMappingReport.projectStructures(connection: StoredConnection, 
     // Interactions carries thought signatures on thought steps, never on function_call.
     val geminiCalls = generate ||
         (router && connection.selectedModel.contains("google/gemini", ignoreCase = true))
-    val messages = plan.messages.mapNotNull { message ->
-        val data = message.injection ?: return@mapNotNull message
+    val messages = plan.messages.mapIndexedNotNull { position, message ->
+        val native = message.origin.stage == "native-tool-result"
+        if (native) {
+            val call = message.injection?.toolCalls?.singleOrNull()
+            require(plan.nativeDiceEnabled && message.adapterId == protocol.name && position == plan.messages.lastIndex &&
+                call != null && plan.tools.any { it.name == call.name } && plan.toolChoice == "none" &&
+                plan.assistantPrefill.isEmpty()) { "掷骰回传与本次请求不匹配" }
+        } else require(message.toolReplay == null) { "无效的工具回传" }
+        val data = message.injection ?: return@mapIndexedNotNull message
         val names = data.toolCalls.associate { it.id to it.name }
         require(names.size == data.toolCalls.size && data.toolResults.size == names.size &&
             data.toolResults.map { it.toolCallId }.toSet() == names.keys) { "静态工具调用与结果未一一对应" }
@@ -1035,9 +1060,9 @@ private fun PresetMappingReport.projectStructures(connection: StoredConnection, 
         var signature = data.signature
         val calls = data.toolCalls.mapIndexed { index, call ->
             when {
-                geminiCalls && index == 0 && call.signature.isEmpty() ->
+                !native && geminiCalls && index == 0 && call.signature.isEmpty() ->
                     call.copy(signature = signature).also { signature = "" }
-                !generate && !router && call.signature.isNotEmpty() -> {
+                !generate && !router && !(native && chat) && call.signature.isNotEmpty() -> {
                     omitted("tool_call.signature", "当前接口不支持调用级签名")
                     call.copy(signature = "")
                 }
@@ -1055,7 +1080,7 @@ private fun PresetMappingReport.projectStructures(connection: StoredConnection, 
             signature = ""
         }
         if (calls.isEmpty() && reasoning.isEmpty() && signature.isEmpty()) {
-            return@mapNotNull message.copy(injection = null).takeIf { it.content.isNotEmpty() }
+            return@mapIndexedNotNull message.copy(injection = null).takeIf { it.content.isNotEmpty() }
         }
         val results = data.toolResults.map { item ->
             if (item.isError && !claude && !generate && !interactions) {

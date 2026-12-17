@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.*
 
 private const val MAX_TEXT = SPresetJs.MAX_INPUT
-private val TOOL_FINISH_REASONS = setOf("tool_calls", "function_call", "tool_use", "requires_action")
+internal val TOOL_FINISH_REASONS = setOf("tool_calls", "function_call", "tool_use", "requires_action")
 
 /** Only complete calls supplied by the gateway may enter the formatter. No tool is executed. */
 internal fun Flow<GenerationEvent>.preprocessSPresetOutput(

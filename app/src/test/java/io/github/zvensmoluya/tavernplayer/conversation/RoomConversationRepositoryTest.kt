@@ -404,6 +404,40 @@ class RoomConversationRepositoryTest {
         }
     }
 
+    @Test fun `reopen after a roll recovers the candidate without reusing tool signatures or resuming`() = runBlocking {
+        val root = folder.newFolder()
+        val args = buildJsonObject { put("sides", 6) }
+        val result = PlayerDiceTool.roll(args, kotlin.random.Random(1))
+        val call = NativeToolCallRecord("gen", "call", PlayerDiceTool.definition.name, args, result, followUpStarted = true)
+        val plan = GenerationPlan(emptyList(), 512, 4096, "", "test", "test",
+            diagnostics = emptyList(), trace = emptyList(), nativeToolCall = call, nativeDiceEnabled = true)
+        val id = ConversationRepository(root, compiler).use { repo ->
+            val initial = create(repo)
+            val saved = repo.save(initial.copy(diceToolEnabled = true, turns = initial.turns.map { turn ->
+                turn.copy(variants = turn.variants.map { it.copy(status = PersistedMessageStatus.STREAMING, generationPlan = plan) })
+            }), initial)
+            val journal = StreamJournal("gen", saved.turns.last().selected.id)
+            repo.startStream("gen", saved, journal.variantId, context("gen"))
+            journal.receive(GenerationEvent.TextDelta("before"))
+            journal.receive(GenerationEvent.ReasoningSignature("only for this roll"))
+            journal.endToolStep()
+            repo.appendStream("gen", journal.pending, 0, null)
+            saved.id
+        }
+        ConversationRepository(root, compiler).use { repo ->
+            val loaded = repo.open(id)!!
+            val message = loaded.turns.last().selected
+            assertEquals(PersistedMessageStatus.INTERRUPTED, message.status)
+            assertEquals("before", message.message.sourceText)
+            assertTrue(message.message.reasoning.all { it.signature == null })
+            assertEquals(call, message.generationPlan?.nativeToolCall)
+            assertFalse(message.generationPlan!!.nativeDiceEnabled)
+            assertTrue(loaded.diceToolEnabled)
+            assertEquals(loaded, repo.open(id))
+            assertNull(repo.store.dao.stream("gen"))
+        }
+    }
+
     @Test fun `reopen recovers a stream with a multibyte preset larger than the cursor window`() = runBlocking {
         val root = folder.newFolder()
         val context = context("g").let { it.copy(preset = it.preset.copy(

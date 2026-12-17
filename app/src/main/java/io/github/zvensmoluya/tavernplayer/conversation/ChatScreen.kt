@@ -122,6 +122,7 @@ fun ChatRoute(
         actions = ChatScreenActions(
             updateInput = viewModel::updateInput,
             updateTurnGuidance = viewModel::updateTurnGuidance,
+            setDiceToolEnabled = viewModel::setDiceToolEnabled,
             send = { if (state.selectedConnection == null) onOpenModels() else viewModel.send() },
             cancel = viewModel::cancel,
             retry = viewModel::retry,
@@ -177,6 +178,7 @@ data class ChatScreenActions(
     val borrowBook: (GlobalWorldBook, () -> Unit) -> Unit = { _, _ -> },
     val removeBorrowedBook: (String) -> Unit = {},
     val updateTurnGuidance: (String) -> Unit = {},
+    val setDiceToolEnabled: (Boolean) -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -206,6 +208,7 @@ fun ChatScreen(
     var presetPickerVisible by remember { mutableStateOf(false) }
     var traceVisible by remember(state.conversationId) { mutableStateOf(false) }
     var moreMenu by remember(state.conversationId) { mutableStateOf(false) }
+    var diceDialog by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     var readingPreview by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     var preparingResources by remember(state.conversationId, browserEnvironment, state.readOnlyReason) { mutableStateOf(false) }
     var worldBookVisible by rememberSaveable(state.conversationId) { mutableStateOf(false) }
@@ -217,6 +220,8 @@ fun ChatScreen(
     val turnState = if (pending != null && !state.presetSaving) state.copy(presetSaving = true) else state
     val switchingTo = presetState.presets.firstOrNull { it.id == pending }
     val canChoosePreset = !state.busy && (!presetState.busy || pending != null)
+    val showDice = state.conversationId != null && state.readOnlyReason == null
+    val canChangeDice = !state.busy && !turnState.presetSaving
     LaunchedEffect(pending, requestedPreset, state.activePresetId, presetState.activationError) {
         val error = presetState.activationError
         if (error != null) {
@@ -281,6 +286,19 @@ fun ChatScreen(
                                 modifier = Modifier.testTag("choosePreset"), enabled = canChoosePreset,
                                 onClick = { moreMenu = false; presetPickerVisible = true },
                             )
+                            if (showDice) {
+                                val status = when {
+                                    state.diceToolPaused -> "已暂停 · 预设优先"
+                                    state.diceToolEnabled -> "已开启"
+                                    else -> "已关闭"
+                                }
+                                DropdownMenuItem(
+                                    text = { ChatMenuLabel("掷骰工具", status) },
+                                    modifier = Modifier.testTag("diceTool"),
+                                    enabled = canChangeDice,
+                                    onClick = { moreMenu = false; diceDialog = true },
+                                )
+                            }
                             if (state.conversationId != null) {
                                 DropdownMenuItem(text = { Text("更换对话名") },
                                     onClick = { moreMenu = false; actions.rename() })
@@ -346,6 +364,26 @@ fun ChatScreen(
                 "next" -> actions.nextVariant()
                 "regenerate" -> actions.regenerate()
             } }, modifier = messageArea.testTag("webMessageArea"))
+    }
+    if (diceDialog && showDice) {
+        AlertDialog(
+            onDismissRequest = { diceDialog = false },
+            title = { Text("掷骰工具") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("掷骰后会把结果发给模型续写，可能多一次计费请求。", fontWeight = FontWeight.SemiBold)
+                    Text("模型自行决定是否掷骰。每轮主回复最多在本机掷骰一次，网页辅助生成不使用。")
+                    Text("设置只影响这场对话，新分支会继承。预设启用「工具调用转正文」时，掷骰自动暂停。")
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = canChangeDice, onClick = {
+                    diceDialog = false
+                    actions.setDiceToolEnabled(!state.diceToolEnabled)
+                }) { Text(if (state.diceToolEnabled) "关闭掷骰" else "开启掷骰") }
+            },
+            dismissButton = { TextButton(onClick = { diceDialog = false }) { Text("取消") } },
+        )
     }
     if (readingPreview) {
         io.github.zvensmoluya.tavernplayer.conversation.reading.ReadingExportDialog(

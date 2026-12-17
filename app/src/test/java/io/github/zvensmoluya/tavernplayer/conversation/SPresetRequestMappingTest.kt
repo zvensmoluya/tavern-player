@@ -93,6 +93,72 @@ class SPresetRequestMappingTest {
         assertFalse("static-signature" in preview.toString())
     }
 
+    private fun followUp(protocol: ModelProtocol, replay: JsonArray? = null, callSignature: String = ""): GenerationPlan {
+        val turn = PreparedMessage(MessageRole.ASSISTANT, "reply", PromptOrigin("native-tool-result", listOf("live")),
+            adapterId = protocol.name, required = true, toolReplay = replay,
+            injection = SPresetMessageInjection(reasoning = "thought", signature = "text-sig",
+                toolCalls = listOf(PresetToolCall("live", "roll", schema, callSignature)),
+                toolResults = listOf(PresetToolResult("live", "roll", JsonPrimitive("six")))))
+        return plan.copy(nativeDiceEnabled = true, messages = plan.messages + turn, toolChoice = "none")
+    }
+
+    @Test fun nativeFollowUpEndsWithResultAndDisablesFurtherCallsAcrossProtocols() {
+        for (protocol in ModelProtocol.entries) {
+            val continuation = followUp(protocol)
+            val request = GenerationRequestMapper.map(connection(protocol), continuation)
+            val wire = request.body()
+            assertTrue("tools" in wire)
+            assertEquals("none", request.preview.toolChoice)
+            val rows = (wire["input"] ?: wire["messages"] ?: wire.getValue("contents")).jsonArray
+            val last = rows.last().toString()
+            assertTrue(protocol.name, "six" in last && "live" in last && "sample-call" !in last)
+            assertTrue(protocol.name, "none" in wire.toString().lowercase())
+            assertFalse("include" in wire)
+            assertFalse(request.preview.assistantPrefillApplied)
+            if (protocol == ModelProtocol.GEMINI_GENERATE_CONTENT) {
+                val parts = rows[rows.lastIndex - 1].jsonObject.getValue("parts").jsonArray
+                assertTrue("functionCall" in parts.last().jsonObject)
+                assertFalse("thoughtSignature" in parts.last().jsonObject)
+            }
+        }
+    }
+
+    @Test fun nativeCaptureOnlyAppliesToTheFirstRequestAndPreservesChatCallSignatures() {
+        val first = plan.copy(nativeDiceEnabled = true, toolChoice = "auto")
+        val responses = connection(ModelProtocol.OPENAI_RESPONSES)
+        assertFalse("include" in GenerationRequestMapper.map(responses, plan).body())
+        val request = GenerationRequestMapper.map(responses, first).body()
+        assertEquals(JsonPrimitive("reasoning.encrypted_content"), request.getValue("include").jsonArray.single())
+        assertEquals(JsonPrimitive(false), request["parallel_tool_calls"])
+        val protocol = ModelProtocol.OPENAI_CHAT_COMPLETIONS
+        assertEquals(JsonPrimitive(false), GenerationRequestMapper.map(connection(protocol), first).body()["parallel_tool_calls"])
+        val rows = GenerationRequestMapper.map(connection(protocol), followUp(protocol, callSignature = "call-sig"))
+            .body().getValue("messages").jsonArray
+        val call = rows[rows.lastIndex - 1].jsonObject.getValue("tool_calls").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive("call-sig"), call.getValue("extra_content").jsonObject.getValue("google").jsonObject["thought_signature"])
+    }
+
+    @Test fun claudePrefixStaysBeforeTheGeneratedTextAndReplayCannotCrossAdapters() {
+        val protocol = ModelProtocol.ANTHROPIC_MESSAGES
+        val route = connection(protocol).copy(selectedModel = "claude-3-5-sonnet")
+        val initial = GenerationRequestMapper.map(route,
+            plan.copy(nativeDiceEnabled = true, toolChoice = "auto", assistantPrefill = "prefix-"))
+            as PreparedGenerationRequest.Anthropic
+        assertEquals("prefix-", initial.request.replayPrefill)
+        val next = followUp(protocol, Json.parseToJsonElement("""[{"type":"prefix","text":"prefix-"}]""").jsonArray)
+        val mapped = GenerationRequestMapper.map(route, next)
+        val rows = mapped.body().getValue("messages").jsonArray
+        assertTrue("prefix-reply" in rows[rows.lastIndex - 1].toString())
+        assertTrue("tool_result" in rows.last().toString())
+        assertNull(mapped.preview.structuredMessages.last().toolReplay)
+        assertThrows(IllegalArgumentException::class.java) {
+            GenerationRequestMapper.map(connection(ModelProtocol.OPENAI_RESPONSES), next)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            GenerationRequestMapper.map(route, next.copy(assistantPrefill = "tail"))
+        }
+    }
+
     @Test fun unsupportedMetadataDoesNotChangeRoleOrLeaveAnEmptyPlaceholder() {
         val body = PreparedMessage(MessageRole.SYSTEM, "instruction", origin,
             injection = SPresetMessageInjection(reasoning = "example"))

@@ -15,6 +15,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
 private enum class ContextPage(val label: String) { TEXT("正文"), OMITTED("未加入条目"), TECHNICAL("技术详情") }
 
@@ -46,7 +49,7 @@ internal fun GenerationContextScreen(
     var page by rememberSaveable(summary.replyMessageId, variantId) { mutableStateOf(ContextPage.TEXT) }
     val pending = variantId != null && details == null
     val title = when {
-        pending -> "上一轮上下文"
+        pending || plan?.nativeToolCall != null -> "上一轮上下文"
         !plan?.sentPassages.isNullOrEmpty() -> "上一轮发送内容"
         plan != null -> "编排后的内容"
         else -> "本轮未完成编排"
@@ -120,6 +123,16 @@ internal fun GenerationContextScreen(
 }
 
 private fun LazyListScope.contextText(plan: GenerationPlan) {
+    plan.nativeToolCall?.let { call ->
+        val result = call.result
+        val count = (result["count"] as? JsonPrimitive)?.intOrNull
+        val sides = (result["sides"] as? JsonPrimitive)?.intOrNull
+        val total = (result["total"] as? JsonPrimitive)?.intOrNull
+        val rolls = (result["rolls"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
+        if (count != null && sides != null && total != null && rolls != null && rolls.size == count) {
+            contextPassage(ContextPassage("本机掷骰 · 合计 $total 点", "$count 枚 $sides 面骰 · ${rolls.joinToString("、")}"))
+        }
+    }
     val passages = plan.sentPassages.ifEmpty { plan.messages.flatMap { it.contextPassages() } }
     passages.filter { it.text.isNotBlank() }.forEach { contextPassage(it) }
 }
@@ -141,6 +154,19 @@ private fun LazyListScope.contextPassage(passage: ContextPassage) {
 }
 
 private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
+    trace.plan?.nativeToolCall?.let { call ->
+        item("dice-follow-up") {
+            TraceBlock("掷骰后的续写请求", buildString {
+                append(when {
+                    call.followUpConfirmed -> "已收到模型的续写响应"
+                    call.followUpStarted -> "已尝试发送，尚未确认模型收到请求"
+                    else -> "未发起额外请求"
+                })
+                call.followUpInputTokens?.let { append("\n续写输入计数 · $it Token") }
+                call.followUpMaxOutputTokens?.let { append("\n续写回复上限 · $it Token") }
+            })
+        }
+    }
     trace.compileDiagnostics.forEachIndexed { index, diagnostic ->
         item("diagnostic-$index") {
             TraceBlock(

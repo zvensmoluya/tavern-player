@@ -5,9 +5,11 @@ import io.github.zvensmoluya.modelgateway.EndpointRules
 import io.github.zvensmoluya.modelgateway.GatewayException
 import io.github.zvensmoluya.modelgateway.GatewayStructure
 import io.github.zvensmoluya.modelgateway.GatewayTool
+import io.github.zvensmoluya.modelgateway.GatewayToolCall
 import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.ToolCallStream
+import io.github.zvensmoluya.modelgateway.ToolReplay
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
 import io.github.zvensmoluya.modelgateway.putToolOptions
@@ -62,6 +64,7 @@ data class GeminiGenerateContentRequest(
     val stopSequences: List<String> = emptyList(),
     val tools: List<GatewayTool> = emptyList(),
     val toolChoice: String? = null,
+    val captureToolReplay: Boolean = false,
 )
 
 data class GeminiGenerateContentUsage(
@@ -108,6 +111,7 @@ class GeminiGenerateContentClient internal constructor(
         }
         validateRequest(request)
         val calls = ToolCallStream<GeminiGenerateContentEvent>(GeminiGenerateContentEvent::ToolCalls)
+        if (request.captureToolReplay) calls.replay = ToolReplay()
         transport.postSse(
             target = target,
             url = target.resolveStreamUrl(request.model),
@@ -222,10 +226,35 @@ fun GeminiGenerateContentRequest.toJson(): JsonObject = buildJsonObject {
     putToolOptions(ModelProtocol.GEMINI_GENERATE_CONTENT, tools, toolChoice)
     put("contents", buildJsonArray {
         contents.forEach { content ->
+            val replay = content.structure?.replay?.filterIsInstance<JsonObject>()
+            val marker = replay?.singleOrNull { it.string("type") == "call" }
+            val anonymous = marker?.string("anonymous") == "true"
             add(buildJsonObject {
                 put("role", content.role.wire)
                 put("parts", buildJsonArray {
                     val data = content.structure
+                    fun addCall(call: GatewayToolCall) = addJsonObject {
+                        putJsonObject("functionCall") {
+                            if (!anonymous) put("id", call.id)
+                            put("name", call.name)
+                            put("args", call.arguments)
+                        }
+                        if (call.signature.isNotEmpty()) put("thoughtSignature", call.signature)
+                    }
+                    if (replay != null) {
+                        require(marker != null && data.calls.size == 1 && data.results.size == 1)
+                        replay.forEach { part ->
+                            when (part.string("type")) {
+                                "call" -> addCall(data.calls.single())
+                                "part" -> addJsonObject {
+                                    part.string("text")?.let { put("text", it) }
+                                    if (part.string("thought") == "true") put("thought", true)
+                                    part.string("signature")?.let { put("thoughtSignature", it) }
+                                }
+                            }
+                        }
+                        return@buildJsonArray
+                    }
                     if (data != null && data.reasoning.isNotEmpty()) addJsonObject {
                         put("thought", true)
                         put("text", data.reasoning)
@@ -238,16 +267,7 @@ fun GeminiGenerateContentRequest.toJson(): JsonObject = buildJsonObject {
                             put("thoughtSignature", data.signature)
                         }
                     }
-                    data?.calls?.forEach { call ->
-                        addJsonObject {
-                            putJsonObject("functionCall") {
-                                put("id", call.id)
-                                put("name", call.name)
-                                put("args", call.arguments)
-                            }
-                            if (call.signature.isNotEmpty()) put("thoughtSignature", call.signature)
-                        }
-                    }
+                    data?.calls?.forEach { addCall(it) }
                 })
             })
             val results = content.structure?.results.orEmpty()
@@ -257,7 +277,7 @@ fun GeminiGenerateContentRequest.toJson(): JsonObject = buildJsonObject {
                     results.forEach { result ->
                         addJsonObject {
                             putJsonObject("functionResponse") {
-                                put("id", result.id)
+                                if (!anonymous) put("id", result.id)
                                 put("name", result.name)
                                 val response = result.content
                                 if (!result.isError && response is JsonObject) put("response", response)
@@ -321,6 +341,7 @@ private fun parse(data: String, calls: ToolCallStream<GeminiGenerateContentEvent
                 val part = partElement as? JsonObject ?: return@forEach
                 val signature = part.string("thoughtSignature")
                 val call = part.obj("functionCall")
+                calls.replay?.part(part, call)
                 if (call != null) {
                     if (call.containsKey("partialArgs") || call.string("willContinue") == "true") {
                         throw GatewayException.Protocol("GenerateContent partial function argument paths are unsupported")
