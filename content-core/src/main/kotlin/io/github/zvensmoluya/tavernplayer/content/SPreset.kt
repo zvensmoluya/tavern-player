@@ -20,6 +20,14 @@ data class SPresetScriptSettings(
     val toolCallFormatter: SPresetScriptSettings? = null,
 )
 
+/** Parsed metadata only. Code must not be evaluated while importing or editing a preset. */
+data class SPresetToolBinding(
+    val code: String,
+    val uuid: String = "",
+    val enabled: Boolean = false,
+    val valid: Boolean = false,
+)
+
 data class SPresetSettings(
     val macroNest: Boolean = false,
     val chatSquash: ChatSquashSettings = ChatSquashSettings(),
@@ -27,6 +35,7 @@ data class SPresetSettings(
     val finalRequestProcessing: SPresetScriptSettings = SPresetScriptSettings(),
     val outputPreprocessing: SPresetScriptSettings = SPresetScriptSettings(),
     val messageInjections: Map<String, SPresetMessageInjection> = emptyMap(),
+    val toolBindings: Map<String, SPresetToolBinding> = emptyMap(),
 ) {
     // The stop list belongs to request settings, independently of whether the tag matched this turn.
     val stopStrings: List<String> by lazy {
@@ -159,14 +168,27 @@ internal fun readSPreset(
         if (mode !in SUPPORTED_SPRESET_POST_MODES) invalid("SPreset.ForcedPostProcessing.mode")
         mode.takeIf(SUPPORTED_SPRESET_POST_MODES::contains)
     }
-    if ((config["ToolBindings"] as? JsonObject)?.values?.any { it.enabled() } == true) {
-        diagnostics?.warning(
-            "UNSUPPORTED_SPRESET_FEATURE", "预设启用了条目工具绑定（ToolBindings），已保留配置但不会执行", "SPreset.ToolBindings",
-        )
+    val bindings = buildMap {
+        val entries = config["ToolBindings"] ?: return@buildMap
+        if (entries !is JsonObject) {
+            invalid("SPreset.ToolBindings")
+            return@buildMap
+        }
+        for ((id, value) in entries) {
+            val entry = value as? JsonObject
+            val code = (entry?.get("code") as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (id.isBlank() || entry == null || code.isNullOrBlank()) {
+                invalid("SPreset.ToolBindings.$id")
+                continue
+            }
+            // Do not coerce strings such as "true" into executable bindings.
+            val uuid = (entry["uuid"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+            put(id, SPresetToolBinding(code, uuid, entry["enabled"] == JsonPrimitive(true), entry["valid"] == JsonPrimitive(true)))
+        }
     }
     return SPresetImport(
         SPresetSettings(
-            macroNest, squash, forced, (config["FinalRequestProcessing"] as? JsonObject).script(), outputSettings, injections,
+            macroNest, squash, forced, (config["FinalRequestProcessing"] as? JsonObject).script(), outputSettings, injections, bindings,
         ),
         config,
     )

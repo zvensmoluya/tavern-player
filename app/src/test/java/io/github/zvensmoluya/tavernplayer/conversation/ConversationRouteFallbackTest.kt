@@ -50,7 +50,7 @@ class ConversationRouteFallbackTest {
         RouteServer().use { server ->
             val connection = server.connection()
             val store = FakeConnectionStateStore().also { it.seed(GatewayAppState(connections = listOf(connection))) }
-            val request = plan().copy(tools = listOf(PlayerDiceTool.definition), nativeDiceEnabled = true, toolChoice = "auto")
+            val request = plan().copy(tools = listOf(PlayerDiceTool.definition), nativeToolsEnabled = true, toolChoice = "auto")
             server.enqueueSse("""
                 data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","encrypted_content":"opaque","unexpected":"drop"}}
 

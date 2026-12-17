@@ -109,7 +109,11 @@ internal fun ChatComposer(
             state.anotherGenerating -> "另一场对话正在生成回复，可以先写草稿"
             state.presetSaving && !state.busy -> "正在保存预设，完成后可发送。"
             expanded && !state.message.isNullOrBlank() -> state.message
+            state.presetToolsPaused && state.diceToolPaused -> "预设工具和掷骰已暂停 · 工具调用转正文优先"
+            state.presetToolsPaused -> "预设工具已暂停 · 工具调用转正文优先"
             state.diceToolPaused -> "掷骰已暂停 · 当前预设优先将工具调用转为正文"
+            state.presetToolsEnabled && !state.browserGenerating ->
+                (if (state.diceToolEnabled) "预设工具和掷骰已开启" else "预设工具已开启") + " · 每轮可能多一次计费请求"
             state.diceToolEnabled && !state.browserGenerating -> "掷骰已开启 · 掷骰后可能多一次计费请求"
             else -> null
         }

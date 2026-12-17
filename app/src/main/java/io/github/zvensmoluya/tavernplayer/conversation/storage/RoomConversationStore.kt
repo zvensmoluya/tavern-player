@@ -83,6 +83,7 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
             nativeDraftOrigin = draft.nativeOrigin?.let { json.decodeFromString(it) },
             worldBookState = reader.value(head.worldBook),
             diceToolEnabled = metadata["diceToolEnabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+            presetToolsAuthorization = metadata["presetToolsAuthorization"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             executionMode = ConversationExecutionMode.valueOf(metadata.getValue("executionMode").jsonPrimitive.content))
     })
 
@@ -155,6 +156,7 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
             put("createdAtEpochMillis", saved.createdAtEpochMillis); put("updatedAtEpochMillis", saved.updatedAtEpochMillis)
             put("executionMode", saved.executionMode.name)
             put("diceToolEnabled", saved.diceToolEnabled)
+            put("presetToolsAuthorization", saved.presetToolsAuthorization)
         }.toString()
         fun <T> same(a: T, b: T) = a === b || a == b
         dao.put(HeadRow(saved.id, revision, metadata,

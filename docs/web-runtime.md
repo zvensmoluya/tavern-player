@@ -48,6 +48,8 @@ DISPLAY 正则的替换模板若用一对 Markdown 围栏包住一张 HTML 作�
 
 每个后台脚本都有自己的兼容父文档，按聊天 WebView 的可见视口布局。浮动控件可以挂在 `parent.document.body` 下，也可以直接挂在 `parent.document.documentElement` 下。外壳按控件上报的矩形分配点击区域，跳过文档容器本身。全屏遮罩打开时由脚本接收触摸，关闭后控件之外的区域可以继续操作聊天。兼容父文档和消息外壳都声明支持浅色和深色，使两种模式下正文都能透过脚本层显示。作者 DOM 和样式留在作者来源内，各脚本的 `parent` 不共享自定义属性，也不提供完整 ST DOM。
 
+[SPreset 绑定工具](reference/spreset-tools.md#社区预设工具)在主聊天生成时使用独立的 QuickJS 环境。构建产物 `tool-host.js` 与网页包共用会话、变量、消息和世界书的数据转换逻辑，单独装入 QuickJS。两处不共享全局对象或事件，网页不能替预设授权或注册工具。工具读取当前对话快照，写入随本轮成功结束提交。
+
 独立的 MVU 加载语句与登记的 `mvu_zod` Schema 模块由已有 QuickJS MVU 宿主处理。原加载器不再进入 WebView，避免同一回复执行两次 MVU 更新。混合 MVU 加载器与其他副作用的脚本明确停用；多份 Schema 或不能在无 DOM 宿主装载的 Schema 不自动拆分。世界书中的 EJS 原模板按来源哈希登记，使用已有只读 QuickJS EJS 引擎；触发、Regex/Macro、求值缓存与预算继续走 PromptCompiler，无需模型适配产物。
 
 EJS 可通过 `await getwi(null, "标题")` 或 `await getwi("标题")` 读取普通世界书正文，别名为 `getWorldInfo`。按本轮参与编排的书序精确匹配标题（优先 comment，缺省用 name），首个命中生效，未命中返回空串。作者关闭自动激活的条目仍可被引用；玩家手动停用的条目跳过，玩家改写的正文以本轮快照为准。宿主按需传递命中的文字，计入 EJS 输入限额；返回文字按字面量使用。具名书、UID、正则匹配、附加上下文与嵌套 EJS 求值超出这组接口的支持范围。

@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -94,6 +96,82 @@ class SPresetToolReplyTest {
             assertFalse(partial.message.sourceText.contains("hidden"))
         }
         assertEquals(2, requests.size)
+    }
+
+    @Test fun boundActionCommitsOnlyWithTheCompletedReplyAndDoesNotReplayOnReopen() = runTest {
+        val root = temp.newFolder()
+        val presets = PresetRepository(root, ioDispatcher = main.dispatcher)
+        val mark = """
+            return {name:"mark", description:"Set local flag", parameters:{type:"object"}, stealth:true,
+              action() { insertOrAssignVariables({seen:true}); return "private result"; }};
+        """.trimIndent()
+        val imported = presets.importPreset(presetWithBindings("shop" to purchaseTool, "flag" to mark), "fixture.json")
+            as PresetLibraryImportResult.Saved
+        val results = mutableListOf<Int>()
+        val savedDuringContinuation = mutableListOf<Int?>()
+        var calls = 0
+        val id = repository(root).use { repo ->
+            val chat = repo.create(DemoConversationContent.character, DemoConversationContent.persona, imported.preset)
+            val model = object : ConversationGenerator {
+                override fun stream(connection: StoredConnection, plan: GenerationPlan) = flow<GenerationEvent> {
+                    calls++
+                    emit(GenerationEvent.RequestPrepared(GenerationRequestMapper.map(connection, plan).preview))
+                    if (plan.toolChoice != "none") {
+                        assertEquals(plan.diagnostics.toString(), listOf("buy", "mark"), plan.tools.map { it.name })
+                        val call = if (calls == 5) GeneratedToolCall("local", "mark", "{}")
+                            else GeneratedToolCall("call", "buy", """{"count":2}""")
+                        emit(GenerationEvent.ToolCalls(listOf(call)))
+                        emit(GenerationEvent.Finished("tool_calls"))
+                    } else {
+                        val result = plan.messages.last().injection!!.toolResults.single().content
+                        results += result.jsonObject.getValue("remaining").toString().toInt()
+                        savedDuringContinuation += repo.get(chat.id)!!.runtimeState.browserChatVariables["balance"]?.toString()?.toInt()
+                        emit(GenerationEvent.TextDelta("Bought two items."))
+                        emit(GenerationEvent.Finished(if (results.size == 1) "stop" else "length"))
+                    }
+                }
+            }
+            val session = ConversationSession(connections(), PromptCompiler(), model, repo, presets,
+                projectionDispatcher = main.dispatcher, loadToolHost = ::toolHostSource)
+            suspend fun idle() = withContext(Dispatchers.Default) {
+                withTimeout(20_000) { session.uiState.first { !it.busy } }
+            }
+            try {
+                session.loadConversation(chat.id)
+                val initial = idle()
+                assertFalse(initial.presetToolsEnabled)
+                assertEquals(2, initial.presetToolCount)
+                session.setPresetToolsEnabled("stale", true)
+                assertFalse(idle().presetToolsEnabled)
+                session.setPresetToolsEnabled(initial.presetToolKey, true)
+                assertTrue(idle().presetToolsEnabled)
+                repeat(2) {
+                    session.updateInput("Buy two")
+                    session.send()
+                    idle()
+                }
+                session.updateInput("Mark")
+                session.send()
+                assertNull(idle().message)
+            } finally {
+                session.close().join()
+            }
+            chat.id
+        }
+        repository(root).use { repo ->
+            val saved = requireNotNull(repo.open(id))
+            val (complete, partial) = saved.turns.filter { it.role == MessageRole.ASSISTANT }.takeLast(2).map { it.selected }
+            assertEquals(listOf(4, -2), results)
+            assertEquals(listOf(null, 4), savedDuringContinuation)
+            assertEquals(imported.preset.toolKey(), saved.presetToolsAuthorization)
+            assertEquals(PersistedMessageStatus.COMPLETE, complete.status)
+            assertEquals("买入 2", complete.generationPlan!!.nativeToolCall!!.formattedMessage)
+            assertEquals(PersistedMessageStatus.PARTIAL, partial.status)
+            assertEquals(JsonPrimitive(4), saved.runtimeState.browserChatVariables["balance"])
+            assertEquals(MessageRole.USER, saved.turns.last().role)
+            assertEquals(JsonPrimitive(true), saved.runtimeState.browserChatVariables["seen"])
+            assertEquals(5, calls)
+        }
     }
 
     private fun repository(root: File) = ConversationRepository(root, PromptCompiler(), ioDispatcher = main.dispatcher)

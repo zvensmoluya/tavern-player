@@ -1,8 +1,8 @@
 # SPreset 结构化消息与工具设计
 
-更新于 2026-12-17。Player 支持静态结构化示范、函数声明和调用转正文。另有按对话授权的原生掷骰，模型调用后会将点数发回模型续写。社区绑定代码不会执行，网页不能注册工具。对照[实现架构](../architecture.md#spreset-预设增强)中记录的 SPreset 版本及酒馆提交 `8172dcd0`，重点检查 `applySPresetMessageInjections`、`wrapSPresetOutputGenerator`、`getActiveEntryIdentifiers` 和 `syncSPresetToolRegistrations`。
+更新于 2026-12-17。Player 支持静态结构化示范、函数声明和调用转正文。需要本机执行的工具分为原生掷骰和[社区预设工具](#社区预设工具)，分别按对话授权。网页不能注册工具。对照[实现架构](../architecture.md#spreset-预设增强)中记录的 SPreset 版本及酒馆提交 `8172dcd0`，重点检查 `applySPresetMessageInjections`、`wrapSPresetOutputGenerator`、`getActiveEntryIdentifiers`、`syncSPresetToolRegistrations` 和酒馆的 `ToolManager.invokeFunctionTools`。
 
-## 预设提供的两条路径
+## 无需执行工具的两条路径
 
 ### 静态示范
 
@@ -74,7 +74,7 @@
 
 原生调用用 `toolReplay` 临时保留当前协议需要的内容，最多 4096 段、约 1 Mi 个 UTF-16 代码单元。签名和加密推理不由 Player 生成。Chat Completions 和 Responses 在原生首轮关闭并行调用。Responses 请求返回加密推理项，OpenRouter 只保留指定的推理字段。Claude 回传带签名的思考块及遮蔽块，缺少必要签名时拒绝调用，剩余预算不足以延续手动思考时停止续写。Gemini GenerateContent 保留分段及签名位置，无 ID 的调用只在本机关联编号。Interactions 按思考步骤回传。
 
-验收入口包括 `PlayerDiceToolTest`、`PlayerDicePromptTest`、`NativeDiceGenerationTest`、`ToolReplayTest`、`SPresetRequestMappingTest`、`ChatViewModelTest`、`ChatScreenTest` 与 `RoomConversationRepositoryTest`。这些检查基于本地夹具。真实服务可能不支持声明、指定工具选择或回传推理。
+验收入口包括 `PlayerDiceToolTest`、`PlayerDicePromptTest`、`ToolGenerationTest`、`ToolReplayTest`、`SPresetRequestMappingTest`、`ChatViewModelTest`、`ChatScreenTest` 与 `RoomConversationRepositoryTest`。这些检查基于本地夹具。真实服务可能不支持声明、指定工具选择或回传推理。
 
 ## 协议映射
 
@@ -88,14 +88,41 @@
 
 结构化示范里的签名来源于预设，模型服务仍可能拒绝，与当前会话的模型签名分开处理。回归覆盖 `StructuredMessagesTest`、`PresetToolsTest`、`StructuredRequestTest`、`GeneratedToolCallTest`、`SPresetRequestMappingTest`、`SPresetToolReplyTest`、`SPresetOutputPreprocessingTest` 与 `RoomConversationRepositoryTest`。这些夹具验证本地行为，不代表线上每个模型都接受同一请求。
 
-## 预设为什么需要工具
+## 社区预设工具
 
-以可选的掷骰规则为例。预设条目描述何时判定、怎样解读点数。打开该条目后，绑定可以向支持的模型提供掷骰工具的名称、说明和参数定义。模型请求掷骰，由宿主产生点数，把结果交回模型续写。关闭条目后，该工具也应消失。这是说明机制的假设场景。
+例如预设作者可以提供一条商店规则，约定买东西时由模型调用 `buy`。作者编写余额检查和扣款逻辑，播放器负责注册、校验、执行和回传。无需在播放器中预先登记商店、商品或函数名。
 
-上游按 `prompt_order` 中 character_id 为 100001 的顺序表，应用本轮条目条件后取得启用的 identifier。只注册同 identifier 下 valid、enabled 都为真的绑定。定义由绑定代码生成，同名冲突保留第一个。条目开关和条件决定工具是否可用，模型决定是否请求调用。普通提示词、正则和合并历史都可以独立工作。
+下面是可导入的最小示例。角色初始有 10 枚金币，买两件后剩 4 枚。如果模型直接回复，播放器不会扣款。
 
-## 后续设计
+```json
+{
+  "prompts": [
+    {"identifier":"shop","role":"system","content":"Use buy to purchase items. Only confirm a purchase if buy succeeds."},
+    {"identifier":"chatHistory","marker":true}
+  ],
+  "prompt_order":[{"character_id":100001,"order":[
+    {"identifier":"shop","enabled":true},{"identifier":"chatHistory","enabled":true}
+  ]}],
+  "extensions":{"SPreset":{"ToolBindings":{"shop":{
+    "enabled":true,"valid":true,"uuid":"shop-v1",
+    "code":"const price=3; return {name:'buy',description:'Buy one or more items',parameters:{type:'object',properties:{count:{type:'integer'}},required:['count']},async action({count}){const v=getVariables(); const balance=v.balance??10; if(count<1||price*count>balance)return {ok:false,balance}; v.balance=balance-price*count; await replaceVariables(v); return {ok:true,balance:v.balance};}};"
+  }}}}
+}
+```
 
-**社区条目绑定**。复用原生工具协议，按当前预设快照和本轮条目条件生成工具表。先验证切换预设、同名冲突、重试、辅助生成及模型不支持的情况。当前不求值 `ToolBindings.code`，不动态注册 action。将来需要单独设计宿主访问权限、资源约束与执行隔离。
+### 授权和条目开关
 
-每项以能复现的最小夹具和适配器请求或输出为验收依据。新社区样本只记录中性编号、哈希与具体启用字段。仅出现配置容器不能证明某项玩法依赖它。
+1. 导入、编辑和切换预设只读取绑定配置。存在 `enabled` 和 `valid` 均为布尔真、代码非空的绑定时，聊天「更多 → 预设工具」显示绑定数。只有信任来源才开启。授权覆盖当前预设的这组代码，包含暂时未开启的提示条目，分支继承。改变代码、有效绑定集合或绑定顺序会使旧授权失效。单独切换提示条目无需再次授权。
+2. 每次主聊天生成根据 `prompt_order` 中 character_id 为 100001 的顺序表和本轮条目条件确定可用标识。查找 `extensions.SPreset.ToolBindings` 或旧版配置中同标识的绑定，按绑定表顺序注册，同名保留首个有效声明。`player_roll_dice` 是保留名。调用转正文优先，暂停两类本机工具。
+3. 绑定的 `code` 是函数体，接收 `console` 并返回含 `name`、`description`、`parameters`、`action` 的对象。定义阶段可以读会话，即使模型最终没有选择工具也会运行定义代码。同一轮复用闭包，只有合法调用才进入 `action(parameters)`。支持异步 action、可选 `displayName` 和异步 `formatMessage(parameters)`。
+4. 一轮最多执行一个工具，包括原生掷骰。普通工具把 JSON 结果发给当前模型，可能增加一次计费生成请求。工具描述和结果都可能带出脚本读到的对话信息。续写、预算和协议沿用掷骰路径。静默绑定 `stealth:true` 在本地结束本轮，不保存调用参数或返回值，不回传、不续写。有正文时保留正文，只有工具操作时不创建空回复。
+5. 在「上下文 → 技术详情」查看未授权、暂停、声明错误、同名冲突等诊断，以及普通调用的声明、参数、结果与续写情况。导入时发现的无效配置仍在预设卡片上提示。
+
+### 作者代码能使用什么
+
+- 每轮单独建立 QuickJS 环境。复用酒馆助手的变量、消息、会话世界书和已有 MVU 数据接口，提供 `TavernHelper`、`_`、`substitudeMacros`、当前预设只读视图和部分只读 `SillyTavern.getContext()`。消息视图截至本轮玩家发言。脚本不能删除或替换当前回复所依附的玩家候选。
+- 修改在内存中暂存。普通工具随续写成功保存，静默工具随本轮正常结束保存。抛错、取消、超限或续写中断时丢弃。已经交给模型的结果无法撤回。切换候选不撤销已保存的历史消息和世界书编辑。
+- 没有 DOM、插件事件、远程模块、网络、文件、连接凭据、跨对话写入、全局资源写入或额外生成接口。只有依赖已支持接口的绑定可以直接使用。预设、角色与原始素材库不会被工具改写。
+- 支持常用 JSON Schema 类型、属性、必填项、枚举、数值范围、字符串模式、数组和组合约束。未知约束或引用会跳过声明并提示。每轮最多 128 个声明，含原生掷骰。绑定工具的参数上限为 16,384 个 UTF-16 代码单元，返回结果上限为 32,768 个。QuickJS 内存上限 64 MiB，单项定义执行限时 250 毫秒，动作脚本执行限时 1 秒，单轮宿主调用最多 64 次。
+
+验证使用 `SPresetToolBindingsTest`、`QuickJsSPresetToolsTest`、`ToolParametersTest`、`ToolGenerationTest`、`SPresetToolReplyTest` 和 `tool-host.test.mjs` 中的自建夹具。本地抽查的四份社区预设均未启用有效工具绑定。仅有配置容器不能证明该预设依赖此功能。

@@ -134,6 +134,50 @@ class ChatScreenTest {
         compose.onNodeWithTag("diceTool").assertIsNotEnabled()
     }
 
+    @Config(sdk = [35], qualifiers = "w320dp-h480dp")
+    @Test fun `preset tool authorization belongs to the displayed code and requires explicit trust`() {
+        var screen by mutableStateOf(state().copy(conversationId = "current", activePresetName = "Demo"))
+        val changes = mutableListOf<Pair<String, Boolean>>()
+        compose.setContent {
+            TavernPlayerTheme {
+                ChatScreen(screen, actions().copy(setPresetToolsEnabled = { key, enabled ->
+                    changes += key to enabled
+                    screen = screen.copy(presetToolsEnabled = enabled, presetToolsPaused = false)
+                }))
+            }
+        }
+        fun open() {
+            compose.onNodeWithTag("chatMore").performClick()
+            compose.onNodeWithTag("presetTools").performClick()
+        }
+        compose.onNodeWithTag("chatMore").performClick()
+        compose.onNodeWithTag("presetTools").assertDoesNotExist()
+        compose.runOnIdle { screen = screen.copy(presetToolCount = 2, presetToolKey = "first") }
+        compose.onNodeWithText("2 项绑定 · 已关闭").assertIsDisplayed()
+        compose.onNodeWithTag("presetTools").performClick()
+        for (notice in listOf("定义工具的代码", "变量、消息和世界书", "每轮可能多一次计费请求", "新分支会继承")) {
+            compose.onNodeWithText(notice, substring = true).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithText("取消").performClick()
+        open()
+        compose.runOnIdle { screen = screen.copy(presetToolKey = "second") }
+        compose.onNodeWithText("信任并开启").assertDoesNotExist()
+        assertTrue(changes.isEmpty())
+        open()
+        compose.onNodeWithText("信任并开启").performClick()
+        compose.onNodeWithText("预设工具已开启", substring = true).assertIsDisplayed()
+        compose.runOnIdle { screen = screen.copy(diceToolEnabled = true) }
+        compose.onNodeWithText("预设工具和掷骰已开启", substring = true).assertIsDisplayed()
+        compose.runOnIdle { screen = screen.copy(presetToolsPaused = true, diceToolPaused = true) }
+        compose.onNodeWithText("预设工具和掷骰已暂停", substring = true).assertIsDisplayed()
+        open()
+        compose.onNodeWithText("关闭预设工具").performClick()
+        assertEquals(listOf("second" to true, "second" to false), changes)
+        compose.runOnIdle { screen = screen.copy(generationPhase = GenerationPhase.ACTIVE) }
+        compose.onNodeWithTag("chatMore").performClick()
+        compose.onNodeWithTag("presetTools").assertIsNotEnabled()
+    }
+
     @Test fun `composer shows stop throughout generation and reports finalization`() {
         var screen by mutableStateOf(state().copy(browserOperationRunning = true))
         var stops = 0
@@ -485,6 +529,32 @@ class ChatScreenTest {
         compose.onNodeWithText("续写回复上限 · 512 Token", substring = true).assertIsDisplayed()
         compose.runOnIdle { record = record.copy(followUpConfirmed = true) }
         compose.onNodeWithText("已收到模型的续写响应", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun `preset tool summaries distinguish dice and keep verifiable local results`() {
+        var record by mutableStateOf(NativeToolCallRecord(
+            generationId = "turn", callId = "call", name = "lookup",
+            arguments = Json.parseToJsonElement("""{"id":7}""").jsonObject,
+            result = Json.parseToJsonElement("""{"count":1,"sides":6,"rolls":[3],"total":3}"""),
+            displayName = "查阅", formattedMessage = "找到一条记录",
+        ))
+        compose.setContent {
+            val plan = GenerationPlan(emptyList(), 512, null, "", "demo", "Demo",
+                diagnostics = emptyList(), trace = emptyList(), nativeToolCall = record)
+            TavernPlayerTheme {
+                GenerationContextScreen(GenerationTraceState(plan = plan), null, { null }, {})
+            }
+        }
+        compose.onNodeWithText("预设工具 · 查阅").assertIsDisplayed()
+        compose.onNodeWithText("找到一条记录").assertIsDisplayed()
+        compose.onNodeWithText("本机掷骰", substring = true).assertDoesNotExist()
+        compose.runOnIdle {
+            record = record.copy(followUpStarted = true, result = Json.parseToJsonElement("[7,8]"))
+        }
+        compose.onNodeWithText("技术详情").performClick()
+        compose.onNodeWithText("尚未确认模型收到请求", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("本机工具调用 · lookup · call").assertIsDisplayed()
+        compose.onNodeWithText("[7,8]").assertIsDisplayed()
     }
 
     @Test

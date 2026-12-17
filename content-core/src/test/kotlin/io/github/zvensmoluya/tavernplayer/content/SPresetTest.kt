@@ -203,12 +203,44 @@ class SPresetTest {
     }
 
     @Test
-    fun onlyEnabledExecutableBindingsShowCompatibilityWarnings() {
-        for (enabled in listOf(true, false)) {
-            val asset = preset(extensions = """{"SPreset":{"ToolBindings":{"entry":{"enabled":$enabled}}}}""")
-            val warnings = asset.diagnostics.filter { it.code == "UNSUPPORTED_SPRESET_FEATURE" }
-            assertEquals(if (enabled) listOf("SPreset.ToolBindings") else emptyList(), warnings.map { it.source })
+    fun toolBindingsAreParsedButNeverEvaluatedOnImportAndRetainOpaqueFields() {
+        val settings = """{"ToolBindings":{
+            "z":{"code":"throw new Error('never run');","uuid":"id","enabled":true,"valid":true,"future":5},
+            "a":{"code":"invalid JS","enabled":false,"valid":true},
+            "unverified":{"code":"example","enabled":true},
+            "stringFlag":{"code":"example","enabled":"true","valid":true},
+            "bad":{"enabled":true,"valid":true,"code":[]}
+        }}"""
+        val current = preset(extensions = """{"SPreset":$settings}""")
+        val legacy = preset(settings = settings)
+        for (asset in listOf(current, legacy)) {
+            val restored = roundTrip(asset)
+            val bindings = restored.sPreset.toolBindings
+            assertEquals(listOf("z", "a", "unverified", "stringFlag"), bindings.keys.toList())
+            assertEquals(SPresetToolBinding("throw new Error('never run');", "id", enabled = true, valid = true), bindings["z"])
+            assertFalse(bindings.getValue("a").enabled)
+            assertFalse(bindings.getValue("unverified").valid)
+            assertFalse(bindings.getValue("stringFlag").enabled)
+            assertTrue(restored.diagnostics.none { it.code == "UNSUPPORTED_SPRESET_FEATURE" })
+            assertTrue(restored.diagnostics.any { it.code == "INVALID_SPRESET_SETTING" && it.source == "SPreset.ToolBindings.bad" })
         }
+        assertEquals(Json.parseToJsonElement(settings), roundTrip(current).source["extensions"]!!.jsonObject["SPreset"])
+        assertEquals(settings, roundTrip(legacy).prompts.single { it.identifier == "SPresetSettings" }.content)
+        assertTrue(preset(extensions = """{"SPreset":{}}""", settings = settings).sPreset.toolBindings.isEmpty())
+    }
+
+    @Test
+    fun onlyTheOrderOfToolIdentifiersAffectsTheCanonicalObjectFingerprint() {
+        fun asset(entries: String) = preset(extensions = """{"SPreset":{"ToolBindings":{$entries}}}""")
+        val first = """"z":{"code":"return {};","enabled":true,"valid":true}"""
+        val reordered = """"z":{"valid":true,"enabled":true,"code":"return {};"}"""
+        val second = """"a":{"code":"return {};","enabled":true,"valid":true}"""
+        val original = asset("$first,$second")
+        assertEquals(original.contentSha256, roundTrip(original).contentSha256)
+        assertEquals(original.contentSha256, asset("$reordered,$second").contentSha256)
+        assertFalse(original.contentSha256 == asset("$second,$first").contentSha256)
+        fun hash(value: String) = PresetExporter.fingerprint(Json.parseToJsonElement(value))
+        assertEquals(hash("""{"ToolBindings":{"a":1,"z":2}}"""), hash("""{"ToolBindings":{"z":2,"a":1}}"""))
     }
 
     @Test

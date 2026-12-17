@@ -88,7 +88,13 @@ object PresetExporter {
             override fun write(value: Int) = digest.update(value.toByte())
             override fun write(bytes: ByteArray, off: Int, len: Int) = digest.update(bytes, off, len)
         }
-        sink.bufferedWriter(Charsets.UTF_8).use { it.writeJson(json, sortKeys = true) }
+        // The first active definition wins on tool name collisions. A reordered binding
+        // table can select different code, so it must not reuse the same authorization.
+        val extensions = (json as? JsonObject)?.get("extensions") as? JsonObject
+        val bindings = (extensions?.get("SPreset") as? JsonObject)?.get("ToolBindings") as? JsonObject
+        sink.bufferedWriter(Charsets.UTF_8).use {
+            it.writeJson(json, sortKeys = true, orderedBindings = bindings?.takeIf { table -> table.isNotEmpty() })
+        }
         return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
     }
 
@@ -228,25 +234,25 @@ private fun MutableMap<String, JsonElement>.putPresetText(
 
 // JsonElement.toString() preserves number spellings such as 1.00 and 1e+3. Keep those
 // exact bytes for existing fingerprints and unknown extension fields during export.
-private fun BufferedWriter.writeJson(element: JsonElement, sortKeys: Boolean) {
+private fun BufferedWriter.writeJson(element: JsonElement, sortKeys: Boolean, orderedBindings: JsonObject? = null) {
     when (element) {
         is JsonPrimitive -> if (element.isString) writeQuoted(element.content) else write(element.content)
         is JsonArray -> {
             write('['.code)
             element.forEachIndexed { index, value ->
                 if (index > 0) write(','.code)
-                writeJson(value, sortKeys)
+                writeJson(value, sortKeys, orderedBindings)
             }
             write(']'.code)
         }
         is JsonObject -> {
             write('{'.code)
-            val entries = if (sortKeys) element.entries.sortedBy { it.key } else element.entries
+            val entries = if (sortKeys && element !== orderedBindings) element.entries.sortedBy { it.key } else element.entries
             entries.forEachIndexed { index, (key, value) ->
                 if (index > 0) write(','.code)
                 writeQuoted(key)
                 write(':'.code)
-                writeJson(value, sortKeys)
+                writeJson(value, sortKeys, orderedBindings)
             }
             write('}'.code)
         }

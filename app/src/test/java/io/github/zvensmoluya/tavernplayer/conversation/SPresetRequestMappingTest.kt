@@ -99,7 +99,7 @@ class SPresetRequestMappingTest {
             injection = SPresetMessageInjection(reasoning = "thought", signature = "text-sig",
                 toolCalls = listOf(PresetToolCall("live", "roll", schema, callSignature)),
                 toolResults = listOf(PresetToolResult("live", "roll", JsonPrimitive("six")))))
-        return plan.copy(nativeDiceEnabled = true, messages = plan.messages + turn, toolChoice = "none")
+        return plan.copy(nativeToolsEnabled = true, messages = plan.messages + turn, toolChoice = "none")
     }
 
     @Test fun nativeFollowUpEndsWithResultAndDisablesFurtherCallsAcrossProtocols() {
@@ -124,7 +124,7 @@ class SPresetRequestMappingTest {
     }
 
     @Test fun nativeCaptureOnlyAppliesToTheFirstRequestAndPreservesChatCallSignatures() {
-        val first = plan.copy(nativeDiceEnabled = true, toolChoice = "auto")
+        val first = plan.copy(nativeToolsEnabled = true, toolChoice = "auto")
         val responses = connection(ModelProtocol.OPENAI_RESPONSES)
         assertFalse("include" in GenerationRequestMapper.map(responses, plan).body())
         val request = GenerationRequestMapper.map(responses, first).body()
@@ -142,7 +142,7 @@ class SPresetRequestMappingTest {
         val protocol = ModelProtocol.ANTHROPIC_MESSAGES
         val route = connection(protocol).copy(selectedModel = "claude-3-5-sonnet")
         val initial = GenerationRequestMapper.map(route,
-            plan.copy(nativeDiceEnabled = true, toolChoice = "auto", assistantPrefill = "prefix-"))
+            plan.copy(nativeToolsEnabled = true, toolChoice = "auto", assistantPrefill = "prefix-"))
             as PreparedGenerationRequest.Anthropic
         assertEquals("prefix-", initial.request.replayPrefill)
         val next = followUp(protocol, Json.parseToJsonElement("""[{"type":"prefix","text":"prefix-"}]""").jsonArray)

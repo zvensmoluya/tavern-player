@@ -233,6 +233,9 @@ data class NormalGenerationInput(
     val spresetPostScript: SPresetPostScript? = null,
     val spresetFinalRequest: SPresetFinalRequest? = null,
     val diceToolEnabled: Boolean = false,
+    /** Evaluated once by the authorized host, reused across compiler passes and token re-clips. */
+    val boundTools: List<PresetToolDefinition> = emptyList(),
+    val toolDiagnostics: List<CompilationDiagnostic> = emptyList(),
 )
 
 @Serializable
@@ -318,8 +321,8 @@ data class GenerationPlan(
     /** Only the provider-mapped fields, with signature values redacted. */
     val sentStructure: List<ContextPassage> = emptyList(),
     val nativeToolCall: NativeToolCallRecord? = null,
-    /** A saved plan can describe a roll but can never authorize another one. */
-    @Transient val nativeDiceEnabled: Boolean = false,
+    /** A saved plan can describe a tool call but can never authorize another one. */
+    @Transient val nativeToolsEnabled: Boolean = false,
 )
 
 @Serializable
@@ -328,11 +331,13 @@ data class NativeToolCallRecord(
     val callId: String,
     val name: String,
     val arguments: JsonObject,
-    val result: JsonObject,
+    val result: JsonElement,
     val followUpStarted: Boolean = false,
     val followUpConfirmed: Boolean = false,
     val followUpInputTokens: Int? = null,
     val followUpMaxOutputTokens: Int? = null,
+    val displayName: String = "",
+    val formattedMessage: String = "",
 )
 
 @Serializable
@@ -432,6 +437,7 @@ data class ConversationRecord(
     val draftSeq: Long = 0,
     val draftGuidance: String = "",
     val diceToolEnabled: Boolean = false,
+    val presetToolsAuthorization: String = "",
 )
 
 @Serializable

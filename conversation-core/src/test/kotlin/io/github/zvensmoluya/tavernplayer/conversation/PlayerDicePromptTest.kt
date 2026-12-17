@@ -28,20 +28,20 @@ class PlayerDicePromptTest {
     @Test fun optInAddsOnlyDiceAndChargesTheDeclarationWithoutPersistingPermission() {
         val request = input()
         val off = compile(request)
-        assertFalse(off.nativeDiceEnabled)
+        assertFalse(off.nativeToolsEnabled)
         assertTrue(off.tools.isEmpty())
         assertNull(off.toolChoice)
 
         val enabled = request.copy(diceToolEnabled = true)
         val on = compile(enabled)
-        assertTrue(on.nativeDiceEnabled)
+        assertTrue(on.nativeToolsEnabled)
         assertEquals(listOf(PlayerDiceTool.definition), on.tools)
         assertEquals("auto", on.toolChoice)
         assertEquals(off.messages, on.messages)
         val total = on.tokenAccounting!!.inputTokens
         assertTrue(total > off.tokenAccounting!!.inputTokens)
         assertTrue(PromptCompiler().compile(enabled.copy(maxInputTokens = total - 1)) is CompilationResult.Failure)
-        assertFalse(Json.decodeFromString<GenerationPlan>(Json.encodeToString(on)).nativeDiceEnabled)
+        assertFalse(Json.decodeFromString<GenerationPlan>(Json.encodeToString(on)).nativeToolsEnabled)
     }
 
     @Test fun nativeDeclarationIsAddedAfterThePresetScript() {
@@ -67,7 +67,7 @@ class PlayerDicePromptTest {
             "tool_choice":"required",
         """)
         val plan = compile(request.copy(diceToolEnabled = true))
-        assertFalse(plan.nativeDiceEnabled)
+        assertFalse(plan.nativeToolsEnabled)
         assertEquals("write", plan.tools.single().name)
         assertEquals("required", plan.toolChoice)
         assertEquals(DiagnosticSeverity.WARNING, plan.diagnostics.single { it.code == "DICE_TOOL_PAUSED" }.severity)

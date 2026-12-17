@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 
@@ -124,7 +125,11 @@ internal fun GenerationContextScreen(
 
 private fun LazyListScope.contextText(plan: GenerationPlan) {
     plan.nativeToolCall?.let { call ->
-        val result = call.result
+        if (call.name != PlayerDiceTool.definition.name) {
+            contextPassage(ContextPassage("预设工具 · ${call.displayName.ifBlank { call.name }}", call.formattedMessage))
+            return@let
+        }
+        val result = call.result as? JsonObject ?: return@let
         val count = (result["count"] as? JsonPrimitive)?.intOrNull
         val sides = (result["sides"] as? JsonPrimitive)?.intOrNull
         val total = (result["total"] as? JsonPrimitive)?.intOrNull
@@ -155,8 +160,9 @@ private fun LazyListScope.contextPassage(passage: ContextPassage) {
 
 private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
     trace.plan?.nativeToolCall?.let { call ->
-        item("dice-follow-up") {
-            TraceBlock("掷骰后的续写请求", buildString {
+        val dice = call.name == PlayerDiceTool.definition.name
+        item("tool-follow-up") {
+            TraceBlock(if (dice) "掷骰后的续写请求" else "预设工具后的续写请求", buildString {
                 append(when {
                     call.followUpConfirmed -> "已收到模型的续写响应"
                     call.followUpStarted -> "已尝试发送，尚未确认模型收到请求"
@@ -165,6 +171,11 @@ private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
                 call.followUpInputTokens?.let { append("\n续写输入计数 · $it Token") }
                 call.followUpMaxOutputTokens?.let { append("\n续写回复上限 · $it Token") }
             })
+        }
+        // Confirmed follow-ups already include these in the wire structure below.
+        if (!dice && (!call.followUpConfirmed || trace.plan.sentStructure.isEmpty())) {
+            contextPassage(ContextPassage("本机工具调用 · ${call.name} · ${call.callId}", call.arguments.toString()))
+            contextPassage(ContextPassage("本机工具结果", call.result.toString()))
         }
     }
     trace.compileDiagnostics.forEachIndexed { index, diagnostic ->

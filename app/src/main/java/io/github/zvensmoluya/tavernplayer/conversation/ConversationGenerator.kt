@@ -669,10 +669,10 @@ internal object GenerationRequestMapper {
                 capabilities.manualThinking -> {
                     val budget = settings.reasoningEffort.anthropicThinkingBudget(plan.maxOutputTokens)
                     if (budget == null) {
-                        if (plan.nativeDiceEnabled && plan.messages.lastOrNull()?.toolReplay?.any {
+                        if (plan.nativeToolsEnabled && plan.messages.lastOrNull()?.toolReplay?.any {
                                 (it as? JsonObject)?.get("type")?.jsonPrimitive?.content in setOf("thinking", "redacted_thinking")
                             } == true) {
-                            throw GatewayException.Configuration("掷骰后剩余回复预算不足以继续 Claude 扩展思考")
+                            throw GatewayException.Configuration("工具调用后剩余回复预算不足以继续 Claude 扩展思考")
                         }
                         report.omitted("reasoning_effort", "回复上限不足以容纳 Anthropic 最小 thinking budget")
                     } else {
@@ -699,7 +699,7 @@ internal object GenerationRequestMapper {
             )
         }.mergeAnthropicRoles().toMutableList()
         val prefill = plan.assistantPrefill.takeIf(String::isNotBlank)?.takeIf {
-            if (capabilities.assistantPrefill && !(plan.nativeDiceEnabled && thinking != null)) {
+            if (capabilities.assistantPrefill && !(plan.nativeToolsEnabled && thinking != null)) {
                 report.applied("assistant_prefill")
                 true
             } else {
@@ -1017,7 +1017,7 @@ internal object GenerationRequestMapper {
 private fun GenerationPlan.gatewayTools() = tools.map { GatewayTool(it.name, it.description, it.parameters) }
 
 private val GenerationPlan.captureToolReplay: Boolean
-    get() = nativeDiceEnabled && tools.isNotEmpty() && toolChoice != "none"
+    get() = nativeToolsEnabled && tools.isNotEmpty() && toolChoice != "none"
 
 private fun GenerationPlan.structurePreview() = messages.filter { it.injection != null }
     .map { if (it.toolReplay == null) it else it.copy(toolReplay = null) }
@@ -1048,9 +1048,9 @@ private fun PresetMappingReport.projectStructures(connection: StoredConnection, 
         val native = message.origin.stage == "native-tool-result"
         if (native) {
             val call = message.injection?.toolCalls?.singleOrNull()
-            require(plan.nativeDiceEnabled && message.adapterId == protocol.name && position == plan.messages.lastIndex &&
+            require(plan.nativeToolsEnabled && message.adapterId == protocol.name && position == plan.messages.lastIndex &&
                 call != null && plan.tools.any { it.name == call.name } && plan.toolChoice == "none" &&
-                plan.assistantPrefill.isEmpty()) { "掷骰回传与本次请求不匹配" }
+                plan.assistantPrefill.isEmpty()) { "工具回传与本次请求不匹配" }
         } else require(message.toolReplay == null) { "无效的工具回传" }
         val data = message.injection ?: return@mapIndexedNotNull message
         val names = data.toolCalls.associate { it.id to it.name }

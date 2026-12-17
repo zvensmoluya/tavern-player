@@ -410,7 +410,7 @@ class RoomConversationRepositoryTest {
         val result = PlayerDiceTool.roll(args, kotlin.random.Random(1))
         val call = NativeToolCallRecord("gen", "call", PlayerDiceTool.definition.name, args, result, followUpStarted = true)
         val plan = GenerationPlan(emptyList(), 512, 4096, "", "test", "test",
-            diagnostics = emptyList(), trace = emptyList(), nativeToolCall = call, nativeDiceEnabled = true)
+            diagnostics = emptyList(), trace = emptyList(), nativeToolCall = call, nativeToolsEnabled = true)
         val id = ConversationRepository(root, compiler).use { repo ->
             val initial = create(repo)
             val saved = repo.save(initial.copy(diceToolEnabled = true, turns = initial.turns.map { turn ->
@@ -431,7 +431,7 @@ class RoomConversationRepositoryTest {
             assertEquals("before", message.message.sourceText)
             assertTrue(message.message.reasoning.all { it.signature == null })
             assertEquals(call, message.generationPlan?.nativeToolCall)
-            assertFalse(message.generationPlan!!.nativeDiceEnabled)
+            assertFalse(message.generationPlan!!.nativeToolsEnabled)
             assertTrue(loaded.diceToolEnabled)
             assertEquals(loaded, repo.open(id))
             assertNull(repo.store.dao.stream("gen"))

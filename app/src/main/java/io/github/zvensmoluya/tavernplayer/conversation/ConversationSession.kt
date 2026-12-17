@@ -128,6 +128,10 @@ data class ChatUiState(
     val diceToolEnabled: Boolean = false,
     val diceToolPaused: Boolean = false,
     val toolProgress: String? = null,
+    val presetToolCount: Int = 0,
+    val presetToolKey: String = "",
+    val presetToolsEnabled: Boolean = false,
+    val presetToolsPaused: Boolean = false,
 ) {
     val running: Boolean get() = !browserOperationRunning && generationPhase != GenerationPhase.IDLE
     val browserGenerating: Boolean get() = browserOperationRunning && generationPhase != GenerationPhase.IDLE
@@ -157,6 +161,7 @@ class ConversationSession(
     val browserEnvironment: io.github.zvensmoluya.tavernplayer.conversation.web.BrowserEnvironment? = null,
     private val globalWorldBooks: suspend () -> GlobalWorldBookSnapshot = { GlobalWorldBookSnapshot() },
     private val replies: ReplyTracker = ReplyTracker(),
+    private val loadToolHost: () -> String = { checkNotNull(browserEnvironment).presetToolHost },
 ) {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
     private val presetRepository = presetSource as? PresetRepository
@@ -263,6 +268,9 @@ class ConversationSession(
                 _uiState.update {
                     it.copy(activePresetId = active.id, activePresetName = active.name,
                         diceToolPaused = it.diceToolEnabled && active.sPreset.consumesToolCalls,
+                        presetToolCount = sessionPreset.toolCount, presetToolKey = sessionPreset.toolKey,
+                        presetToolsEnabled = sessionPreset.authorized(record),
+                        presetToolsPaused = sessionPreset.authorized(record) && active.sPreset.consumesToolCalls,
                         browserSnapshot = JsonObject(it.browserSnapshot + sessionPreset.browserFields(it.character)))
                 }
                 if (refresh) schedulePresetRefresh()
@@ -305,6 +313,15 @@ class ConversationSession(
         if (_uiState.value.busy || record.diceToolEnabled == enabled) return
         launchChatOperation(generates = false) {
             record = commit(record.copy(diceToolEnabled = enabled))
+            syncRecord()
+        }
+    }
+
+    fun setPresetToolsEnabled(key: String, enabled: Boolean) {
+        if (_uiState.value.busy || presetSaving || key.isEmpty() || key != sessionPreset.toolKey ||
+            enabled == sessionPreset.authorized(record)) return
+        launchChatOperation(generates = false) {
+            record = commit(record.copy(presetToolsAuthorization = if (enabled) key else ""))
             syncRecord()
         }
     }
@@ -1144,6 +1161,21 @@ class ConversationSession(
         appendAssistantTurn: Boolean,
         preset: PresetAsset,
     ) {
+        val tools = QuickJsSPresetTools(loadToolHost)
+        try {
+            generateReply(connection, generationId, appendAssistantTurn, preset, tools)
+        } finally {
+            tools.close()
+        }
+    }
+
+    private suspend fun generateReply(
+        connection: StoredConnection,
+        generationId: String,
+        appendAssistantTurn: Boolean,
+        preset: PresetAsset,
+        tools: QuickJsSPresetTools,
+    ) {
         currentCoroutineContext().ensureActive()
         val globalBooks = globalWorldBooks()
         record = mvuRuntime.initialize(record, preset, compiler)
@@ -1186,7 +1218,8 @@ class ConversationSession(
             evaluationZoneId = evaluationZoneId,
         ))
         // One decision per generation, including EJS passes and provider-driven re-clips.
-        val baseInput = generationInput.withPresetScripts(connection, generationInput.runtimeState.lastGenerationType)
+        val preparedInput = generationInput.withPresetScripts(connection, generationInput.runtimeState.lastGenerationType)
+        val baseInput = tools.prepare(preparedInput, requestRecord, compiler)
         var localInputLimit: Int? = null
         val validationDiagnostics = mutableListOf<CompilationDiagnostic>()
         val validationTrace = mutableListOf<CompilationTraceEntry>()
@@ -1342,23 +1375,44 @@ class ConversationSession(
             persistNow() // Preserve raw input before executing terminal projection or MVU.
             deferPublication = true
             completedMvuResult = null
-            reprojectAssistantOutput(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId)
             val issue = replyIssue(streamFinishReason, error)
-            if (cancelled == null && issue == null) {
+            val success = cancelled == null && issue == null
+            val changes = tools.proposal?.takeIf { success }
+            reprojectAssistantOutput(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId,
+                changes?.runtimeState)
+            val silent = success && tools.stealthCompleted && record.findVariant(variant.id)?.message?.content.isNullOrBlank()
+            if (silent) {
+                // No assistant text or tool invocation belongs in the transcript. Attach
+                // local edits to the remaining head so reopening cannot replay the action.
+                pendingPlanRuntime = null
+                pendingAssistantRuntime = null
+                removeVariant(variant.id, priorSelection)
+                if (changes != null) {
+                    val kept = if (priorSelection == null) emptyList() else listOf(record.turns.last())
+                    record = BrowserConversation.withRuntime(record.copy(turns = changes.turns + kept,
+                        character = changes.character, worldBookState = changes.worldBookState), changes.runtimeState)
+                } else record = record.copy(runtimeState = priorRuntime)
+                updateTrace { copy(replyMessageId = null) }
+            } else if (success) {
                 completedMvuResult = applyMvuUpdate(rawAssistant, pendingAssistantRuntime ?: record.runtimeState)
                 if (completedMvuResult != null) reprojectAssistantOutput(variant.id, generationId, connection, preset,
-                    evaluationInstant, evaluationZoneId)
+                    evaluationInstant, evaluationZoneId, changes?.runtimeState)
                 finishIfStreamEnded(variant.id, priorSelection)
                 updateVariant(variant.id) { it.copy(finishReason = streamFinishReason) }
+                if (changes != null && record.findVariant(variant.id)?.status == PersistedMessageStatus.COMPLETE) {
+                    check(changes.id == record.id && record.turns.last().selected.id == variant.id)
+                    record = record.copy(turns = changes.turns + record.turns.last(), character = changes.character,
+                        worldBookState = changes.worldBookState)
+                }
             } else finishFailure(variant.id, cancelled == true, issue, error, priorSelection)
-            if (priorSelection != null && record.findVariant(variant.id) == null) {
+            if (!silent && priorSelection != null && record.findVariant(variant.id) == null) {
                 record = record.copy(runtimeState = priorRuntime)
             }
             record = commit(record, finishStream = generationId)
             replyResult = when (record.findVariant(variant.id)?.status) {
                 PersistedMessageStatus.COMPLETE -> ReplyResult.COMPLETE
                 PersistedMessageStatus.PARTIAL -> ReplyResult.PARTIAL
-                else -> ReplyResult.FAILED
+                else -> if (silent) ReplyResult.COMPLETE else ReplyResult.FAILED
             }
             journal = null
             deferPublication = false
@@ -1381,7 +1435,9 @@ class ConversationSession(
                 record = commit(record)
                 updateTrace { copy(plan = updatedPlan) }
             }
-            val reply = generator.streamMainReply(connection, finalPlan, generationId, projectionDispatcher) { call, continuation ->
+            val reply = generator.streamMainReply(connection, finalPlan, generationId, projectionDispatcher,
+                executeBoundTool = { name, args -> tools.execute(name, args, finalPlan.runtimeState) },
+            ) { call, continuation ->
                 if (!call.followUpStarted) {
                     previewJob?.cancelAndJoin()
                     previewJob = null
@@ -1392,9 +1448,12 @@ class ConversationSession(
                     persistNow()
                 }
                 saveRequest(call, continuation)
-                val total = call.result.getValue("total").jsonPrimitive.int
+                val label = when {
+                    call.name == PlayerDiceTool.definition.name -> "掷出 ${call.result.jsonObject.getValue("total").jsonPrimitive.int} 点"
+                    else -> call.displayName.ifBlank { call.name }.take(40)
+                }
                 _uiState.update { it.copy(toolProgress = if (call.followUpStarted)
-                    "掷出 ${total} 点 · 正在续写（第 2 次请求）" else "掷出 ${total} 点 · 正在核对续写预算") }
+                    "$label · 正在续写（第 2 次请求）" else "$label · 正在核对续写预算") }
             }
             reply.preprocessSPresetOutput(
                 preset.sPreset.outputPreprocessing, connection.spresetSource(), connection.selectedModel,
@@ -1571,13 +1630,14 @@ class ConversationSession(
         preset: PresetAsset,
         evaluationInstant: Instant,
         evaluationZoneId: ZoneId,
+        toolRuntime: ConversationRuntimeState? = null,
     ) {
         val source = rawAssistant
         val blocks = rawReasoning.map { ReasoningBlock(it.text.toString(), it.signature) }
         val confirmation = rawStateConfirmation
         val snapshot = record
         val history = record.copy(turns = record.turns.dropLast(1)).promptMessages()
-        val projectionRuntime = record.findVariant(variantId)?.projectionRuntimeStateBefore ?: record.runtimeState
+        val projectionRuntime = toolRuntime ?: record.findVariant(variantId)?.projectionRuntimeStateBefore ?: record.runtimeState
         val projection = withContext(projectionDispatcher) {
             compiler.projectAssistantOutput(
                 rawText = completedMvuResult?.processedText ?: source,
@@ -1597,6 +1657,7 @@ class ConversationSession(
         val projectedRuntime = projection.runtimeState
         // Display reprojection (including cleanup after Finished) must preserve the committed MVU checkpoint.
         val finalRuntime = completedMvuResult?.applyTo(projectedRuntime)
+            ?: projectedRuntime.takeIf { toolRuntime != null }
             ?: projectedRuntime.copy(mvuState = record.findVariant(variantId)?.runtimeStateAfter?.mvuState
                 ?: projectedRuntime.mvuState)
         pendingAssistantRuntime = finalRuntime
@@ -1938,6 +1999,7 @@ class ConversationSession(
         }
         val before = persistedRecord
         if (before != null && record.diceToolEnabled == before.diceToolEnabled &&
+            record.presetToolsAuthorization == before.presetToolsAuthorization &&
             record.turns === before.turns && record.character === before.character &&
             record.runtimeState === before.runtimeState && record.worldBookState === before.worldBookState && record.persona === before.persona) {
             conversationRepository?.saveDraft(record)
@@ -2085,6 +2147,9 @@ private fun ConversationRecord.findVariant(id: String): MessageVariant? = turns.
 // Keep the bridge and the menu on the same preset, even while old messages are being
 // reformatted. Script parsing and hashing are independent of drafts and stream updates.
 private class SessionPreset(val asset: PresetAsset, val library: JsonObject?) {
+    val toolCount by lazy { asset.sPreset.toolBindings.values.count { it.valid && it.enabled } }
+    val toolKey by lazy { asset.toolKey() }
+    fun authorized(record: ConversationRecord) = toolKey.isNotEmpty() && record.presetToolsAuthorization == toolKey
     private val program = runCatching { BrowserProgramReader.preset(asset.source) }
         .getOrElse { BrowserProgram(diagnostics = listOf("当前预设的脚本格式无法装载")) }
     private val encodedProgram = Json.encodeToJsonElement(BrowserProgram.serializer(), program)
@@ -2171,6 +2236,9 @@ private fun ConversationRecord.toUiState(
     activePresetName = activePreset.asset.name,
     diceToolEnabled = diceToolEnabled,
     diceToolPaused = diceToolEnabled && activePreset.asset.sPreset.consumesToolCalls,
+    presetToolCount = activePreset.toolCount, presetToolKey = activePreset.toolKey,
+    presetToolsEnabled = activePreset.authorized(this),
+    presetToolsPaused = activePreset.authorized(this) && activePreset.asset.sPreset.consumesToolCalls,
     loadingConnections = loadingConnections,
     retryAvailable = retryAvailable,
     regenerateAvailable = turns.lastOrNull()?.role == MessageRole.ASSISTANT &&

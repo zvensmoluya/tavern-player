@@ -335,17 +335,15 @@ class PromptCompiler(
 
     private fun compilePrompts(input: NormalGenerationInput): CompilationResult {
         val diagnostics = input.spresetDecisions.diagnostics.toMutableList()
+        diagnostics += input.toolDiagnostics
         val trace = mutableListOf<CompilationTraceEntry>()
         val definitions = validatePreset(input.preset, diagnostics)
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
 
-        val enabledIds = input.preset.promptOrder.filter { entry ->
-            if (definitions[entry.identifier]?.spresetConditionEnabled != true) return@filter entry.enabled
-            val enabled = input.spresetDecisions.enabled[entry.identifier]
-            if (enabled == null) diagnostics += warning("SPRESET_CONDITION_MISSING", "未取得本轮条件结果，已跳过该条目", entry.identifier)
-            trace += trace("spreset-condition", entry.identifier, "enabled=${enabled == true}")
-            enabled == true
-        }.mapTo(mutableSetOf()) { it.identifier }
+        val enabledIds = input.enabledPromptIds(definitions) { id, enabled ->
+            if (enabled == null) diagnostics += warning("SPRESET_CONDITION_MISSING", "未取得本轮条件结果，已跳过该条目", id)
+            trace += trace("spreset-condition", id, "enabled=${enabled == true}")
+        }
         val ordered = orderPrompts(
             input.preset,
             definitions,
@@ -743,8 +741,12 @@ class PromptCompiler(
         }.bindStructuredMessages(diagnostics, trace)
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
         val declarations = input.preset.outputTools
-        val dice = input.diceToolEnabled && !spreset.consumesToolCalls
-        if (input.diceToolEnabled && !dice) {
+        val nativeTools = buildList {
+            if (spreset.consumesToolCalls) return@buildList
+            if (input.diceToolEnabled) add(PlayerDiceTool.definition)
+            input.boundTools.filterNotTo(this) { it.name == PlayerDiceTool.definition.name }
+        }
+        if (input.diceToolEnabled && spreset.consumesToolCalls) {
             diagnostics += CompilationDiagnostic(DiagnosticSeverity.WARNING, "DICE_TOOL_PAUSED",
                 "本轮由预设将工具调用转为正文，已暂停本地掷骰")
         }
@@ -752,7 +754,7 @@ class PromptCompiler(
         val shouldSquash = squash.enabled && SPresetChatSquash.matches(prepared.map { it.full }, squash)
         val processHistory = shouldSquash || (!squash.enabled && squash.squashedPostScriptEnable)
         val shouldProject = processHistory || spreset.finalRequestProcessing.enabled || !spreset.forcedPostProcessing.isNullOrEmpty() ||
-            declarations.definitions.isNotEmpty() || dice
+            declarations.definitions.isNotEmpty() || nativeTools.isNotEmpty()
         val preparedForTransport = if (input.preset.controlSettings.squashSystemMessages)
             squashSystemMessages(prepared, trace, shouldProject) else prepared
         val prefill = restoreContent(expand(
@@ -790,7 +792,7 @@ class PromptCompiler(
             } else draft
             val formatted = SPresetPostProcessing.apply(processed.messages, processed.mode, input.character.promptName, input.persona.name)
             // Preset scripts cannot add, remove or force an executable tool.
-            finalRequest = if (dice) processed.copy(messages = formatted, tools = listOf(PlayerDiceTool.definition),
+            finalRequest = if (nativeTools.isNotEmpty()) processed.copy(messages = formatted, tools = nativeTools,
                 toolChoice = "auto") else processed.copy(messages = formatted)
             return formatted
         }
@@ -899,7 +901,7 @@ class PromptCompiler(
                 stopStrings = request?.stop ?: spreset.stopStrings,
                 tools = request?.tools.orEmpty(),
                 toolChoice = request?.toolChoice,
-                nativeDiceEnabled = dice,
+                nativeToolsEnabled = nativeTools.isNotEmpty(),
                 diagnostics = diagnostics.distinctBy { Triple(it.code, it.sourceId, it.message) },
                 trace = trace.map { it.copy(content = it.content?.let(::restoreContent)) },
                 runtimeState = nextRuntime,

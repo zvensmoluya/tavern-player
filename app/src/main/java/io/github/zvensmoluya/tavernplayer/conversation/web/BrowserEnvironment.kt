@@ -20,6 +20,8 @@ class BrowserEnvironment(
     val characterCovers: StateFlow<Map<String, CharacterCover>>? = null,
 ) {
     private val context = context.applicationContext
+    // Native QuickJS only. Do not add this host bridge to the WebView asset allowlist.
+    internal val presetToolHost by lazy { context.assets.open("tool-host.js").bufferedReader().use { it.readText() } }
     private val parser by lazy { asset("programs.js").toString(Charsets.UTF_8) }
     private val preparer by lazy { BrowserProgramPreparer { parser } }
     fun asset(name: String): ByteArray {

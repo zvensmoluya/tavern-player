@@ -32,6 +32,9 @@ const readingShowdown = {
 };
 await build({ entryPoints: ['src/reading.mjs'], bundle: true, format: 'iife', globalName: 'Reading',
   plugins: [readingShowdown], outfile: 'build/app-assets/reading.js', target: 'es2020', legalComments: 'eof' });
+// Loaded by the isolated QuickJS runtime only. Never serve this bundle to author frames.
+await build({ entryPoints: ['src/tool-host.mjs'], bundle: true, format: 'iife', globalName: 'PlayerToolHost',
+  outfile: 'build/app-assets/tool-host.js', target: 'es2020', legalComments: 'eof' });
 for (const name of ['shell', 'parent', 'programs']) {
   await build({ entryPoints: [`src/${name}.mjs`], bundle: true, format: 'iife',
     globalName: name === 'programs' ? 'PlayerPrograms' : undefined,

@@ -100,7 +100,7 @@ class ChatViewModelTest {
             vm.send()
             assertEquals(vm.uiState.value.message, 2, plans.size)
             val (initial, next) = plans
-            assertTrue(initial.nativeDiceEnabled)
+            assertTrue(initial.nativeToolsEnabled)
             assertEquals(initial.messages, next.messages.dropLast(1))
             assertEquals(initial.maxOutputTokens - 20, next.maxOutputTokens)
             assertEquals("none", next.toolChoice)

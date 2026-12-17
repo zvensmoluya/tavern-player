@@ -20,9 +20,9 @@ internal object BrowserWorldBook {
     private const val MAX_CONTENT_LENGTH = 256 * 1024
     private const val MAX_TOTAL_LENGTH = 8 * 1024 * 1024
 
-    /** 新版嵌套结构的字段。`comment`、`player_entry_id`、`book` 由本宿主自己的读出补齐，回写时同样接受。 */
+    /** 允许整条回写宿主快照。edited 仅供读出，编辑标记仍由内容差异计算。 */
     private val nestedKeys = setOf(
-        "uid", "name", "comment", "player_entry_id", "book", "enabled",
+        "uid", "name", "comment", "player_entry_id", "book", "enabled", "edited",
         "strategy", "position", "content", "probability", "recursion", "effect", "extra",
     )
 
