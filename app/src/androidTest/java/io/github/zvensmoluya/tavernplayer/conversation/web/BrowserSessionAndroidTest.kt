@@ -403,7 +403,7 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
         }
         val web = compose.runOnIdle { compose.activity.window.decorView.allViews.filterIsInstance<WebView>().single() }
         fun open() {
-            val button = "[...document.querySelectorAll('#actions button')].find(b => b.textContent === '重写')"
+            val button = "[...document.querySelectorAll('#actions button')].find(b => b.textContent === '改写')"
             compose.waitUntil(20_000) { web.evaluate("!!$button") == JsonPrimitive(true) }
             web.evaluate("$button.click(); true")
             compose.waitUntil(5_000) { compose.onAllNodesWithTag("confirmRewrite").fetchSemanticsNodes().isNotEmpty() }

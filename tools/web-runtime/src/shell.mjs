@@ -543,7 +543,7 @@ async function render() {
     const alternatives = document.createElement('div');
     alternatives.className = 'reply-actions';
     alternatives.append(button('重新生成', () => ui('regenerate'), turnBusy));
-    if (last && flags.rewriteAvailable) alternatives.append(button('重写',
+    if (last && flags.rewriteAvailable) alternatives.append(button('改写',
       () => rpc('ui.rewrite', { id: last.id, variant: last.variantId }), turnBusy));
     actionsNode.append(alternatives);
   }

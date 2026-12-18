@@ -68,7 +68,7 @@ To keep several models handy, open **模型**, tap **添加模型** under a conn
 
 Once your draft reaches three lines, you can expand it to full screen. Tap **提示** to add writing guidance for just this reply, such as “Slow down and describe the surroundings.” Guidance requires a message. You can expand it under the sent message to read it again. Retrying or regenerating the same reply reuses the guidance. Later turns and conversation exports omit it.
 
-Tap **重写** under the latest reply to revise the selected version using the current model, preset, and world books. You can add a one-time request such as “Keep the dialogue and trim the scenery.” Switch between versions to compare them. Edit or reset the shared rewrite prompt under **我的 → 重写提示词**.
+Tap **改写** under the latest reply to revise the selected version using the current model, preset, and world books. You can add a one-time request such as “Keep the dialogue and trim the scenery.” Switch between versions to compare them. Open **我的 → 改写提示词** to edit the shared prompt in full screen. You can undo a reset before saving.
 
 While waiting for a reply, you can draft your next message, return to the list or browse another conversation. The list shows which conversation is generating. Only one reply can run at a time. If a stream ends early, the text stays available with a short explanation.
 

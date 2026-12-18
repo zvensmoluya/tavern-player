@@ -154,7 +154,12 @@ fun TavernPlayerApp(
                     )
                     AppSurface.MY -> MyScreen(libraryState.persona, ::openPersona, ::openPresets, ::openWorldBooks,
                         libraryState.showChatAvatars, characterLibraryViewModel::setShowChatAvatars, appearance, saveAppearance,
-                        characterLibraryViewModel::readRewritePrompt, characterLibraryViewModel::setRewritePrompt, notifications)
+                        onOpenRewritePrompt = { surface = AppSurface.REWRITE_PROMPT }, notifications = notifications)
+                    AppSurface.REWRITE_PROMPT -> RewritePromptScreen(
+                        read = characterLibraryViewModel::readRewritePrompt,
+                        save = characterLibraryViewModel::setRewritePrompt,
+                        onBack = { surface = AppSurface.MY },
+                    )
                     AppSurface.MODELS -> ModelConnectionsRoute(viewModel = connectionsViewModel())
                     AppSurface.CHARACTER_LIBRARY -> CharacterLibraryRoute(
                         state = libraryState,
@@ -276,6 +281,7 @@ internal enum class AppSurface {
     MODEL_CONFIGURATION,
     PRESET_CENTER,
     GLOBAL_WORLD_BOOKS,
+    REWRITE_PROMPT,
     PERSONA,
 }
 

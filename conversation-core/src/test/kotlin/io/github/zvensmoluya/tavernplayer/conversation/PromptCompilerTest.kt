@@ -121,7 +121,7 @@ class PromptCompilerTest {
         assertEquals(listOf("jailbreak"), plan.messages[index + 1].origin.sourceIds)
         assertTrue(note.required)
         assertEquals(MessageRole.USER, note.role)
-        assertEquals(listOf(ContextPassage("重写回复", note.content)), note.contextPassages())
+        assertEquals(listOf(ContextPassage("改写回复", note.content)), note.contextPassages())
         for (text in listOf(rewrite.prompt, guidance, rewrite.draft, rewrite.instructions)) assertTrue(text in note.content)
         assertFalse(DEFAULT_REWRITE_PROMPT in note.content)
         assertFalse("直接续写" in note.content)
@@ -148,7 +148,7 @@ class PromptCompilerTest {
         val clipped = (compiler.compile(input.copy(maxInputTokens = limit)) as CompilationResult.Success).plan
         assertEquals(mandatory, clipped.messages)
         val failed = compiler.compile(input.copy(maxInputTokens = limit - 1)) as CompilationResult.Failure
-        assertTrue(failed.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" && "重写" in it.message })
+        assertTrue(failed.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" && "改写" in it.message })
     }
 
     @Test

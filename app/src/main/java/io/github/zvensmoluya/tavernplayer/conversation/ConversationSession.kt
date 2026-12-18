@@ -1221,9 +1221,9 @@ class ConversationSession(
         val evaluationInstant = Instant.ofEpochMilli(now())
         val evaluationZoneId = ZoneId.systemDefault()
         val requestRecord = if (appendAssistantTurn) record else record.copy(turns = record.turns.dropLast(1))
-        // 只取对应玩家发言的提示。重写原稿单独交给编排，不进入历史和变量快照。
+        // 只取对应玩家发言的提示。改写原稿单独交给编排，不进入历史和变量快照。
         val player = requestRecord.turns.lastOrNull()?.takeIf { it.role == MessageRole.USER }?.selected
-        // 网页自行创建的回复可能没有生成前检查点。重写时不能沿用原稿之后的状态。
+        // 网页自行创建的回复可能没有生成前检查点。改写时不能沿用原稿之后的状态。
         val checkpoint = if (appendAssistantTurn) record.runtimeState else record.turns.last().selected.runtimeStateBefore
             ?: rewrite?.let {
                 requestRecord.turns.asReversed().firstNotNullOfOrNull { it.selected.nativeHead() } ?: ConversationRuntimeState()

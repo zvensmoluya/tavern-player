@@ -669,7 +669,7 @@ class PromptCompiler(
         // 历史已完成宏、正则及世界书扫描。提示只跟随本轮正文，保留后面的深度 0 和历史后指令。
         val rewriteMessage = input.rewrite?.let {
             if (it.draft.isBlank() || it.prompt.isBlank()) {
-                diagnostics += error("REWRITE_MISSING_TEXT", "重写需要非空的回复草稿和重写提示词。")
+                diagnostics += error("REWRITE_MISSING_TEXT", "改写需要非空的回复草稿和改写提示词。")
                 return CompilationResult.Failure(diagnostics, trace)
             }
             it.message(input.turnGuidance)
@@ -678,7 +678,7 @@ class PromptCompiler(
             val lastHistory = compiled.indexOfLast { it.origin.stage == "chat-history" }
             val player = compiled.getOrNull(lastHistory)
             if (player?.role != MessageRole.USER || player.content.isBlank()) {
-                val action = if (rewriteMessage == null) "本轮提示" else "重写"
+                val action = if (rewriteMessage == null) "本轮提示" else "改写"
                 diagnostics += error("TURN_GUIDANCE_MISSING_INPUT",
                     "${action}需要随玩家正文发送。请检查预设是否启用了聊天历史，或正文是否被替换规则清空。")
                 return CompilationResult.Failure(diagnostics, trace)
@@ -909,7 +909,7 @@ class PromptCompiler(
             return CompilationResult.Failure(diagnostics, trace)
         }
         if (rewriteMessage != null && messages.none { it.role == rewriteMessage.role && it.content == rewriteMessage.content }) {
-            diagnostics += error("REWRITE_MISSING_CONTEXT", "预设处理后未完整保留重写要求和回复草稿，已中止发送。")
+            diagnostics += error("REWRITE_MISSING_CONTEXT", "预设处理后未完整保留改写要求和回复草稿，已中止发送。")
             return CompilationResult.Failure(diagnostics, trace)
         }
         projectionState?.let {

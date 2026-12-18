@@ -28,7 +28,7 @@ internal fun PreparedMessage.contextTitle(promptName: String? = null): String {
             else -> promptName?.let { "预设 · $it" } ?: "提示词"
         }
         "world-book" -> "世界书"
-        TURN_GUIDANCE_STAGE -> if (id == "rewrite") "重写回复" else "本轮提示"
+        TURN_GUIDANCE_STAGE -> if (id == "rewrite") "改写回复" else "本轮提示"
         "system-squash" -> "系统指令"
         "chat-history" -> when (role) {
             MessageRole.USER -> "聊天历史 · 玩家"

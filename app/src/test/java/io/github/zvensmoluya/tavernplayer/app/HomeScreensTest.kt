@@ -98,6 +98,7 @@ class HomeScreensTest {
 
     @Test fun `my screen exposes persona presets and world books`() {
         var persona = 0; var presets = 0; var books = 0
+        var rewrite = 0
         var showAvatars by mutableStateOf(false)
         var appearance by mutableStateOf(ReadingAppearance())
         compose.setContent { TavernPlayerTheme {
@@ -105,13 +106,14 @@ class HomeScreensTest {
             HomeScaffold(AppSurface.MY, onNavigate = {}) {
                 MyScreen(CharacterLibraryUiState().persona, { persona++ }, { presets++ }, { books++ }, showAvatars,
                     { showAvatars = it }, appearance, saveAppearance = { appearance = it },
-                    readRewritePrompt = { DEFAULT_REWRITE_PROMPT }, saveRewritePrompt = {})
+                    onOpenRewritePrompt = { rewrite++ })
             }
         } }
         compose.onNodeWithTag("openPersona").performClick()
         compose.onNodeWithTag("openPresetsFromMy").performClick()
         compose.onNodeWithTag("openGlobalWorldBooks").performClick()
-        assertEquals(listOf(1, 1, 1), listOf(persona, presets, books))
+        compose.onNodeWithText("改写提示词").performClick()
+        assertEquals(listOf(1, 1, 1, 1), listOf(persona, presets, books, rewrite))
         compose.onNodeWithText("显示聊天头像").assertIsOff().performClick()
         compose.onNodeWithText("显示聊天头像").assertIsOn()
         compose.onNodeWithTag("openReadingTheme").performClick()
@@ -124,6 +126,24 @@ class HomeScreensTest {
         compose.runOnIdle { assertEquals(ReadingTheme.CUSTOM, appearance.theme) }
         compose.onNodeWithText("自定义").assertIsDisplayed()
         capture("my")
+    }
+
+    @Test fun `rewrite prompt fills its own screen and can retry loading`() {
+        var attempts = 0
+        compose.setContent { TavernPlayerTheme {
+            rootView = LocalView.current
+            HomeScaffold(AppSurface.REWRITE_PROMPT, onNavigate = {}) {
+                RewritePromptScreen(read = {
+                    if (attempts++ == 0) throw java.io.IOException()
+                    DEFAULT_REWRITE_PROMPT
+                }, save = {}, onBack = {})
+            }
+        } }
+        compose.onNodeWithTag("homeNavigation").assertDoesNotExist()
+        compose.onNodeWithText("重试").performClick()
+        compose.onNodeWithTag("rewritePromptInput").assertTextContains(DEFAULT_REWRITE_PROMPT)
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        capture("rewrite-prompt")
     }
 
     @Test fun `empty history provides a route to characters`() {

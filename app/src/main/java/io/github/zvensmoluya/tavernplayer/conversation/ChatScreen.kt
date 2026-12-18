@@ -216,10 +216,10 @@ private fun RewriteDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("重写回复") },
+        title = { Text("改写回复") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("按当前模型、预设和世界书重写这条回复。原稿会保留，可切换版本对比。")
+                Text("以当前回复为原稿，按现在的设定改写。原稿会保留，可切换对比。")
                 OutlinedTextField(
                     value = instructions,
                     onValueChange = { instructions = it },
@@ -229,7 +229,7 @@ private fun RewriteDialog(
                     minLines = 3,
                     maxLines = 6,
                 )
-                if (failed) Text("无法读取重写提示词，请关闭后重试。", color = MaterialTheme.colorScheme.error)
+                if (failed) Text("无法读取改写提示词，请关闭后重试。", color = MaterialTheme.colorScheme.error)
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
@@ -238,7 +238,7 @@ private fun RewriteDialog(
                 modifier = Modifier.testTag("confirmRewrite"),
                 enabled = enabled && prompt != null,
                 onClick = { prompt?.let { onConfirm(it, instructions) } },
-            ) { Text("重写") }
+            ) { Text("改写") }
         },
     )
 }
