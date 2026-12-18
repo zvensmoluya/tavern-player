@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
@@ -348,7 +349,11 @@ fun ChatScreen(
                         IconButton(onClick = { moreMenu = true }, modifier = Modifier.testTag("chatMore")) {
                             PlayerIcon(PlayerSymbol.MORE, description = "更多")
                         }
-                        DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+                        DropdownMenu(
+                            expanded = moreMenu,
+                            onDismissRequest = { moreMenu = false },
+                            modifier = Modifier.width(176.dp),
+                        ) {
                             DropdownMenuItem(
                                 text = { ChatMenuLabel("模型", active?.let { "${it.modelDisplayName()} · ${it.name}" } ?: "未选择") },
                                 modifier = Modifier.testTag("chooseModel"), enabled = !state.busy,

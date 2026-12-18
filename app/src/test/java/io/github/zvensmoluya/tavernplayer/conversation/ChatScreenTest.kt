@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTestTag
@@ -648,6 +649,28 @@ class ChatScreenTest {
         compose.onNodeWithText("input=12 output=3 total=15 cached=null reasoning=null").assertExists()
         compose.onNodeWithTag("traceSheet").performScrollToNode(hasText("stop"))
         compose.onNodeWithText("stop").assertExists()
+    }
+
+    @Config(sdk = [35], qualifiers = "w320dp-h480dp")
+    @Test fun `long model connection and preset names keep more menu targets in place`() {
+        var chat by mutableStateOf(state().copy(activePresetName = "默认"))
+        compose.setContent { TavernPlayerTheme { ChatScreen(chat, actions()) } }
+        compose.onNodeWithTag("chatMore").performClick()
+        val model = compose.onNodeWithTag("chooseModel")
+        val preset = compose.onNodeWithTag("choosePreset")
+        val modelBounds = model.assertWidthIsEqualTo(176.dp).fetchSemanticsNode().boundsInRoot
+        val presetBounds = preset.fetchSemanticsNode().boundsInRoot
+        val longName = "very-long-name-".repeat(8)
+        compose.runOnIdle {
+            chat = chat.copy(
+                readyConnections = listOf(connection(model = longName).copy(name = longName)),
+                activePresetName = longName,
+            )
+        }
+        assertEquals(modelBounds, model.fetchSemanticsNode().boundsInRoot)
+        assertEquals(presetBounds, preset.fetchSemanticsNode().boundsInRoot)
+        model.performClick()
+        compose.onNodeWithTag("model-connection-$longName").assertIsSelected()
     }
 
     @Test
