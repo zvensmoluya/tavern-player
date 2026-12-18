@@ -521,7 +521,14 @@ async function render() {
     const label = document.createElement('span'); label.textContent = `${last.swipe_id + 1} / ${last.swipes.length}`; actionsNode.append(label);
     actionsNode.append(button('下一条', () => ui('next'), turnBusy || last.swipe_id === last.swipes.length - 1));
   }
-  if (flags.regenerateAvailable) actionsNode.append(button('重新生成', () => ui('regenerate'), turnBusy));
+  if (flags.regenerateAvailable) {
+    const alternatives = document.createElement('div');
+    alternatives.className = 'reply-actions';
+    alternatives.append(button('重新生成', () => ui('regenerate'), turnBusy));
+    if (last && flags.rewriteAvailable) alternatives.append(button('重写',
+      () => rpc('ui.rewrite', { id: last.id, variant: last.variantId }), turnBusy));
+    actionsNode.append(alternatives);
+  }
   if (anchor) {
     if (target >= 0) {
       rows.get(anchor)?.element.scrollIntoView({ block: 'start' });

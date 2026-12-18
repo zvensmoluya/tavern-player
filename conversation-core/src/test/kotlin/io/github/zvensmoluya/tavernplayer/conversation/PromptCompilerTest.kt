@@ -102,6 +102,56 @@ class PromptCompilerTest {
     }
 
     @Test
+    fun `rewrite replaces continuation guidance with one literal draft and preserves preset order`() {
+        val base = baseInput()
+        val input = base.copy(
+            character = base.character.copy(worldBooks = listOf(WorldBookDefinition("book", entries = listOf(
+                WorldBookEntryDefinition("key", keys = listOf("beacon"), content = "triggered"),
+            )))),
+            preset = base.preset.copy(regexScripts = listOf(RegexDefinition("hide", "hide", "beacon", "changed",
+                placements = setOf(RegexPlacement.USER_INPUT, RegexPlacement.AI_OUTPUT), promptOnly = true))),
+        )
+        val original = (compiler.compile(input) as CompilationResult.Success).plan
+        val rewrite = RewriteRequest("beacon {{incvar::counter}}\n<%= ignored %>", "只润色措辞。{{char}}", "保留对话。{{user}}")
+        val guidance = "描写窗外的雨声。"
+        val plan = (compiler.compile(input.copy(turnGuidance = guidance, rewrite = rewrite)) as CompilationResult.Success).plan
+        val note = plan.messages.single { it.origin.stage == TURN_GUIDANCE_STAGE }
+        val index = plan.messages.indexOf(note)
+        assertEquals("我想住一晚。", plan.messages[index - 1].content)
+        assertEquals(listOf("jailbreak"), plan.messages[index + 1].origin.sourceIds)
+        assertTrue(note.required)
+        assertEquals(MessageRole.USER, note.role)
+        assertEquals(listOf(ContextPassage("重写回复", note.content)), note.contextPassages())
+        for (text in listOf(rewrite.prompt, guidance, rewrite.draft, rewrite.instructions)) assertTrue(text in note.content)
+        assertFalse(DEFAULT_REWRITE_PROMPT in note.content)
+        assertFalse("直接续写" in note.content)
+        assertEquals(original.messages, plan.messages - note)
+        assertEquals(original.runtimeState, plan.runtimeState)
+        assertEquals(original.activatedWorldBookEntries, plan.activatedWorldBookEntries)
+    }
+
+    @Test
+    fun `rewrite requires the player prompt and a complete draft even after provider reclipping`() {
+        val rewrite = RewriteRequest("门外传来敲门声。", DEFAULT_REWRITE_PROMPT)
+        val input = baseInput().copy(rewrite = rewrite)
+        for (invalid in listOf(
+            input.copy(history = emptyList()),
+            input.copy(rewrite = rewrite.copy(prompt = " ")),
+            input.copy(rewrite = rewrite.copy(draft = " ")),
+        )) assertTrue(compiler.compile(invalid) is CompilationResult.Failure)
+        val plan = (compiler.compile(input) as CompilationResult.Success).plan
+        val note = plan.messages.single { it.origin.stage == TURN_GUIDANCE_STAGE }
+        assertTrue(DEFAULT_REWRITE_PROMPT in note.content)
+        assertTrue(note.content.endsWith("${rewrite.draft}\n【草稿结束】"))
+        val mandatory = plan.messages.filterNot { it.origin.stage == "dialogue-example" || "opening" in it.origin.sourceIds }
+        val limit = DefaultTokenAccounting().count(mandatory, input.modelId).tokens
+        val clipped = (compiler.compile(input.copy(maxInputTokens = limit)) as CompilationResult.Success).plan
+        assertEquals(mandatory, clipped.messages)
+        val failed = compiler.compile(input.copy(maxInputTokens = limit - 1)) as CompilationResult.Failure
+        assertTrue(failed.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" && "重写" in it.message })
+    }
+
+    @Test
     fun `repeated history inserts turn guidance once and later requests do not inherit it`() {
         val base = baseInput()
         val input = base.copy(

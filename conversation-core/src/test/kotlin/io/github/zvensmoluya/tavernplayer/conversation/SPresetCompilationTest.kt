@@ -120,4 +120,18 @@ class SPresetCompilationTest {
         """)
         assertEquals("1>read", plan(input.copy(maxInputTokens = 15)).messages.single().content)
     }
+
+    @Test fun `rewrite remains intact across chat squash and final request processing or aborts`() {
+        val input = input("""
+            "ChatSquash":{"enabled":true, "parse_clewd":false, "user_prefix":"U>"},
+            "FinalRequestProcessing":{"enabled":true,"script":"x => x"}
+        """).copy(rewrite = RewriteRequest("draft", "rewrite", "keep dialogue"))
+        val result = plan(input.copy(spresetFinalRequest = SPresetFinalRequest { it.copy(mode = "single") }))
+        assertTrue(result.messages.first().content.contains("U>read"))
+        assertEquals(input.rewrite!!.message(""), result.messages.last().copy(sources = emptyList()))
+        val removed = compiler.compile(input.copy(spresetFinalRequest = SPresetFinalRequest {
+            it.copy(messages = it.messages.dropLast(1))
+        })) as CompilationResult.Failure
+        assertTrue(removed.diagnostics.any { it.code == "REWRITE_MISSING_CONTEXT" })
+    }
 }

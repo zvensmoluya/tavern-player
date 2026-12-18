@@ -366,6 +366,65 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
         }
     }
 
+    private fun WebView.evaluate(script: String): JsonElement {
+        val ready = java.util.concurrent.CountDownLatch(1)
+        val result = AtomicReference<String>()
+        compose.runOnUiThread { evaluateJavascript(script) { result.set(it); ready.countDown() } }
+        check(ready.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        return Json.parseToJsonElement(result.get())
+    }
+
+    @Test fun rewriteUsesSelectedReplyAndKeepsExtraInstructionsLocalToTheDialog() {
+        val graph = AppGraph(InstrumentationRegistry.getInstrumentation().targetContext)
+        val player = ConversationMessage("player", MessageRole.USER, "我望向门口。", "旅人")
+        val reply = ConversationMessage("reply", MessageRole.ASSISTANT, "门外有人。", "守灯人")
+        val chat = ConversationRecord(
+            id = "rewrite", character = CharacterAsset("card", name = "守灯人").snapshot(),
+            executionMode = ConversationExecutionMode.BROWSER,
+            persona = Persona("p", "旅人"), createdAtEpochMillis = 1, updatedAtEpochMillis = 1,
+            turns = listOf(
+                ConversationTurn("u", player.role, listOf(MessageVariant("u1", player))),
+                ConversationTurn("a", reply.role, listOf(
+                    MessageVariant("a1", reply.copy(id = "other", content = "另一稿", sourceText = "另一稿")),
+                    MessageVariant("a2", reply),
+                ), selectedVariantIndex = 1),
+            ),
+        )
+        val state = ChatUiState(conversationId = chat.id, character = chat.character, input = "下一轮草稿",
+            messages = chat.turns.map { ChatMessageState(it.selected.message) }, regenerateAvailable = true,
+            variantNavigationAvailable = true, browserSnapshot = BrowserConversation.snapshot(chat))
+        var prompt = "精简文字"
+        val requests = mutableListOf<List<String>>()
+        compose.setContent {
+            ChatScreen(state, ChatScreenActions({}, {}, {}, {}, {}, {}, {},
+                readRewritePrompt = { prompt },
+                rewrite = { id, text, extra -> requests.add(listOf(id, text, extra)) }),
+                browserEnvironment = graph.browserEnvironment)
+        }
+        val web = compose.runOnIdle { compose.activity.window.decorView.allViews.filterIsInstance<WebView>().single() }
+        fun open() {
+            val button = "[...document.querySelectorAll('#actions button')].find(b => b.textContent === '重写')"
+            compose.waitUntil(20_000) { web.evaluate("!!$button") == JsonPrimitive(true) }
+            web.evaluate("$button.click(); true")
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("confirmRewrite").fetchSemanticsNodes().isNotEmpty() }
+        }
+        open()
+        compose.onNodeWithTag("rewriteInstructions").performTextReplacement("不保留这条要求")
+        compose.onNodeWithText("取消").performClick()
+        compose.runOnIdle { assertTrue(requests.isEmpty()) }
+        open()
+        compose.onNodeWithTag("confirmRewrite").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("reply", prompt, ""), requests.single())
+            prompt = "修正设定"
+        }
+        open()
+        compose.onNodeWithTag("rewriteInstructions").performTextReplacement("加上脚步声")
+        compose.onNodeWithTag("confirmRewrite").performClick()
+        compose.runOnIdle { assertEquals(listOf("reply", prompt, "加上脚步声"), requests.last()) }
+        compose.onNodeWithTag("chatInput").assertTextEquals("下一轮草稿")
+    }
+
     @Test fun nativeTurnGuidanceCanBeReviewedSeparatelyFromSentText() {
         useChatWindowInsets()
         val graph = AppGraph(InstrumentationRegistry.getInstrumentation().targetContext)
@@ -394,13 +453,7 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
             }
         }
         val web = compose.runOnIdle { compose.activity.window.decorView.allViews.filterIsInstance<WebView>().single() }
-        fun evaluate(script: String): JsonElement {
-            val ready = java.util.concurrent.CountDownLatch(1)
-            val result = AtomicReference<String>()
-            compose.runOnUiThread { web.evaluateJavascript(script) { result.set(it); ready.countDown() } }
-            check(ready.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            return Json.parseToJsonElement(result.get())
-        }
+        fun evaluate(script: String) = web.evaluate(script)
         compose.onNodeWithTag("chatInput").performTextReplacement(body)
         compose.onNodeWithTag("turnGuidance").performClick()
         compose.onNodeWithTag("turnGuidanceInput").performTextReplacement(guidance)

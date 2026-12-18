@@ -41,6 +41,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
@@ -107,6 +108,7 @@ fun ChatRoute(
     startAtOpening: Boolean = false,
     focusInput: Boolean = false,
     onFocused: () -> Unit = {},
+    readRewritePrompt: suspend () -> String = { DEFAULT_REWRITE_PROMPT },
 ) {
     val state by viewModel.uiState.collectAsState()
     val presetState by presetViewModel.uiState.collectAsState()
@@ -129,6 +131,10 @@ fun ChatRoute(
             retry = viewModel::retry,
             retrySave = viewModel::retrySave,
             regenerate = viewModel::regenerate,
+            readRewritePrompt = readRewritePrompt,
+            rewrite = { id, prompt, instructions ->
+                if (state.selectedConnection == null) onOpenModels() else viewModel.rewrite(id, prompt, instructions)
+            },
             editMessage = viewModel::editMessage,
             branch = viewModel::branchFromMessage,
             visit = onVisit,
@@ -181,7 +187,57 @@ data class ChatScreenActions(
     val updateTurnGuidance: (String) -> Unit = {},
     val setDiceToolEnabled: (Boolean) -> Unit = {},
     val setPresetToolsEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    val readRewritePrompt: suspend () -> String = { DEFAULT_REWRITE_PROMPT },
+    val rewrite: (messageId: String, prompt: String, instructions: String) -> Unit = { _, _, _ -> },
 )
+
+@Composable
+private fun RewriteDialog(
+    enabled: Boolean,
+    readPrompt: suspend () -> String,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String) -> Unit,
+) {
+    var instructions by rememberSaveable { mutableStateOf("") }
+    var prompt by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        try {
+            prompt = readPrompt()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("重写回复") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("按当前模型、预设和世界书重写这条回复。原稿会保留，可切换版本对比。")
+                OutlinedTextField(
+                    value = instructions,
+                    onValueChange = { instructions = it },
+                    modifier = Modifier.fillMaxWidth().testTag("rewriteInstructions"),
+                    label = { Text("本次修改要求（可选）") },
+                    placeholder = { Text("例如，保留对白，精简环境描写") },
+                    minLines = 3,
+                    maxLines = 6,
+                )
+                if (failed) Text("无法读取重写提示词，请关闭后重试。", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = {
+            TextButton(
+                modifier = Modifier.testTag("confirmRewrite"),
+                enabled = enabled && prompt != null,
+                onClick = { prompt?.let { onConfirm(it, instructions) } },
+            ) { Text("重写") }
+        },
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -219,6 +275,9 @@ fun ChatScreen(
     var preparingResources by remember(state.conversationId, browserEnvironment, state.readOnlyReason) { mutableStateOf(false) }
     var worldBookVisible by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     var editingMessageId by remember(state.conversationId) { mutableStateOf<String?>(null) }
+    var rewriteMessageId by rememberSaveable(state.conversationId, state.messages.lastOrNull()?.message?.id) {
+        mutableStateOf<String?>(null)
+    }
     var pathsTurn by remember(state.conversationId) { mutableStateOf<String?>(null) }
     val modelFeedback = remember { SnackbarHostState() }
     var requestedPreset by remember(state.conversationId) { mutableStateOf<String?>(null) }
@@ -384,7 +443,19 @@ fun ChatScreen(
                 "previous" -> actions.previousVariant()
                 "next" -> actions.nextVariant()
                 "regenerate" -> actions.regenerate()
+                "rewrite" -> rewriteMessageId = id
             } }, modifier = messageArea.testTag("webMessageArea"))
+    }
+    rewriteMessageId?.takeIf { turnState.rewriteAvailable && it == state.messages.lastOrNull()?.message?.id }?.let { id ->
+        RewriteDialog(
+            enabled = turnState.canRequestTurn,
+            readPrompt = actions.readRewritePrompt,
+            onDismiss = { rewriteMessageId = null },
+            onConfirm = { prompt, instructions ->
+                rewriteMessageId = null
+                actions.rewrite(id, prompt, instructions)
+            },
+        )
     }
     if (presetToolsDialog && showPresetTools) {
         AlertDialog(

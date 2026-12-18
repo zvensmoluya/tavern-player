@@ -147,6 +147,8 @@ class CharacterLibraryViewModel(
 
     suspend fun titleSuggestions(id: String) = conversationRepository().titleSuggestions(id)
     suspend fun renameConversation(id: String, title: String) = conversationRepository().rename(id, title)
+    suspend fun readRewritePrompt() = checkNotNull(preferences).rewritePrompt.first()
+    suspend fun setRewritePrompt(prompt: String) = checkNotNull(preferences).setRewritePrompt(prompt)
 
     fun setLayout(layout: CharacterLibraryLayout) {
         _uiState.update { it.copy(layout = layout) }

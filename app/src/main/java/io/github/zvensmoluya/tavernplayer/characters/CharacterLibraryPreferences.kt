@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import io.github.zvensmoluya.tavernplayer.conversation.DEFAULT_REWRITE_PROMPT
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingColors
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingTheme
@@ -30,6 +31,16 @@ class CharacterLibraryPreferences(private val store: DataStore<Preferences>) {
 
     suspend fun setShowChatAvatars(show: Boolean) {
         store.edit { it[SHOW_CHAT_AVATARS] = show }
+    }
+
+    val rewritePrompt = store.data.map { it[REWRITE_PROMPT] ?: DEFAULT_REWRITE_PROMPT }
+
+    suspend fun setRewritePrompt(prompt: String) {
+        require(prompt.isNotBlank())
+        store.edit { preferences ->
+            if (prompt == DEFAULT_REWRITE_PROMPT) preferences.remove(REWRITE_PROMPT)
+            else preferences[REWRITE_PROMPT] = prompt
+        }
     }
 
     val appearance = store.data.map { preferences ->
@@ -65,6 +76,7 @@ class CharacterLibraryPreferences(private val store: DataStore<Preferences>) {
     private companion object {
         val LAYOUT = stringPreferencesKey("character_library_layout")
         val SHOW_CHAT_AVATARS = booleanPreferencesKey("show_chat_avatars")
+        val REWRITE_PROMPT = stringPreferencesKey("rewrite_prompt")
         val THEME = stringPreferencesKey("reading_theme")
         val PAPER = intPreferencesKey("reading_paper")
         val INK = intPreferencesKey("reading_ink")

@@ -294,6 +294,8 @@ class ContextBudgeter(
                 DiagnosticSeverity.ERROR,
                 "MANDATORY_CONTEXT_OVERFLOW",
                 when {
+                    input.rewrite != null ->
+                        "回复草稿、重写要求与其他必选内容合计超过输入预算，请缩短重写要求或增加上下文容量。"
                     working.any { it.origin.stage == TURN_GUIDANCE_STAGE } ->
                         "本轮提示与其他必选内容合计超过输入预算，请缩短提示或正文，或增加上下文容量。"
                     working.any { it.required } -> "始终注入的世界书内容与必选提示合计超过本轮容量，无法发送；请减少始终注入的内容或增加上下文容量"

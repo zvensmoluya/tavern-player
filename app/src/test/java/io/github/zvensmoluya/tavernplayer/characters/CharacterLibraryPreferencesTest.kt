@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.PreferencesSerializer
 import androidx.datastore.core.okio.OkioStorage
 import androidx.compose.ui.graphics.Color
+import io.github.zvensmoluya.tavernplayer.conversation.DEFAULT_REWRITE_PROMPT
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingColors
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingTheme
@@ -13,6 +14,7 @@ import okio.Path.Companion.toOkioPath
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -36,6 +38,21 @@ class CharacterLibraryPreferencesTest {
             setShowChatAvatars(true)
         }
         withStore(file) { assertEquals(true, showChatAvatars.first()) }
+    }
+
+    @Test fun `custom rewrite prompt and reset survive reopening the store`() = runBlocking {
+        val file = File(temporary.newFolder(), "ui.preferences_pb")
+        val custom = "保留对白。\n  {{user}} 的原句也保留。"
+        withStore(file) {
+            assertEquals(DEFAULT_REWRITE_PROMPT, rewritePrompt.first())
+            setRewritePrompt(custom)
+        }
+        withStore(file) {
+            assertTrue(runCatching { setRewritePrompt(" \n") }.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(custom, rewritePrompt.first())
+            setRewritePrompt(DEFAULT_REWRITE_PROMPT)
+        }
+        withStore(file) { assertEquals(DEFAULT_REWRITE_PROMPT, rewritePrompt.first()) }
     }
 
     @Test fun `appearance defaults to system and keeps custom colors across presets and restarts`() = runBlocking {

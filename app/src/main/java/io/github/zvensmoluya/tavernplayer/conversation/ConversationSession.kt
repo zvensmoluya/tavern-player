@@ -143,6 +143,9 @@ data class ChatUiState(
         !storageFailed && !editingMessage && !worldBookSaving && !loadingConversation && eraScriptId != null))
     val selectedConnection: StoredConnection?
         get() = readyConnections.firstOrNull { it.id == selectedConnectionId }
+    val rewriteAvailable: Boolean
+        get() = regenerateAvailable && messages.size >= 2 && !messages[messages.lastIndex - 1].hidden &&
+            messages.last().let { !it.hidden && it.status != ChatMessageStatus.STREAMING && it.message.sourceText.isNotBlank() }
 }
 
 class ConversationSession(
@@ -570,14 +573,28 @@ class ConversationSession(
     }
 
     fun regenerate() {
-        val state = _uiState.value
-        val connection = state.selectedConnection ?: return
-        val last = record.turns.lastOrNull() ?: return
-        if (last.role != MessageRole.ASSISTANT || record.turns.dropLast(1).lastOrNull()?.role != MessageRole.USER ||
-            waitForEra(action = ::regenerate)) return
+        generateAlternative(::regenerate)
+    }
+
+    fun rewrite(messageId: String, prompt: String, instructions: String = "") {
+        if (!_uiState.value.rewriteAvailable) return
+        val draft = record.turns.lastOrNull()?.selected?.message ?: return
+        if (draft.id != messageId) return
+        // 与消息编辑框使用同一份原稿，不带展示替换、推理或 MVU 补写的标签。
+        generateAlternative(
+            afterEra = { rewrite(messageId, prompt, instructions) },
+            rewrite = RewriteRequest(draft.sourceText, prompt, instructions),
+        )
+    }
+
+    private fun generateAlternative(afterEra: () -> Unit, rewrite: RewriteRequest? = null) {
+        val connection = _uiState.value.selectedConnection ?: return
+        val turns = record.turns
+        if (turns.lastOrNull()?.role != MessageRole.ASSISTANT ||
+            turns.getOrNull(turns.lastIndex - 1)?.role != MessageRole.USER || waitForEra(action = afterEra)) return
         val capturedPreset = presetSource.captureActive()
         launchChatOperation {
-            generate(connection, idGenerator(), appendAssistantTurn = false, preset = capturedPreset)
+            generate(connection, idGenerator(), appendAssistantTurn = false, preset = capturedPreset, rewrite = rewrite)
         }
     }
 
@@ -1162,10 +1179,11 @@ class ConversationSession(
         generationId: String,
         appendAssistantTurn: Boolean,
         preset: PresetAsset,
+        rewrite: RewriteRequest? = null,
     ) {
         val tools = QuickJsSPresetTools(loadToolHost)
         try {
-            generateReply(connection, generationId, appendAssistantTurn, preset, tools)
+            generateReply(connection, generationId, appendAssistantTurn, preset, tools, rewrite)
         } finally {
             tools.close()
         }
@@ -1177,6 +1195,7 @@ class ConversationSession(
         appendAssistantTurn: Boolean,
         preset: PresetAsset,
         tools: QuickJsSPresetTools,
+        rewrite: RewriteRequest?,
     ) {
         currentCoroutineContext().ensureActive()
         val globalBooks = globalWorldBooks()
@@ -1185,9 +1204,13 @@ class ConversationSession(
         val evaluationInstant = Instant.ofEpochMilli(now())
         val evaluationZoneId = ZoneId.systemDefault()
         val requestRecord = if (appendAssistantTurn) record else record.copy(turns = record.turns.dropLast(1))
-        // 发送、重试和重新生成只取对应玩家发言的提示。历史正文和正在起草的下一轮都不携带它。
+        // 只取对应玩家发言的提示。重写原稿单独交给编排，不进入历史和变量快照。
         val player = requestRecord.turns.lastOrNull()?.takeIf { it.role == MessageRole.USER }?.selected
-        val checkpoint = if (appendAssistantTurn) record.runtimeState else record.turns.lastOrNull()?.selected?.runtimeStateBefore
+        // 网页自行创建的回复可能没有生成前检查点。重写时不能沿用原稿之后的状态。
+        val checkpoint = if (appendAssistantTurn) record.runtimeState else record.turns.last().selected.runtimeStateBefore
+            ?: rewrite?.let {
+                requestRecord.turns.asReversed().firstNotNullOfOrNull { it.selected.nativeHead() } ?: ConversationRuntimeState()
+            }
         val runtimeBeforeGeneration = checkpoint ?: record.runtimeState
         val generationType = if (appendAssistantTurn) "normal" else "regenerate"
         val history = requestRecord.promptMessages()
@@ -1202,6 +1225,7 @@ class ConversationSession(
             history = history,
             ejsSnapshot = requestRecord.ejsSnapshot(history, checkpoint, generationType),
             turnGuidance = player?.takeUnless { it.browserHidden }?.turnGuidance.orEmpty(),
+            rewrite = rewrite,
             diceToolEnabled = record.diceToolEnabled,
             preset = preset,
             runtimeState = runtimeBeforeGeneration.copy(lastGenerationType = generationType),

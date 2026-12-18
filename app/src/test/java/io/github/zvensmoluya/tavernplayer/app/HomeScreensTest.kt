@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.zvensmoluya.tavernplayer.characters.*
 import io.github.zvensmoluya.tavernplayer.content.CharacterAsset
+import io.github.zvensmoluya.tavernplayer.conversation.DEFAULT_REWRITE_PROMPT
 import io.github.zvensmoluya.tavernplayer.conversation.storage.ConversationSummary
 import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance
@@ -103,7 +104,8 @@ class HomeScreensTest {
             rootView = LocalView.current
             HomeScaffold(AppSurface.MY, onNavigate = {}) {
                 MyScreen(CharacterLibraryUiState().persona, { persona++ }, { presets++ }, { books++ }, showAvatars,
-                    { showAvatars = it }, appearance, saveAppearance = { appearance = it })
+                    { showAvatars = it }, appearance, saveAppearance = { appearance = it },
+                    readRewritePrompt = { DEFAULT_REWRITE_PROMPT }, saveRewritePrompt = {})
             }
         } }
         compose.onNodeWithTag("openPersona").performClick()

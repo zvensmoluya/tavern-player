@@ -239,6 +239,7 @@ data class NormalGenerationInput(
     /** Evaluated once by the authorized host, reused across compiler passes and token re-clips. */
     val boundTools: List<PresetToolDefinition> = emptyList(),
     val toolDiagnostics: List<CompilationDiagnostic> = emptyList(),
+    val rewrite: RewriteRequest? = null,
 )
 
 @Serializable

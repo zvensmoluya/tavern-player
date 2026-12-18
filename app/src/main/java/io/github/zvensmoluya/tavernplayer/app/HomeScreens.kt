@@ -17,7 +17,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.zvensmoluya.tavernplayer.characters.CharacterLibraryUiState
+import io.github.zvensmoluya.tavernplayer.conversation.DEFAULT_REWRITE_PROMPT
 import io.github.zvensmoluya.tavernplayer.conversation.Persona
 import io.github.zvensmoluya.tavernplayer.conversation.sanitizeCardText
 import io.github.zvensmoluya.tavernplayer.ui.*
@@ -36,6 +39,8 @@ import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingThemeSheet
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 internal val homeTabs = listOf(AppSurface.CONVERSATIONS, AppSurface.CHARACTER_LIBRARY, AppSurface.MODELS, AppSurface.MY)
 
@@ -144,8 +149,10 @@ internal fun ConversationLibraryScreen(
 internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets: () -> Unit, onOpenWorldBooks: () -> Unit,
     showChatAvatars: Boolean, onShowChatAvatars: (Boolean) -> Unit,
     appearance: ReadingAppearance, saveAppearance: suspend (ReadingAppearance) -> Unit,
+    readRewritePrompt: suspend () -> String, saveRewritePrompt: suspend (String) -> Unit,
     notifications: ReplyNotifications? = null) {
     var showTheme by rememberSaveable { mutableStateOf(false) }
+    var showRewritePrompt by rememberSaveable { mutableStateOf(false) }
     Scaffold(topBar = { LibraryHeader("我的", "你的身份与故事偏好") }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
@@ -171,6 +178,9 @@ internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets
                 SettingsEntry("世界书库", "管理可以跨角色使用的世界书", PlayerSymbol.BOOK, "openGlobalWorldBooks", onOpenWorldBooks)
             }
             item {
+                SettingsEntry("重写提示词", "设置所有对话共用的重写要求", PlayerSymbol.EDIT, "openRewritePrompt") { showRewritePrompt = true }
+            }
+            item {
                 SettingsEntry("主题配色", appearance.theme.title, PlayerSymbol.THEME, "openReadingTheme") { showTheme = true }
             }
             item {
@@ -188,6 +198,62 @@ internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets
         }
     }
     if (showTheme) ReadingThemeSheet(appearance, saveAppearance, onDismiss = { showTheme = false })
+    if (showRewritePrompt) RewritePromptDialog(readRewritePrompt, saveRewritePrompt) { showRewritePrompt = false }
+}
+
+@Composable
+private fun RewritePromptDialog(read: suspend () -> String, save: suspend (String) -> Unit, onDismiss: () -> Unit) {
+    var draft by rememberSaveable { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        if (draft == null) try {
+            draft = read()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "读取失败，请关闭后重试。"
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("重写提示词") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("仅在重写时使用。原稿会自动附上，每次还可以单独补充修改要求。")
+                val value = draft
+                OutlinedTextField(
+                    value = value.orEmpty(), onValueChange = { draft = it; error = null },
+                    modifier = Modifier.fillMaxWidth().testTag("rewritePromptInput"),
+                    enabled = value != null && !saving, isError = value?.isBlank() == true, minLines = 5, maxLines = 10,
+                )
+                if (value?.isBlank() == true) Text("请填写提示词或恢复默认。", color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { draft = DEFAULT_REWRITE_PROMPT; error = null },
+                    enabled = value != null && !saving && value != DEFAULT_REWRITE_PROMPT) { Text("恢复默认") }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") } },
+        confirmButton = {
+            TextButton(enabled = !saving && !draft.isNullOrBlank(), onClick = {
+                val prompt = draft ?: return@TextButton
+                saving = true
+                scope.launch {
+                    try {
+                        save(prompt)
+                        onDismiss()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        error = "保存失败，请重试。"
+                    } finally {
+                        saving = false
+                    }
+                }
+            }) { Text(if (saving) "正在保存…" else "保存") }
+        },
+    )
 }
 
 @Composable

@@ -278,6 +278,7 @@ class BrowserSession(
                     links.children.groupingBy { requireNotNull(it.branch).parentTurnId }.eachCount().forEach { (id, count) -> put(id, count) }
                 }
                 put("retryAvailable", state.retryAvailable); put("regenerateAvailable", state.regenerateAvailable)
+                put("rewriteAvailable", state.rewriteAvailable)
                 put("variantNavigationAvailable", state.variantNavigationAvailable); put("notice", state.message)
             }
         })
@@ -310,12 +311,16 @@ class BrowserSession(
                 method.startsWith("ui.") -> {
                     require(request["actorToken"] == null) { "作者页面不能调用播放器 UI 接口" }
                     val action = method.removePrefix("ui.")
-                    require(action in setOf("edit", "origin", "paths", "retry", "previous", "next", "regenerate")) { "未支持的界面操作" }
-                    val sameEraTail = action in setOf("retry", "previous", "next", "regenerate") && state.eraScriptId != null && args["variant"] is JsonPrimitive &&
+                    require(action in setOf("edit", "origin", "paths", "retry", "previous", "next", "regenerate", "rewrite")) { "未支持的界面操作" }
+                    val sameEraTail = action in setOf("retry", "previous", "next", "regenerate", "rewrite") && state.eraScriptId != null && args["variant"] is JsonPrimitive &&
                         args["variant"] == state.browserSnapshot["messages"]?.jsonArray?.lastOrNull()?.jsonObject?.get("variantId")
                     require(sameEraTail || request["revision"] == state.browserSnapshot["revision"]) { "消息已更新，请重试" }
                     require(if (action in setOf("edit", "origin", "paths")) !state.busy else state.canRequestTurn) { "会话正在处理操作" }
-                    uiAction(action, args["id"]?.jsonPrimitive?.contentOrNull)
+                    val messageId = args["id"]?.jsonPrimitive?.contentOrNull
+                    if (action == "rewrite") require(state.rewriteAvailable && messageId == state.messages.last().message.id) {
+                        "原稿已变更，请重新选择"
+                    }
+                    uiAction(action, messageId)
                     buildJsonObject { put("accepted", true) }
                 }
                 method.startsWith("host.") -> {

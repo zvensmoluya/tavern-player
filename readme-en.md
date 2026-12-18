@@ -66,6 +66,8 @@ Your default identity, global world books, and imported presets are optional. To
 
 Once your draft reaches three lines, you can expand it to full screen. Tap **提示** to add writing guidance for just this reply, such as “Slow down and describe the surroundings.” Guidance requires a message. You can expand it under the sent message to read it again. Retrying or regenerating the same reply reuses the guidance. Later turns and conversation exports omit it.
 
+Tap **重写** under the latest reply to revise the selected version using the current model, preset, and world books. You can add a one-time request such as “Keep the dialogue and trim the scenery.” Switch between versions to compare them. Edit or reset the shared rewrite prompt under **我的 → 重写提示词**.
+
 While waiting for a reply, you can draft your next message, return to the list or browse another conversation. The list shows which conversation is generating. Only one reply can run at a time. If a stream ends early, the text stays available with a short explanation.
 
 Enable background reply notifications under **My** to hear when a reply finishes, ends early or fails while the app is in the background. Notifications hide names and chat content. Tap to return to the conversation. Android may stop the app before a reply finishes.

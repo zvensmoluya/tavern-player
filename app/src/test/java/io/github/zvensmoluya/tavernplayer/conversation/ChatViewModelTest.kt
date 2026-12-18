@@ -1357,6 +1357,88 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `rewrite uses current settings and the original checkpoint without changing the next draft`() = runTest {
+        val connections = repository()
+        val presets = FixedPresetSource()
+        var global = GlobalWorldBookSnapshot()
+        val plans = mutableListOf<GenerationPlan>()
+        val generator = FakeGenerator { _, plan -> flow {
+            plans += plan
+            emit(GenerationEvent.TextDelta("第${plans.size}稿{{incvar::revision}}"))
+            emit(GenerationEvent.Finished("stop"))
+        } }
+        val vm = ChatViewModel(connections, PromptCompiler(), generator, presetSource = presets,
+            projectionDispatcher = mainDispatcherRule.dispatcher, globalWorldBooks = { global })
+        try {
+            assertFalse(vm.uiState.value.rewriteAvailable)
+            vm.updateInput("推开窗户。")
+            vm.updateTurnGuidance("只描写窗外")
+            vm.send()
+            val original = vm.uiState.value.messages.last()
+            assertTrue(vm.uiState.value.rewriteAvailable)
+            vm.updateInput("下一轮发言")
+            vm.updateTurnGuidance("下一轮提示")
+            connections.selectModel("connection", "other-model")
+            presets.set(DemoConversationContent.preset.copy(name = "Other preset"))
+            global = GlobalWorldBookSnapshot(listOf(WorldBookDefinition("global", entries = listOf(
+                WorldBookEntryDefinition("entry", content = "窗台上有水珠", constant = true)))))
+            vm.rewrite(original.message.id, "依照草稿重写", "注意雨声")
+            val rewritten = vm.uiState.value.messages.last()
+            assertEquals(vm.uiState.value.message, 2, plans.size)
+            assertEquals("other-model", rewritten.metadata?.model)
+            assertEquals("Other preset", plans.last().presetName)
+            assertEquals(original.turnId, rewritten.turnId)
+            assertEquals(2, rewritten.variantCount)
+            assertEquals("第2稿1", rewritten.message.content)
+            val request = plans.last().messages
+            for (text in listOf("只描写窗外", "依照草稿重写", "注意雨声", original.message.sourceText, "窗台上有水珠")) {
+                assertTrue(text, request.any { text in it.content })
+            }
+            assertTrue(request.none { "下一轮" in it.content })
+            assertEquals("下一轮发言", vm.uiState.value.input)
+            assertEquals("下一轮提示", vm.uiState.value.turnGuidance)
+            vm.send()
+            val history = plans.last().messages
+            assertTrue(history.any { rewritten.message.content in it.content })
+            assertTrue(history.any { "下一轮提示" in it.content })
+            for (text in listOf("只描写窗外", "依照草稿重写", "注意雨声", "第1稿")) {
+                assertTrue(text, history.none { text in it.content })
+            }
+        } finally { androidx.lifecycle.ViewModelStore().apply { put("test", vm); clear() } }
+    }
+
+    @Test
+    fun `rewrite targets only the selected candidate and restores it on cancellation`() = runTest {
+        val plans = mutableListOf<GenerationPlan>()
+        val vm = viewModel(FakeGenerator { _, plan -> flow {
+            plans += plan
+            if (plans.size == 3) awaitCancellation()
+            emit(GenerationEvent.TextDelta("回复${plans.size}"))
+            emit(GenerationEvent.Finished("stop"))
+        } })
+        try {
+            vm.updateInput("继续")
+            vm.send()
+            val first = vm.uiState.value.messages.last().message
+            vm.rewrite(first.id, DEFAULT_REWRITE_PROMPT, "减少对白")
+            val second = vm.uiState.value.messages.last().message
+            vm.previousVariant()
+            vm.rewrite(second.id, DEFAULT_REWRITE_PROMPT)
+            assertEquals(2, plans.size)
+            vm.rewrite(first.id, DEFAULT_REWRITE_PROMPT)
+            vm.cancel()
+            assertEquals(first.id, vm.uiState.value.messages.last().message.id)
+            assertEquals(2, vm.uiState.value.messages.last().variantCount)
+            vm.nextVariant()
+            vm.rewrite(second.id, DEFAULT_REWRITE_PROMPT)
+            assertEquals(4, plans.size)
+            assertEquals(3, vm.uiState.value.messages.last().variantCount)
+            assertTrue(plans.last().messages.any { second.content in it.content })
+            assertTrue(plans.last().messages.none { first.content in it.content || "减少对白" in it.content })
+        } finally { androidx.lifecycle.ViewModelStore().apply { put("test", vm); clear() } }
+    }
+
+    @Test
     fun `regenerate replays from turn runtime and swipe restores each cached candidate state`() = runTest {
         val generator = FakeGenerator { _, _ ->
             flow {

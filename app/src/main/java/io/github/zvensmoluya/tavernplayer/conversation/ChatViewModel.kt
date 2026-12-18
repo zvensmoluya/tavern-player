@@ -89,6 +89,8 @@ class ChatViewModel(
     fun send() = session.send()
     fun retry() = session.retry()
     fun regenerate() = session.regenerate()
+    fun rewrite(messageId: String, prompt: String, instructions: String = "") =
+        session.rewrite(messageId, prompt, instructions)
     fun editMessage(messageId: String, sourceText: String, mode: MessageEditMode) {
         if (mode == MessageEditMode.BRANCH) session.editMessage(messageId, sourceText, mode, branchOpened(messageId, false))
         else session.editMessage(messageId, sourceText, mode)

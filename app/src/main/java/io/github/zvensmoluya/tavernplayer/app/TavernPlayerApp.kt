@@ -153,7 +153,8 @@ fun TavernPlayerApp(
                         generatingId = generatingId,
                     )
                     AppSurface.MY -> MyScreen(libraryState.persona, ::openPersona, ::openPresets, ::openWorldBooks,
-                        libraryState.showChatAvatars, characterLibraryViewModel::setShowChatAvatars, appearance, saveAppearance, notifications)
+                        libraryState.showChatAvatars, characterLibraryViewModel::setShowChatAvatars, appearance, saveAppearance,
+                        characterLibraryViewModel::readRewritePrompt, characterLibraryViewModel::setRewritePrompt, notifications)
                     AppSurface.MODELS -> ModelConnectionsRoute(viewModel = connectionsViewModel())
                     AppSurface.CHARACTER_LIBRARY -> CharacterLibraryRoute(
                         state = libraryState,
@@ -216,6 +217,7 @@ fun TavernPlayerApp(
                         viewModel = chatViewModel(),
                         presetViewModel = presetViewModel,
                         showChatAvatars = libraryState.showChatAvatars,
+                        readRewritePrompt = characterLibraryViewModel::readRewritePrompt,
                         onRename = { renameId = activeConversationId },
                         onBack = {
                             focusInput = false
@@ -302,6 +304,7 @@ private fun OpenedConversation(
     viewModel: ChatViewModel,
     presetViewModel: () -> PresetViewModel,
     showChatAvatars: Boolean,
+    readRewritePrompt: suspend () -> String,
     onRename: () -> Unit,
     onBack: () -> Unit,
     onOpenModels: () -> Unit,
@@ -339,6 +342,7 @@ private fun OpenedConversation(
             BranchLinks(current, parent?.displayTitle(state.character.name), summaries.filter { it.branch?.parentId == conversationId }, anchor, replyEntry)
         }
         ChatRoute(viewModel, presetViewModel(), links = links, onVisit = onVisit,
+            readRewritePrompt = readRewritePrompt,
             focusInput = focusInput, onFocused = onFocused, startAtOpening = opening,
             conversationTitle = links.current?.displayTitle(state.character.name) ?: state.character.name,
             onBack = onBack, onOpenModels = onOpenModels, onOpenPresets = onOpenPresets, onRename = onRename,
