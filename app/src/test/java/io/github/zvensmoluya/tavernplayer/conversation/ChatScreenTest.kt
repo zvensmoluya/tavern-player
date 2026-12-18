@@ -14,6 +14,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -649,26 +651,42 @@ class ChatScreenTest {
     }
 
     @Test
-    fun `model picker switches a ready connection and opens management`() {
-        var selected: String? = null
+    fun `model picker groups common models and selects the exact pair without discarding the draft`() {
+        val first = connection().copy(commonModels = listOf("model-one", "model-two"))
+        val second = connection(id = "second", model = "model-two").copy(name = "Other")
+        var chat by mutableStateOf(state(input = "草稿", readyConnections = listOf(first, second)))
         var manageCalled = false
-        val second = connection(id = "second", model = "model-two")
         compose.setContent {
             TavernPlayerTheme {
                 ChatScreen(
-                    state = state(readyConnections = listOf(connection(), second)),
+                    state = chat,
                     actions = actions(
-                        selectConnection = { selected = it },
+                        selectModel = { id, model ->
+                            chat = chat.copy(selectedConnectionId = id, readyConnections = chat.readyConnections.map {
+                                if (it.id == id) it.copy(selectedModel = model) else it
+                            })
+                        },
                         openModels = { manageCalled = true },
                     ),
                 )
             }
         }
 
+        compose.onNodeWithText("model-one", substring = true).assertDoesNotExist()
         compose.onNodeWithTag("chatMore").performClick()
         compose.onNodeWithTag("chooseModel").performClick()
-        compose.onNodeWithTag("connection-second").performClick()
-        assertEquals("second", selected)
+        compose.onNodeWithText("Test").assertIsDisplayed()
+        compose.onNodeWithTag("model-connection-model-one").assertIsSelected()
+        compose.onNodeWithTag("model-connection-model-two").assertIsNotSelected().performClick()
+        compose.onNodeWithText("已选用 model-two · Test").assertIsDisplayed()
+        compose.onNodeWithTag("chatInput").assertTextEquals("草稿")
+
+        compose.onNodeWithTag("chatMore").performClick()
+        compose.onNodeWithTag("chooseModel").performClick()
+        compose.onNodeWithTag("model-connection-model-two").assertIsSelected()
+        compose.onNodeWithTag("modelChoices").performScrollToNode(hasTestTag("model-second-model-two"))
+        compose.onNodeWithTag("model-second-model-two").assertIsNotSelected().performClick()
+        compose.onNodeWithText("已选用 model-two · Other").assertIsDisplayed()
 
         compose.onNodeWithTag("chatMore").performClick()
         compose.onNodeWithTag("chooseModel").performClick()
@@ -779,7 +797,7 @@ class ChatScreenTest {
         send: () -> Unit = {},
         cancel: () -> Unit = {},
         retry: () -> Unit = {},
-        selectConnection: (String) -> Unit = {},
+        selectModel: (String, String) -> Unit = { _, _ -> },
         reset: () -> Unit = {},
         openModels: () -> Unit = {},
         previousVariant: () -> Unit = {},
@@ -793,7 +811,7 @@ class ChatScreenTest {
         send = send,
         cancel = cancel,
         retry = retry,
-        selectConnection = selectConnection,
+        selectModel = selectModel,
         reset = reset,
         openModels = openModels,
         previousVariant = previousVariant,

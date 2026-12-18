@@ -4,6 +4,7 @@ import io.github.zvensmoluya.modelgateway.AuthScheme
 import io.github.zvensmoluya.modelgateway.ConnectionTarget
 import io.github.zvensmoluya.modelgateway.GatewayException
 import io.github.zvensmoluya.modelgateway.ModelProtocol
+import io.github.zvensmoluya.modelgateway.OpenRouterEndpoint
 import io.github.zvensmoluya.modelgateway.catalog.ModelCatalog
 import io.github.zvensmoluya.modelgateway.catalog.ModelDescriptor
 import kotlinx.coroutines.flow.Flow
@@ -63,9 +64,66 @@ class ConnectionRepositoryTest {
         )
 
         assertEquals("", stored.selectedModel)
+        assertTrue(stored.commonModels.isEmpty())
         assertEquals(AuthScheme.NONE, stored.authScheme)
         assertEquals(CredentialStatus.NOT_REQUIRED, repository.credentialStatus(stored))
         assertEquals(stored, stateStore.value.connections.single())
+    }
+
+    @Test
+    fun `selecting a model keeps stable per-connection order and restores its own settings`() = runBlocking {
+        val store = FakeConnectionStateStore()
+        val repo = repository(store, FakeCredentialStore())
+        val template = ConnectionTemplates.openRouter
+        val draft = ConnectionDraft(
+            "router", "Router", template.id, template.protocol, address(template), "model-a",
+            contextTokenLimitOverride = "8192",
+        )
+        val connection = repo.save(draft, "fixture", false)
+        val endpoint = OpenRouterEndpoint("vendor", "Vendor", maxCompletionTokens = 1234)
+        repo.selectOpenRouterEndpoint(connection.id, "model-a", endpoint)
+        repo.selectModel(connection.id, " model-b ")
+        assertEquals(connection.id, store.value.recentConnectionId)
+        assertEquals(ModelTokenLimits(), repo.requireConnection(connection.id).effectiveTokenLimits())
+        repo.addCommonModel(connection.id, "model-c")
+        repo.addCommonModel(connection.id, "model-c")
+        assertEquals("model-b", repo.requireConnection(connection.id).selectedModel)
+        repo.selectModel(connection.id, "model-a")
+        val restored = repo.requireConnection(connection.id)
+        assertEquals(listOf("model-a", "model-b", "model-c"), restored.commonModels)
+        assertEquals(ModelTokenLimits(8192, 1234), restored.effectiveTokenLimits())
+        assertEquals(endpoint, restored.openRouterEndpoints["model-a"])
+        assertEquals(connection.credentialRef, restored.credentialRef)
+        assertEquals(restored.commonModels, repo.save(draft.copy(name = "Renamed"), "", false).commonModels)
+    }
+
+    @Test
+    fun `starring never steals the active model and removing a shortcut leaves settings intact`() = runBlocking {
+        val store = FakeConnectionStateStore()
+        val repo = repository(store, FakeCredentialStore())
+        val template = ConnectionTemplates.openAiResponses
+        val draft = ConnectionDraft("z", "Z", template.id, template.protocol, address(template), "same",
+            outputTokenLimitOverride = "500")
+        repo.save(draft, "", false)
+        repo.save(draft.copy(id = "a", name = "A", selectedModel = "", outputTokenLimitOverride = ""), "", false)
+        assertTrue(runCatching { repo.removeCommonModel("z", "same") }.exceptionOrNull() is GatewayException.Configuration)
+        repo.addCommonModel("a", "same")
+        assertEquals("same", repo.requireConnection("a").selectedModel)
+        assertEquals("z", store.value.recentConnectionId)
+        repo.addCommonModel("z", "other")
+        repo.selectModel("a", "same")
+        assertEquals("a", store.value.recentConnectionId)
+        assertTrue(runCatching { repo.removeCommonModel("a", "same") }.exceptionOrNull() is GatewayException.Configuration)
+        repo.removeCommonModel("z", "same")
+        assertEquals("other", repo.requireConnection("z").selectedModel)
+        assertEquals(listOf("same"), repo.requireConnection("a").commonModels)
+        repo.removeCommonModel("z", "other")
+        assertEquals("", repo.requireConnection("z").selectedModel)
+        assertTrue(repo.requireConnection("z").commonModels.isEmpty())
+        repo.selectModel("z", "same")
+        assertEquals(500L, repo.requireConnection("z").effectiveTokenLimits().outputTokens)
+        assertTrue(runCatching { repo.selectModel("missing", "same") }.exceptionOrNull() is GatewayException.Configuration)
+        assertEquals("z", store.value.recentConnectionId)
     }
 
     @Test

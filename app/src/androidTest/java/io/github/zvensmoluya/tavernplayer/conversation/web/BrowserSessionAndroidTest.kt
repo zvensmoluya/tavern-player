@@ -278,7 +278,7 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
         val saved = AtomicReference<String>()
         compose.setContent {
             ChatScreen(state, ChatScreenActions(updateInput = {}, send = {}, cancel = {}, retry = {},
-                selectConnection = {}, reset = {}, openModels = {}, editMessage = { id, text, mode ->
+                selectModel = { _, _ -> }, reset = {}, openModels = {}, editMessage = { id, text, mode ->
                     assertEquals(message.id, id)
                     assertEquals(MessageEditMode.TEXT_ONLY, mode)
                     saved.set(text)
@@ -333,7 +333,7 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
                 messages = listOf(ChatMessageState(message)), browserSnapshot = BrowserConversation.snapshot(chat))
             TavernPlayerTheme {
                 ChatScreen(state, ChatScreenActions(updateInput = { record.value = record.value.withDraft(it) },
-                    send = {}, cancel = {}, retry = {}, selectConnection = {}, reset = {}, openModels = {},
+                    send = {}, cancel = {}, retry = {}, selectModel = { _, _ -> }, reset = {}, openModels = {},
                     back = { fail("全屏书写应先收起，不应离开对话") }),
                     browserEnvironment = graph.browserEnvironment, startAtOpening = true)
             }
@@ -396,7 +396,7 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
         var prompt = "精简文字"
         val requests = mutableListOf<List<String>>()
         compose.setContent {
-            ChatScreen(state, ChatScreenActions({}, {}, {}, {}, {}, {}, {},
+            ChatScreen(state, ChatScreenActions({}, {}, {}, {}, { _, _ -> }, {}, {},
                 readRewritePrompt = { prompt },
                 rewrite = { id, text, extra -> requests.add(listOf(id, text, extra)) }),
                 browserEnvironment = graph.browserEnvironment)
@@ -448,7 +448,7 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
                         val variant = MessageVariant("variant", message, turnGuidance = state.turnGuidance)
                         val turn = ConversationTurn("turn", message.role, listOf(variant))
                         record.value = chat.copy(turns = listOf(turn)).withDraft("", "")
-                    }, cancel = {}, retry = {}, selectConnection = {}, reset = {}, openModels = {}),
+                    }, cancel = {}, retry = {}, selectModel = { _, _ -> }, reset = {}, openModels = {}),
                     browserEnvironment = graph.browserEnvironment)
             }
         }
@@ -486,7 +486,7 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
         val cancelled = kotlinx.coroutines.CompletableDeferred<Unit>()
         compose.setContent {
             ChatScreen(state, ChatScreenActions(updateInput = {}, send = {}, cancel = {}, retry = {},
-                selectConnection = {}, reset = {}, openModels = {}),
+                selectModel = { _, _ -> }, reset = {}, openModels = {}),
                 browserEnvironment = graph.browserEnvironment,
                 browserInvoke = { _, _, method, _ ->
                     check(method == "resources.reprepare")

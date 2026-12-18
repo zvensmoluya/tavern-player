@@ -1,6 +1,7 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
 import io.github.zvensmoluya.tavernplayer.connections.activeConnectionId
+import io.github.zvensmoluya.tavernplayer.connections.modelDisplayName
 import io.github.zvensmoluya.tavernplayer.connections.credentialFailureText
 import io.github.zvensmoluya.tavernplayer.conversation.mvu.MvuMessageResult
 import io.github.zvensmoluya.tavernplayer.conversation.mvu.MvuConversationRuntime
@@ -112,6 +113,8 @@ data class ChatUiState(
     val input: String = "",
     val readyConnections: List<StoredConnection> = emptyList(),
     val selectedConnectionId: String? = null,
+    val switchingModel: Boolean = false,
+    val streamingModelName: String? = null,
     val activePresetId: String = "",
     val activePresetName: String = "",
     val loadingConnections: Boolean = true,
@@ -135,7 +138,7 @@ data class ChatUiState(
 ) {
     val running: Boolean get() = !browserOperationRunning && generationPhase != GenerationPhase.IDLE
     val browserGenerating: Boolean get() = browserOperationRunning && generationPhase != GenerationPhase.IDLE
-    val busy: Boolean get() = generationPhase != GenerationPhase.IDLE || storageFailed || editingMessage || worldBookSaving || loadingConversation || browserOperationRunning
+    val busy: Boolean get() = switchingModel || generationPhase != GenerationPhase.IDLE || storageFailed || editingMessage || worldBookSaving || loadingConversation || browserOperationRunning
     internal val eraScriptId: String? get() = browserSnapshot["era146ScriptId"]?.jsonPrimitive?.contentOrNull
     val canLeave: Boolean get() = !storageFailed && !editingMessage && !worldBookSaving && !loadingConversation && !browserOperationRunning
     val canDraft: Boolean get() = canLeave && !preparingTurn
@@ -252,8 +255,7 @@ class ConversationSession(
                 val ready = gatewayState.connections.filter { connection ->
                     connection.selectedModel.isNotBlank() && repository.credentialStatus(connection) in READY_STATUSES
                 }.sortedBy { it.name.lowercase() }
-                val current = _uiState.value.selectedConnectionId
-                val selected = activeConnectionId(ready, gatewayState.recentConnectionId, current)
+                val selected = activeConnectionId(ready, gatewayState.recentConnectionId)
                 _uiState.update {
                     it.copy(readyConnections = ready, selectedConnectionId = selected, loadingConnections = false)
                 }
@@ -429,7 +431,7 @@ class ConversationSession(
                 storageFailure != null -> ReplyResult.FAILED
                 else -> replyResult
             })
-            _uiState.update { it.copy(generationPhase = GenerationPhase.IDLE, preparingTurn = false,
+            _uiState.update { it.copy(generationPhase = GenerationPhase.IDLE, preparingTurn = false, streamingModelName = null,
                 browserOperationRunning = false, toolProgress = null) }
         }
     }
@@ -1097,13 +1099,28 @@ class ConversationSession(
         return text.toString()
     }
 
-    fun selectConnection(connectionId: String) {
+    fun selectModel(connectionId: String, modelId: String) {
         val state = _uiState.value
-        if (state.busy || state.readyConnections.none { it.id == connectionId }) return
+        if (state.busy || state.readyConnections.none { it.id == connectionId && modelId in it.commonModels }) return
+        if (state.selectedConnectionId == connectionId && state.selectedConnection?.selectedModel == modelId) return
+        _uiState.update { it.copy(switchingModel = true) }
         scope.launch {
-            runCatching { repository.activate(connectionId) }
-                .onSuccess { _uiState.update { it.copy(selectedConnectionId = connectionId, message = null) } }
-                .onFailure { error -> _uiState.update { it.copy(message = error.userMessage()) } }
+            try {
+                repository.selectModel(connectionId, modelId)
+                // DataStore can publish the committed pair after the next tap on Send.
+                _uiState.update { current ->
+                    current.copy(
+                        readyConnections = current.readyConnections.map {
+                            if (it.id == connectionId) it.copy(selectedModel = modelId) else it
+                        },
+                        selectedConnectionId = connectionId, switchingModel = false, message = null,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update { it.copy(switchingModel = false, message = error.userMessage()) }
+            }
         }
     }
 
@@ -1366,6 +1383,7 @@ class ConversationSession(
         displayCache[assistantMessage.id] = ""
         displayReasoningCache[assistantMessage.id] = emptyList()
         syncRecord(
+            streamingModelName = connection.modelDisplayName(),
             retryAvailable = false,
             message = null,
             trace = GenerationTraceState(
@@ -1837,6 +1855,7 @@ class ConversationSession(
         retryAvailable: Boolean = _uiState.value.retryAvailable,
         message: String? = _uiState.value.message,
         trace: GenerationTraceState? = _uiState.value.lastTrace,
+        streamingModelName: String? = _uiState.value.streamingModelName,
     ) {
         if (deferPublication) return
         val current = _uiState.value
@@ -1852,6 +1871,7 @@ class ConversationSession(
             displayContents = displayCache,
             displayReasoning = displayReasoningCache,
         ).copy(readOnlyReason = current.readOnlyReason, loadingConversation = current.loadingConversation,
+            switchingModel = current.switchingModel, streamingModelName = streamingModelName,
             worldBookSaving = current.worldBookSaving, worldBookMessage = current.worldBookMessage,
             generationPhase = current.generationPhase, editingMessage = current.editingMessage,
             preparingTurn = current.preparingTurn, presetSaving = presetSaving,

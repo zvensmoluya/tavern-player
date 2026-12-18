@@ -279,6 +279,36 @@ test('prose and reasoning updates keep the mounted author page, its input and it
   } finally { await browser.close(); }
 });
 
+test('only the trusted shell shows the model while a reply streams', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const reply = message('A', 0, { status: 'STREAMING' });
+    const { page } = await open(browser, { width: 360, height: 700 }, [reply]);
+    const status = page.locator('article .status');
+    assert.equal(await status.textContent(), '正在生成…');
+    const session = page.frame({ name: 'player_author_session' });
+    await session.evaluate(() => {
+      window.received = [];
+      window.addEventListener('message', event => window.received.push(event.data));
+    });
+    const model = 'Sample <img src="not-an-image"> ' + 'X'.repeat(100);
+    const update = messages => page.evaluate(data => Player.receive(data), {
+      type: 'delta', epoch, changes: {}, messages, flags: { busy: true, running: true, streamingModelName: model },
+    });
+    await update([]);
+    await status.locator('.streaming-model').waitFor();
+    assert.equal(await status.textContent(), '正在生成… · ' + model);
+    assert.equal(await status.locator('img').count(), 0);
+    assert.equal(await status.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'), true);
+    await update([{ ...reply, status: 'CANCELLED' }]);
+    await page.waitForFunction(() => document.querySelector('article .status')?.textContent === '已停止');
+    await update([{ ...reply, status: 'COMPLETE' }]);
+    await status.waitFor({ state: 'detached' });
+    await session.waitForFunction(() => window.received.some(p => p.type === 'delta' && p.messages[0]?.status === 'COMPLETE'));
+    assert.doesNotMatch(await session.evaluate(() => JSON.stringify(window.received)), /streamingModelName|Sample/);
+  } finally { await browser.close(); }
+});
+
 test('status text and the page placeholder follow the message status independently', async () => {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {

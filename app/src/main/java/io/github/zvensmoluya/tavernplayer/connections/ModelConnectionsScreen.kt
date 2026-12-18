@@ -31,6 +31,8 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,7 +82,8 @@ fun ModelConnectionsRoute(
         actions = ConnectionScreenActions(
             add = viewModel::startNew,
             edit = viewModel::edit,
-            use = viewModel::useConnection,
+            use = viewModel::useModel,
+            setCommon = viewModel::setCommonModel,
             closeEditor = viewModel::closeEditor,
             delete = viewModel::delete,
             chooseProtocol = viewModel::chooseProtocol,
@@ -110,8 +113,9 @@ data class ConnectionScreenActions(
     val loadKeyUsage: suspend (String) -> OpenRouterKeyUsage,
     val loadProviders: suspend (StoredConnection) -> List<OpenRouterEndpoint>,
     val selectProvider: suspend (StoredConnection, OpenRouterEndpoint?) -> Unit,
-    val edit: (String) -> Unit,
-    val use: (String) -> Unit,
+    val edit: (connectionId: String, catalog: Boolean) -> Unit,
+    val use: (connectionId: String, modelId: String) -> Unit,
+    val setCommon: (connectionId: String, modelId: String, common: Boolean) -> Unit,
     val closeEditor: () -> Unit,
     val delete: (String) -> Unit,
     val chooseProtocol: (String) -> Unit,
@@ -142,7 +146,10 @@ fun ModelConnectionsScreen(
         ConnectionList(state, actions, onBackToChat)
     } else key(editor.draft.id) {
         ConnectionEditor(
-            editor = editor,
+            editor = if (editor.page == ConnectionPage.MODELS) editor.copy(
+                saving = editor.saving || state.updatingModels,
+                message = editor.message ?: state.modelUpdateError,
+            ) else editor,
             stored = state.connections.firstOrNull { it.id == editor.draft.id },
             active = state.activeId == editor.draft.id,
             probe = state.probe,
@@ -190,49 +197,53 @@ private fun ConnectionList(
             }
 
             else -> LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize().padding(padding).selectableGroup().testTag("connectionList"),
                 contentPadding = PaddingValues(horizontal = 24.dp),
             ) {
-                state.activationError?.let { item { StatusText(it, error = true) } }
-                items(state.connections, key = StoredConnection::id) { connection ->
+                state.modelUpdateError?.let { item { StatusText(it, error = true) } }
+                state.connections.forEach { connection ->
                     val status = state.credentialStatuses[connection.id]
-                    val host = addressHost(connection.streamEndpoint)
-                    val description = listOf(connection.name, host).distinct().filter(String::isNotBlank).joinToString(" · ")
                     val issue = connectionIssue(status, connection.selectedModel)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { actions.edit(connection.id) }
-                            .padding(vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(
-                                connection.selectedModel.ifBlank { "选择模型" },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            issue?.let {
-                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                        if (connection.id == state.activeId) {
-                            Text("✓ 当前使用", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        } else if (issue == null) {
-                            TextButton(onClick = { actions.use(connection.id) }, enabled = state.activatingId == null,
-                                modifier = Modifier.testTag("use-${connection.id}")) { Text("使用") }
-                        }
-                        PlayerIcon(PlayerSymbol.CHEVRON, modifier = Modifier.size(16.dp))
+                    item("header-${connection.id}") {
+                        ConnectionHeader(connection, issue) { actions.edit(connection.id, false) }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    items(connection.commonModels, key = { "model-${connection.id}-$it" }) { modelId ->
+                        val selected = connection.id == state.activeId && connection.selectedModel == modelId
+                        Row(
+                            Modifier.fillMaxWidth().testTag("use-${connection.id}-$modelId")
+                                .selectable(selected, enabled = issue == null && !state.updatingModels, role = Role.RadioButton) {
+                                    if (!selected) actions.use(connection.id, modelId)
+                                }.heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                                val name = connection.modelDisplayName(modelId)
+                                Text(
+                                    name, style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = when {
+                                        issue != null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        selected -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                                if (name != modelId) Text(modelId, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            CommonModelAction(connection, modelId, selected, !state.updatingModels, actions)
+                        }
+                    }
+                    item("add-${connection.id}") {
+                        TextButton(
+                            onClick = { actions.edit(connection.id, true) },
+                            modifier = Modifier.testTag("addModel-${connection.id}"),
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            PlayerIcon(PlayerSymbol.ADD, modifier = Modifier.size(18.dp))
+                            Text("添加模型", Modifier.padding(start = 4.dp))
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                 }
             }
         }
@@ -248,6 +259,55 @@ private fun ConnectionList(
                 choosingConnection = false
                 actions.add(ConnectionTemplates.openAiResponses)
             })
+        }
+    }
+}
+
+@Composable
+private fun ConnectionHeader(connection: StoredConnection, issue: String?, onEdit: () -> Unit) {
+    val host = addressHost(connection.streamEndpoint)
+    Row(
+        Modifier.fillMaxWidth().testTag("edit-${connection.id}").clickable(role = Role.Button, onClick = onEdit)
+            .padding(top = 16.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(connection.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (host.isNotBlank() && host != connection.name) {
+                Text(host, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (issue != null) Text(issue, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        Text("管理连接", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        PlayerIcon(PlayerSymbol.CHEVRON, modifier = Modifier.size(16.dp))
+    }
+}
+
+@Composable
+private fun CommonModelAction(
+    connection: StoredConnection,
+    modelId: String,
+    selected: Boolean,
+    enabled: Boolean,
+    actions: ConnectionScreenActions,
+) {
+    if (selected) {
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            PlayerIcon(PlayerSymbol.CHECK, "当前使用")
+        }
+    } else {
+        val common = modelId in connection.commonModels
+        val label = if (common) "移出常用" else "加入常用"
+        IconButton(
+            onClick = { actions.setCommon(connection.id, modelId, !common) },
+            enabled = enabled,
+            modifier = Modifier.testTag("common-${connection.id}-$modelId")
+                .semantics { contentDescription = "$label · $modelId" },
+        ) {
+            Text(if (common) "★" else "☆", style = MaterialTheme.typography.titleLarge)
         }
     }
 }
@@ -272,7 +332,7 @@ private fun ConnectionEditor(
     var confirmLeave by remember { mutableStateOf(false) }
 
     fun leave() {
-        if (page == ConnectionPage.CREATE || detail) actions.closeEditor()
+        if (page == ConnectionPage.CREATE || detail || editor.catalogFromList) actions.closeEditor()
         else actions.showPage(ConnectionPage.DETAIL)
     }
     fun back() {
@@ -292,7 +352,7 @@ private fun ConnectionEditor(
                         ConnectionPage.KEY_USAGE -> "OpenRouter 用量"
                         ConnectionPage.PROVIDERS -> "选择服务商"
                         ConnectionPage.ADDRESS -> "地址与请求格式"
-                        ConnectionPage.MODELS -> "选择模型"
+                        ConnectionPage.MODELS -> if (editor.catalogFromList) "添加模型 · ${editor.draft.name}" else "选择模型"
                         else -> stored?.name.orEmpty()
                     }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
                 },
@@ -320,7 +380,7 @@ private fun ConnectionEditor(
             )
         },
     ) { padding ->
-        if (page == ConnectionPage.MODELS) {
+        if (page == ConnectionPage.MODELS && stored != null) {
             ModelCatalogPage(Modifier.fillMaxSize().padding(padding), stored, editor, ready, active, actions)
         } else if (page == ConnectionPage.PROVIDERS && stored?.isOpenRouter == true) {
             OpenRouterProvidersPage(stored, actions, Modifier.fillMaxSize().padding(padding))
@@ -377,7 +437,10 @@ private fun ConnectionEditor(
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(editor.selectionNotice ?: if (active) "当前使用" else "聊天模型", style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.primary)
-                                    Text(stored.selectedModel.ifBlank { "选择模型" }, style = MaterialTheme.typography.titleLarge)
+                                    val name = stored.modelDisplayName()
+                                    Text(name.ifBlank { "选择模型" }, style = MaterialTheme.typography.titleLarge)
+                                    if (name != stored.selectedModel) Text(stored.selectedModel, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Text(if (stored.selectedModel.isBlank()) "选择" else "更换模型", style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary)
@@ -615,7 +678,7 @@ private fun StatusText(value: String, error: Boolean) {
 @Composable
 private fun ModelCatalogPage(
     modifier: Modifier,
-    stored: StoredConnection?,
+    stored: StoredConnection,
     editor: ConnectionEditorState,
     ready: Boolean,
     active: Boolean,
@@ -624,12 +687,10 @@ private fun ModelCatalogPage(
     var search by rememberSaveable { mutableStateOf("") }
     var manual by rememberSaveable { mutableStateOf(false) }
     var modelId by rememberSaveable { mutableStateOf("") }
-    val catalog = stored?.modelCache?.models.orEmpty()
-    val selectedId = stored?.selectedModel.orEmpty()
-    val models = remember(catalog, selectedId) {
-        if (selectedId.isNotBlank() && catalog.none { it.id == selectedId }) {
-            listOf(StoredModel(id = selectedId)) + catalog
-        } else catalog
+    val catalog = stored.modelCache.models
+    val models = remember(catalog, stored.commonModels) {
+        val catalogIds = catalog.mapTo(mutableSetOf(), StoredModel::id)
+        stored.commonModels.filterNot { it in catalogIds }.map { StoredModel(id = it) } + catalog
     }
     val matches = remember(models, search) {
         val needle = search.trim()
@@ -643,6 +704,8 @@ private fun ModelCatalogPage(
             }
             TextButton(onClick = { modelId = search.trim(); manual = true }, enabled = !editor.saving) { Text("输入模型 ID") }
         }
+        Text("选用模型会自动加入常用。点星标可加入或移出常用。", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         editor.modelMessage?.let { StatusText("获取模型列表失败 · $it", error = true) }
         if (!manual) editor.message?.let { StatusText(it, error = true) }
         LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("catalogModels")) {
@@ -651,7 +714,7 @@ private fun ModelCatalogPage(
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(matches, key = StoredModel::id) { model ->
-                val selected = model.id == stored?.selectedModel
+                val selected = active && model.id == stored.selectedModel
                 Row(Modifier.fillMaxWidth().selectable(selected, enabled = !editor.saving, role = Role.RadioButton) {
                     actions.selectModel(model.id)
                 }.heightIn(min = 60.dp).padding(vertical = 8.dp),
@@ -660,11 +723,9 @@ private fun ModelCatalogPage(
                         Text(model.name ?: model.id, style = MaterialTheme.typography.bodyLarge)
                         if (model.name != null && model.name != model.id) Text(model.id,
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (stored?.isOpenRouter == true) OpenRouterModelSummary(model)
+                        if (stored.isOpenRouter) OpenRouterModelSummary(model)
                     }
-                    Text(if (selected && active) "当前使用" else "选用",
-                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    if (selected) PlayerIcon(PlayerSymbol.CHECK)
+                    CommonModelAction(stored, model.id, selected, !editor.saving, actions)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }

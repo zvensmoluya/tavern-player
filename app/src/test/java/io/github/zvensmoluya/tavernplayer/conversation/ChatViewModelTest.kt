@@ -12,6 +12,7 @@ import io.github.zvensmoluya.tavernplayer.connections.GatewayAppState
 import io.github.zvensmoluya.tavernplayer.connections.ModelCache
 import io.github.zvensmoluya.tavernplayer.connections.ModelTokenLimits
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
+import io.github.zvensmoluya.tavernplayer.connections.StoredModel
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
@@ -62,6 +63,42 @@ class ChatViewModelTest {
     val mainDispatcherRule = MainDispatcherRule()
 
     private val roll = GeneratedToolCall("call-1", "player_roll_dice", """{"sides":6,"count":2}""")
+
+    @Test fun `switching a common model persists the choice and pins its display name for this reply`() = runTest {
+        val connections = repository(connection().copy(
+            commonModels = listOf("model", "other"),
+            modelCache = ModelCache(listOf(StoredModel("other", name = "Other model"))),
+        ))
+        val finish = CompletableDeferred<Unit>()
+        val requests = mutableListOf<String>()
+        val vm = ChatViewModel(
+            repository = connections, compiler = PromptCompiler(), presetSource = FixedPresetSource(),
+            projectionDispatcher = mainDispatcherRule.dispatcher,
+            generator = FakeGenerator { connection, _ -> flow {
+                requests += connection.selectedModel
+                finish.await()
+                emit(GenerationEvent.TextDelta("Hello"))
+                emit(GenerationEvent.Finished("stop"))
+            } },
+        )
+        try {
+            vm.updateInput("草稿")
+            vm.selectModel("connection", "unknown")
+            assertEquals("model", vm.uiState.value.selectedConnection?.selectedModel)
+            vm.selectModel("connection", "other")
+            assertEquals("other", connections.requireConnection("connection").selectedModel)
+            vm.send()
+            assertEquals(listOf("other"), requests)
+            assertEquals("Other model", vm.uiState.value.streamingModelName)
+            vm.selectModel("connection", "model")
+            assertEquals("other", vm.uiState.value.selectedConnection?.selectedModel)
+            connections.selectModel("connection", "model")
+            assertEquals("Other model", vm.uiState.value.streamingModelName)
+            finish.complete(Unit)
+            assertNull(vm.uiState.value.streamingModelName)
+            assertEquals("other", vm.uiState.value.messages.last().metadata?.model)
+        } finally { androidx.lifecycle.ViewModelStore().apply { put("test", vm); clear() } }
+    }
 
     @Test fun `a dice reply saves two requests as one candidate without replay on reopen or fork`() = runTest {
         val root = Files.createTempDirectory("dice-reply").toFile()

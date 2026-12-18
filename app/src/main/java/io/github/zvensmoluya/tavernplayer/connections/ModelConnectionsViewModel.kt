@@ -23,6 +23,7 @@ data class ConnectionEditorState(
     val initialDraft: ConnectionDraft = draft,
     val credentialInput: String = "",
     val page: ConnectionPage = ConnectionPage.DETAIL,
+    val catalogFromList: Boolean = false,
     val credentialStatus: CredentialStatus = CredentialStatus.MISSING,
     val confirmCredentialReuse: Boolean = false,
     val saving: Boolean = false,
@@ -47,8 +48,8 @@ data class ProbeUiState(
 data class ConnectionsUiState(
     val connections: List<StoredConnection> = emptyList(),
     val activeId: String? = null,
-    val activatingId: String? = null,
-    val activationError: String? = null,
+    val updatingModels: Boolean = false,
+    val modelUpdateError: String? = null,
     val credentialStatuses: Map<String, CredentialStatus> = emptyMap(),
     val editor: ConnectionEditorState? = null,
     val probe: ProbeUiState = ProbeUiState(),
@@ -75,14 +76,18 @@ class ModelConnectionsViewModel(
                     val editingId = current.editor?.draft?.id
                     val refreshedEditor = editingId?.let { id ->
                         state.connections.firstOrNull { it.id == id }?.let { stored ->
-                            current.editor.copy(
+                            val editor = current.editor
+                            val draft = if (editor.page == ConnectionPage.MODELS) stored.toDraft() else null
+                            editor.copy(
+                                draft = draft ?: editor.draft,
+                                initialDraft = draft ?: editor.initialDraft,
                                 credentialStatus = statuses[stored.id] ?: CredentialStatus.MISSING,
                             )
                         }
                     } ?: current.editor
                     current.copy(
                         connections = sorted,
-                        activeId = activeConnectionId(ready, state.recentConnectionId, current.activeId),
+                        activeId = activeConnectionId(ready, state.recentConnectionId),
                         credentialStatuses = statuses,
                         editor = refreshedEditor,
                         loading = false,
@@ -92,21 +97,29 @@ class ModelConnectionsViewModel(
         }
     }
 
-    fun useConnection(id: String) {
-        if (_uiState.value.activatingId != null) return
-        _uiState.update { it.copy(activatingId = id, activationError = null) }
+    fun useModel(id: String, modelId: String) = updateModels {
+        repository.ensureReady(repository.requireConnection(id))
+        repository.selectModel(id, modelId)
+    }
+
+    fun setCommonModel(id: String, modelId: String, common: Boolean) = updateModels {
+        if (!common && _uiState.value.editor?.draft?.selectedModel == modelId) cancelProbe()
+        if (common) repository.addCommonModel(id, modelId)
+        else repository.removeCommonModel(id, modelId)
+    }
+
+    private fun updateModels(action: suspend () -> Unit) {
+        if (_uiState.value.updatingModels || _uiState.value.editor?.saving == true) return
+        _uiState.update { it.copy(updatingModels = true, modelUpdateError = null) }
         viewModelScope.launch {
             try {
-                val connection = repository.requireConnection(id)
-                repository.ensureReady(connection)
-                if (connection.selectedModel.isBlank()) throw GatewayException.Configuration("A model is required")
-                repository.activate(id)
+                action()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                _uiState.update { it.copy(activationError = error.userMessage()) }
+                _uiState.update { it.copy(modelUpdateError = error.userMessage()) }
             } finally {
-                _uiState.update { it.copy(activatingId = null) }
+                _uiState.update { it.copy(updatingModels = false) }
             }
         }
     }
@@ -136,7 +149,7 @@ class ModelConnectionsViewModel(
         }
     }
 
-    fun edit(connectionId: String) {
+    fun edit(connectionId: String, catalog: Boolean) {
         cancelProbe()
         cancelModelDiscovery()
         val connection = _uiState.value.connections.firstOrNull { it.id == connectionId } ?: return
@@ -144,8 +157,11 @@ class ModelConnectionsViewModel(
             it.copy(
                 editor = ConnectionEditorState(
                     draft = connection.toDraft(),
+                    page = if (catalog) ConnectionPage.MODELS else ConnectionPage.DETAIL,
+                    catalogFromList = catalog,
                     credentialStatus = it.credentialStatuses[connection.id] ?: CredentialStatus.MISSING,
                 ),
+                modelUpdateError = null,
                 probe = ProbeUiState(),
             )
         }
@@ -163,7 +179,7 @@ class ModelConnectionsViewModel(
     fun closeEditor() {
         cancelProbe()
         cancelModelDiscovery()
-        _uiState.update { it.copy(editor = null, probe = ProbeUiState()) }
+        _uiState.update { it.copy(editor = null, probe = ProbeUiState(), modelUpdateError = null) }
     }
 
     fun chooseProtocol(templateId: String) {
@@ -200,7 +216,7 @@ class ModelConnectionsViewModel(
 
     private fun persist(modelId: String?) {
         val editor = _uiState.value.editor ?: return
-        if (editor.saving || editor.page == ConnectionPage.DETAIL) return
+        if (editor.saving || _uiState.value.updatingModels || editor.page == ConnectionPage.DETAIL) return
         if (editor.page == ConnectionPage.MODELS && modelId.isNullOrBlank()) return
         cancelProbe()
         cancelModelDiscovery()
@@ -254,7 +270,8 @@ class ModelConnectionsViewModel(
                             if (status in readyCredentialStatuses) "✓ 已选用" else "已选择，请先配置连接"
                         },
                     )
-                    state.copy(editor = editorAfterSave,
+                    state.copy(editor = editorAfterSave.takeUnless { editor.catalogFromList },
+                        modelUpdateError = null,
                         activeId = if (modelId != null && status in readyCredentialStatuses) stored.id else state.activeId,
                         credentialStatuses = state.credentialStatuses + (stored.id to status),
                         connections = (state.connections.filterNot { it.id == stored.id } + stored).sortedBy { it.name.lowercase() })
@@ -461,6 +478,7 @@ internal fun Throwable.userMessage(): String = when (this) {
     is GatewayException.Network -> "无法连接到模型服务"
     is GatewayException.Security -> "API 地址未获授权"
     is GatewayException.Configuration -> when {
+        message == "Cannot remove active model" -> "请先切换模型，再移除当前模型"
         message == "Connection changed during save" -> "连接已更改，请返回详情后重试"
         message.orEmpty().startsWith("User-Agent") -> "请求标识只能包含可打印的 ASCII 字符"
         message.orEmpty().contains("token limit", ignoreCase = true) -> "Token 上限必须是正整数"

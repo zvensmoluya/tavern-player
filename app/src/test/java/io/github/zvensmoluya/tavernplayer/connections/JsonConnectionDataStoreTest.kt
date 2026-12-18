@@ -50,6 +50,29 @@ class JsonConnectionDataStoreTest {
         assertEquals("https://gateway.example.test/v1/models", connection.catalogEndpoint)
         assertEquals(AuthScheme.BEARER, connection.authScheme)
         assertEquals(setOf("https://gateway.example.test:443"), connection.approvedOrigins)
+        assertEquals(listOf("model-a"), connection.commonModels)
+    }
+
+    @Test
+    fun `common models preserve order and always include the selected model`() {
+        val decoded = JsonConnectionDataStore.decodeState(
+            """
+            {
+              "schemaVersion": 2,
+              "connections": [{
+                "id": "one",
+                "name": "Chat",
+                "templateId": "openai-responses",
+                "protocol": "OPENAI_RESPONSES",
+                "streamEndpoint": "https://gateway.example.test/v1/responses",
+                "selectedModel": "model-c",
+                "commonModels": ["model-b", " model-a ", "model-b", "", null, {}]
+              }]
+            }
+            """.trimIndent(),
+        )
+        assertEquals(listOf("model-b", "model-a", "model-c"), decoded.connections.single().commonModels)
+        assertEquals(decoded, JsonConnectionDataStore.decodeState(JsonConnectionDataStore.encodeState(decoded)))
     }
 
     @Test
@@ -73,6 +96,7 @@ class JsonConnectionDataStoreTest {
                 credentialRef = "credential_one",
                 approvedOrigins = setOf("https://api.openai.com:443"),
                 selectedModel = "chat-model",
+                commonModels = listOf("model-b", "chat-model", "model-a"),
                 modelTokenLimitOverrides = mapOf(
                     "chat-model" to ModelTokenLimits(contextTokens = 128_000, outputTokens = 16_384),
                 ),

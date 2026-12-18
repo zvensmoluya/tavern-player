@@ -166,6 +166,7 @@ World Book 的 sticky / cooldown 状态以 `bookId:entryId` 保存；delay 根�
 - 已映射的 OpenAI 模型使用 JTokkit 的 r50k / p50k / cl100k / o200k 编码与消息 framing；
 - 未知或自定义 endpoint 使用带消息开销的保守 UTF-8 估算；
 - 当前模型的用户覆盖和模型目录提供明确声明的上限，并不代表已经过 Provider 实测验证：存在时会约束 Preset 声明的 context / output 预算；
+- 连接存储在原有 JSON 结构中增加可选的 `commonModels`，按添加顺序保存模型 ID。旧连接读取时自动纳入 `selectedModel`。一次切换同时更新该连接的 `selectedModel` 和全局 `recentConnectionId`，聊天与管理页共用同一选择。移出常用保留按模型 ID 设置的服务商和 token 上限。请求开始时捕获连接，生成状态沿用该次请求的模型目录名，缺失时用模型 ID。
 - 模型连接与目录未声明上限时，context / output 直接采用 Preset 声明并标记为未验证，不再按模型名称猜测能力；Preset 也没有声明 context 时不设置本地上下文上限，由 Provider 判定请求是否超限。output 受明确的本轮 context 约束；未知 context 不产生额外约束。此规则同时用于普通聊天和原生动作辅助生成。
 - context 未声明时，`maxContext` / `maxPrompt` 宏返回空值；世界书不套用依赖 context 的百分比预算，但仍遵守世界书显式 token budget。Token 计数继续记录，未知容量不触发本地裁剪。
 

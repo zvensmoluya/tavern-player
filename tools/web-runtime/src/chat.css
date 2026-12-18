@@ -28,6 +28,8 @@ button, #messages > article > header, #actions, #notice, #toast, .status, .runti
   font-family: system-ui, sans-serif;
 }
 #messages > article[data-role="assistant"] > header .message-byline { color: var(--accent); }
+.status:has(.streaming-model) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.streaming-model { opacity: .85; }
 #actions { align-items: center; }
 .reply-actions { display: flex; gap: 8px; }
 #messages > article { margin: 0 0 20px; }

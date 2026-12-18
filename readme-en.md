@@ -64,6 +64,8 @@ The experimental app uses a separate application ID and a debug signing key. It 
 
 Your default identity, global world books, and imported presets are optional. To build the app from source, see [Development and verification](#development-and-verification).
 
+To keep several models handy, open **模型**, tap **添加模型** under a connection, and star the models you use. In chat, open **更多 → 模型** and pick a model under its connection. All conversations share one selection for new replies, regenerations, and rewrites. The model name appears beside **正在生成…** while the reply is in progress.
+
 Once your draft reaches three lines, you can expand it to full screen. Tap **提示** to add writing guidance for just this reply, such as “Slow down and describe the surroundings.” Guidance requires a message. You can expand it under the sent message to read it again. Retrying or regenerating the same reply reuses the guidance. Later turns and conversation exports omit it.
 
 Tap **重写** under the latest reply to revise the selected version using the current model, preset, and world books. You can add a one-time request such as “Keep the dialogue and trim the scenery.” Switch between versions to compare them. Edit or reset the shared rewrite prompt under **我的 → 重写提示词**.

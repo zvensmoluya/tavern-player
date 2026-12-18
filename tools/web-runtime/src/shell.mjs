@@ -393,7 +393,28 @@ function guidanceDetails(value) {
   details.append(summary, text);
   return details;
 }
-async function renderRow(row, message, guidance) {
+function renderStatus(row, message, model) {
+  const text = message.status === 'COMPLETE' ? null :
+    message.status === 'PARTIAL' ? message.replyNotice || '回复可能不完整' : statusLabels[message.status] ?? '';
+  if (row.statusText === text && row.streamingModel === model) return;
+  row.statusText = text;
+  row.streamingModel = model;
+  if (text === null) {
+    row.status?.remove();
+    row.status = null;
+    return;
+  }
+  row.status ??= document.createElement('p');
+  row.status.className = 'status';
+  row.status.textContent = text;
+  if (model) {
+    const name = document.createElement('span');
+    name.className = 'streaming-model';
+    name.textContent = ' · ' + model;
+    row.status.append(name);
+  }
+}
+async function renderRow(row, message, guidance, model) {
   row.message = message;
   if (row.forced) { row.forced = false; clearRow(row); }
   if (row.guidanceText !== guidance) {
@@ -453,11 +474,7 @@ async function renderRow(row, message, guidance) {
     segment.node.remove();
   }
   row.segments = next;
-  const statusText = message.status === 'COMPLETE' ? null :
-    message.status === 'PARTIAL' ? message.replyNotice || '回复可能不完整' : statusLabels[message.status] ?? '';
-  if (statusText === null) { if (row.status) row.status.remove(); row.status = null; row.statusText = null; }
-  else if (row.status) { if (row.statusText !== statusText) { row.status.textContent = statusText; row.statusText = statusText; } }
-  else { row.status = document.createElement('p'); row.status.className = 'status'; row.status.textContent = statusText; row.statusText = statusText; }
+  renderStatus(row, message, model);
   placeRow(row);
   // 行级标记：内容变化只重建变化的段，渲染事件仍按消息只发一次。
   if (!row.rendered && message.status === 'COMPLETE' && row.frames.length === 0) {
@@ -502,8 +519,9 @@ async function render() {
     row.frames.forEach(frame => { frame.messageId = message.message_id; });
     row.element.dataset.role = message.role;
     const guidance = message.role === 'user' ? turnGuidance.get(message.id) : undefined;
-    if (row.lastRenderedMessage !== message || row.forced || row.guidanceText !== guidance) {
-      await renderRow(row, message, guidance); row.lastRenderedMessage = message;
+    const model = message.status === 'STREAMING' ? flags.streamingModelName : undefined;
+    if (row.lastRenderedMessage !== message || row.forced || row.guidanceText !== guidance || row.streamingModel !== model) {
+      await renderRow(row, message, guidance, model); row.lastRenderedMessage = message;
     } else if (row.avatarSrc !== chatAvatars[message.role]) renderByline(row, message);
     renderLinks(row, message);
     row.element.querySelector('header button').disabled = flags.busy || message.role === 'system';

@@ -113,6 +113,7 @@ private fun StoredConnection.toJson(): JsonObject = buildJsonObject {
     credentialRef?.let { put("credentialRef", it) }
     put("approvedOrigins", buildJsonArray { approvedOrigins.sorted().forEach { add(it) } })
     put("selectedModel", selectedModel)
+    put("commonModels", buildJsonArray { commonModels.forEach { add(it) } })
     put("modelCache", buildJsonObject {
         modelCache.refreshedAtEpochMillis?.let { put("refreshedAtEpochMillis", it) }
         put("models", buildJsonArray {
@@ -166,6 +167,11 @@ private fun JsonObject.toConnection(): StoredConnection {
         runCatching { ConnectionEndpointResolver.resolve(protocol, apiAddress) }.getOrNull()
     } else null
     val credentialRef = string("credentialRef")
+    val selectedModel = string("selectedModel").orEmpty().trim()
+    val commonModels = commonModelIds(
+        array("commonModels").mapNotNull { (it as? JsonPrimitive)?.takeIf { id -> id.isString }?.contentOrNull },
+        selectedModel,
+    )
     val connection = StoredConnection(
         id = requireString("id"),
         name = requireString("name"),
@@ -190,7 +196,8 @@ private fun JsonObject.toConnection(): StoredConnection {
         },
         credentialRef = credentialRef,
         approvedOrigins = array("approvedOrigins").mapNotNull { it.jsonPrimitive.contentOrNull }.toSet(),
-        selectedModel = string("selectedModel").orEmpty(),
+        selectedModel = selectedModel.ifEmpty { commonModels.firstOrNull().orEmpty() },
+        commonModels = commonModels,
         modelCache = ModelCache(
             refreshedAtEpochMillis = cache?.long("refreshedAtEpochMillis"),
             models = cache?.array("models").orEmpty().mapNotNull { element ->

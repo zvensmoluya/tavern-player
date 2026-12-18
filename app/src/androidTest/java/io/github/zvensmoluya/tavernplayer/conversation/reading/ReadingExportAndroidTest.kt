@@ -121,7 +121,7 @@ class ReadingExportAndroidTest {
             compose.setContent {
                 CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
                     TavernPlayerTheme {
-                        ChatScreen(state.copy(readOnlyReason = "测试"), ChatScreenActions({}, {}, {}, {}, {}, {}, {}),
+                        ChatScreen(state.copy(readOnlyReason = "测试"), ChatScreenActions({}, {}, {}, {}, { _, _ -> }, {}, {}),
                             browserEnvironment = environment, conversationTitle = title)
                     }
                 }
@@ -159,7 +159,7 @@ class ReadingExportAndroidTest {
             compose.setContent {
                 CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
                     TavernPlayerTheme {
-                        ChatScreen(sample, ChatScreenActions({}, {}, {}, {}, {}, {}, {}), conversationTitle = "给旅人")
+                        ChatScreen(sample, ChatScreenActions({}, {}, {}, {}, { _, _ -> }, {}, {}), conversationTitle = "给旅人")
                     }
                 }
             }

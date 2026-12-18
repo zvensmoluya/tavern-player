@@ -100,7 +100,7 @@ class ChatViewModel(
     fun nextVariant() = session.nextVariant()
     fun cancel() = session.cancel()
     suspend fun invokeBrowser(actor: BrowserActor, revision: String, method: String, args: JsonObject) = session.invokeBrowser(actor, revision, method, args)
-    fun selectConnection(connectionId: String) = session.selectConnection(connectionId)
+    fun selectModel(connectionId: String, modelId: String) = session.selectModel(connectionId, modelId)
     fun resetConversation() = session.resetConversation()
     fun retrySave() = session.retrySave()
     override fun onCleared() {

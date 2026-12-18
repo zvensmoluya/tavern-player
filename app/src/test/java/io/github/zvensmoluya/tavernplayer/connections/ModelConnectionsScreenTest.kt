@@ -6,6 +6,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.assertIsDisplayed
@@ -159,19 +161,54 @@ class ModelConnectionsScreenTest {
         compose.onNodeWithTag("modelPicker").assertTextContains("custom/manual")
         compose.onNodeWithTag("modelPicker").assertTextContains("✓ 已选用")
         assertEquals("custom/manual", store.value.connections.single().selectedModel)
+        assertEquals(listOf("custom-model", "custom/manual"), store.value.connections.single().commonModels)
         compose.onNodeWithTag("modelPicker").performClick()
         compose.onNode(androidx.compose.ui.test.isSelected()).assertTextContains("custom/manual")
+        compose.onNodeWithText("custom-model").assertExists()
+    }
+
+    @Test
+    fun `stars add multiple models without switching and list selects only one across connections`() {
+        val store = showStoredModel(listOf(StoredModel("m-a", "Alpha"), StoredModel("m-b", "Beta")), includeSecond = true)
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithTag("addModel-limits").performClick()
+        compose.onNodeWithTag("common-limits-m-a").performClick()
+        compose.onNodeWithTag("common-limits-m-b").performClick()
+        compose.onNodeWithTag("common-limits-custom-model").assertDoesNotExist()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithTag("use-limits-custom-model").assertIsSelected()
+        compose.onNodeWithTag("use-limits-m-a").assertTextContains("Alpha").performClick()
+        compose.onNodeWithTag("use-limits-m-a").assertIsSelected()
+        compose.onNodeWithTag("use-limits-custom-model").assertIsNotSelected()
+        compose.onNodeWithTag("common-limits-m-b").performClick()
+        compose.onNodeWithTag("use-limits-m-b").assertDoesNotExist()
+        val connection = store.value.connections.first { it.id == "limits" }
+        assertEquals(listOf("custom-model", "m-a"), connection.commonModels)
+        assertEquals("m-a", connection.selectedModel)
+        val list = compose.onNodeWithTag("connectionList")
+        list.performScrollToNode(hasTestTag("use-second-other-model"))
+        compose.onNodeWithTag("use-second-other-model").performClick()
+        compose.onNodeWithTag("use-second-other-model").assertIsSelected()
+        list.performScrollToNode(hasTestTag("edit-limits"))
+        compose.onNodeWithTag("use-limits-m-a").assertIsNotSelected()
+        compose.onNodeWithTag("edit-limits").performClick()
+        compose.onNodeWithTag("modelPicker").performClick()
+        compose.onNode(androidx.compose.ui.test.isSelected()).assertDoesNotExist()
+        compose.onNodeWithTag("common-limits-m-a").performClick()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithTag("modelPicker").assertTextContains("custom-model")
+        assertEquals("second", store.value.recentConnectionId)
     }
 
     @Test
     fun `using another model is explicit and editing a different connection preserves the choice`() {
         val store = showStoredModel(includeSecond = true)
         compose.onNodeWithContentDescription("返回").performClick()
-        compose.onNodeWithTag("use-second").performClick()
+        compose.onNodeWithTag("use-second-other-model").performClick()
         compose.waitUntil { store.value.recentConnectionId == "second" }
-        compose.onNodeWithTag("use-second").assertDoesNotExist()
-        compose.onNodeWithTag("use-limits").assertIsEnabled()
-        compose.onNodeWithText("custom-model").performClick()
+        compose.onNodeWithTag("use-second-other-model").assertIsSelected()
+        compose.onNodeWithTag("use-limits-custom-model").assertIsEnabled()
+        compose.onNodeWithTag("edit-limits").performClick()
         compose.onNodeWithContentDescription("更多操作").performClick()
         compose.onNodeWithText("连接名称").performClick()
         compose.onNodeWithTag("connectionName").performTextReplacement("Renamed")
@@ -399,7 +436,9 @@ class ModelConnectionsScreenTest {
             selectedModel = "custom-model",
             modelCache = ModelCache(models),
         )
-        val connections = if (includeSecond) listOf(stored, stored.copy(id = "second", name = "Second", selectedModel = "other-model"))
+        val connections = if (includeSecond) listOf(stored, stored.copy(
+            id = "second", name = "Second", selectedModel = "other-model", commonModels = listOf("other-model"),
+        ))
             else listOf(stored)
         val store = FakeConnectionStateStore(GatewayAppState(connections = connections, recentConnectionId = stored.id))
         runBlocking { testCredentials.put("fixture", "fixture-1234") }
@@ -408,7 +447,7 @@ class ModelConnectionsScreenTest {
         val vm = ModelConnectionsViewModel(repo, gateway)
         activeModel = vm
         compose.setContent { TavernPlayerTheme { ModelConnectionsRoute(vm) } }
-        compose.onNodeWithText("custom-model").performClick()
+        compose.onNodeWithTag("edit-limits").performClick()
         return store
     }
 
@@ -417,8 +456,9 @@ class ModelConnectionsScreenTest {
         loadKeyUsage = { error("Unexpected usage request") },
         loadProviders = { error("Unexpected endpoint request") },
         selectProvider = { _, _ -> error("Unexpected endpoint selection") },
-        edit = {},
-        use = {},
+        edit = { _, _ -> },
+        use = { _, _ -> },
+        setCommon = { _, _, _ -> },
         closeEditor = {},
         delete = {},
         chooseProtocol = {},

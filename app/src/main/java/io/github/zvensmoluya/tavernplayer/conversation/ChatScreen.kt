@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -68,6 +69,7 @@ import io.github.zvensmoluya.tavernplayer.conversation.web.rememberCharacterCove
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +81,7 @@ import io.github.zvensmoluya.tavernplayer.characters.readerSettings
 import io.github.zvensmoluya.tavernplayer.worldbooks.WorldBookRepository
 import io.github.zvensmoluya.tavernplayer.worldbooks.GlobalWorldBook
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
+import io.github.zvensmoluya.tavernplayer.connections.modelDisplayName
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.presets.PresetViewModel
@@ -140,7 +143,7 @@ fun ChatRoute(
             visit = onVisit,
             previousVariant = viewModel::previousVariant,
             nextVariant = viewModel::nextVariant,
-            selectConnection = viewModel::selectConnection,
+            selectModel = viewModel::selectModel,
             reset = viewModel::resetConversation,
             back = onBack,
             rename = onRename,
@@ -163,7 +166,7 @@ data class ChatScreenActions(
     val send: () -> Unit,
     val cancel: () -> Unit,
     val retry: () -> Unit,
-    val selectConnection: (String) -> Unit,
+    val selectModel: (String, String) -> Unit,
     val reset: () -> Unit,
     val openModels: () -> Unit,
     val retrySave: () -> Unit = {},
@@ -300,12 +303,15 @@ fun ChatScreen(
             requestedPreset = null
         }
     }
-    var requestedConnection by remember(state.conversationId) { mutableStateOf<String?>(null) }
-    LaunchedEffect(requestedConnection, state.selectedConnectionId) {
-        val id = requestedConnection ?: return@LaunchedEffect
-        if (state.selectedConnectionId == id) {
-            state.readyConnections.find { it.id == id }?.let { modelFeedback.showSnackbar("已选用 ${it.selectedModel}") }
-            requestedConnection = null
+    var requestedModel by remember(state.conversationId) { mutableStateOf<Pair<String, String>?>(null) }
+    val active = state.selectedConnection
+    LaunchedEffect(requestedModel, active?.id, active?.selectedModel, state.switchingModel) {
+        val (connectionId, modelId) = requestedModel ?: return@LaunchedEffect
+        if (active?.id == connectionId && active.selectedModel == modelId) {
+            modelFeedback.showSnackbar("已选用 ${active.modelDisplayName()} · ${active.name}")
+            requestedModel = null
+        } else if (!state.switchingModel && state.message != null) {
+            requestedModel = null
         }
     }
     val colors = MaterialTheme.colorScheme
@@ -344,7 +350,7 @@ fun ChatScreen(
                         }
                         DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
                             DropdownMenuItem(
-                                text = { ChatMenuLabel("模型", state.selectedConnection?.selectedModel ?: "未选择") },
+                                text = { ChatMenuLabel("模型", active?.let { "${it.modelDisplayName()} · ${it.name}" } ?: "未选择") },
                                 modifier = Modifier.testTag("chooseModel"), enabled = !state.busy,
                                 onClick = { moreMenu = false; modelPickerVisible = true },
                             )
@@ -540,9 +546,11 @@ fun ChatScreen(
         ModelPicker(
             connections = state.readyConnections,
             selectedId = state.selectedConnectionId,
-            onSelect = {
-                requestedConnection = it
-                actions.selectConnection(it)
+            onSelect = { connectionId, modelId ->
+                if (active?.id != connectionId || active.selectedModel != modelId) {
+                    requestedModel = connectionId to modelId
+                    actions.selectModel(connectionId, modelId)
+                }
                 modelPickerVisible = false
             },
             onManage = {
@@ -680,7 +688,7 @@ private fun ChatMenuLabel(label: String, value: String) {
 private fun ModelPicker(
     connections: List<StoredConnection>,
     selectedId: String?,
-    onSelect: (String) -> Unit,
+    onSelect: (String, String) -> Unit,
     onManage: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -696,25 +704,28 @@ private fun ModelPicker(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            LazyColumn(
-                modifier = Modifier.weight(1f, fill = false),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(connections, key = StoredConnection::id) { connection ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth().testTag("connection-${connection.id}"),
-                        onClick = { onSelect(connection.id) },
-                    ) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text(
-                                connection.selectedModel,
-                                fontWeight = if (connection.id == selectedId) FontWeight.Bold else FontWeight.Normal,
-                            )
-                            Text(
-                                if (connection.id == selectedId) "${connection.name} · 当前使用" else connection.name,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+            LazyColumn(Modifier.weight(1f, fill = false).testTag("modelChoices")) {
+                connections.forEach { connection ->
+                    item(key = "group-${connection.id}") {
+                        Text(connection.name, Modifier.padding(top = 12.dp, bottom = 4.dp),
+                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    }
+                    items(connection.commonModels, key = { "model-${connection.id}-$it" }) { modelId ->
+                        val selected = connection.id == selectedId && modelId == connection.selectedModel
+                        val name = connection.modelDisplayName(modelId)
+                        Row(
+                            Modifier.fillMaxWidth().testTag("model-${connection.id}-$modelId")
+                                .selectable(selected, role = Role.RadioButton) { onSelect(connection.id, modelId) }
+                                .heightIn(min = 48.dp).padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(name, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                                if (name != modelId) Text(modelId, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (selected) PlayerIcon(PlayerSymbol.CHECK, "当前模型", Modifier.size(18.dp))
                         }
                     }
                 }

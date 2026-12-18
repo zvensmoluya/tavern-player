@@ -82,6 +82,7 @@ data class StoredConnection(
     val modelTokenLimitOverrides: Map<String, ModelTokenLimits> = emptyMap(),
     val userAgent: String? = null,
     val openRouterEndpoints: Map<String, OpenRouterEndpoint> = emptyMap(),
+    val commonModels: List<String> = commonModelIds(emptyList(), selectedModel),
 ) {
     fun target(): ConnectionTarget = ConnectionTarget(
         protocol = protocol,
@@ -113,12 +114,12 @@ data class StoredConnection(
     }
 }
 
-internal fun activeConnectionId(ready: List<StoredConnection>, recentId: String?, currentId: String?): String? =
-    when {
-        ready.any { it.id == recentId } -> recentId
-        ready.any { it.id == currentId } -> currentId
-        else -> ready.firstOrNull()?.id
-    }
+internal fun commonModelIds(ids: List<String>, selectedModel: String): List<String> =
+    (ids + selectedModel).map(String::trim).filter(String::isNotEmpty).distinct()
+
+// Both screens use the same fallback when the last connection is gone or unavailable.
+internal fun activeConnectionId(ready: List<StoredConnection>, recentId: String?): String? =
+    recentId?.takeIf { id -> ready.any { it.id == id } } ?: ready.minByOrNull { it.name.lowercase() }?.id
 
 data class GatewayAppState(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,

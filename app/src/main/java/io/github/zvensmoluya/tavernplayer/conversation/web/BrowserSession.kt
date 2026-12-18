@@ -263,6 +263,8 @@ class BrowserSession(
             }
             putJsonObject("flags") {
                 put("busy", state.busy || state.anotherGenerating); put("running", state.running); put("browserGenerating", state.browserGenerating)
+                // Keep the model name in the trusted shell, outside the author snapshot and deltas.
+                state.streamingModelName?.let { put("streamingModelName", it) }
                 put("canRequestTurn", state.canRequestTurn)
                 put("anchor", links.anchor)
                 val changedWhileLoading = previous == null && state.messages.lastOrNull()?.message?.id != initialSettledMessage

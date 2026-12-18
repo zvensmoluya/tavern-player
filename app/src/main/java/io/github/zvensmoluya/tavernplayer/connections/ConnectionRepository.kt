@@ -46,7 +46,7 @@ class ConnectionRepository(
                 ?.let { ResolvedConnectionEndpoints(it.streamEndpoint, it.catalogEndpoint.orEmpty()) }
                 ?: ConnectionEndpointResolver.resolve(draft.protocol, draft.apiAddress)
         }
-        val selectedModel = draft.selectedModel.trim()
+        val selectedModel = draft.selectedModel.trim().ifEmpty { previous?.selectedModel.orEmpty() }
         val contextTokenLimitOverride = draft.contextTokenLimitOverride.optionalTokenLimit("context")
         val outputTokenLimitOverride = draft.outputTokenLimitOverride.optionalTokenLimit("output")
         if (selectedModel.isBlank() && (contextTokenLimitOverride != null || outputTokenLimitOverride != null)) {
@@ -88,6 +88,7 @@ class ConnectionRepository(
             credentialRef = if (authScheme == AuthScheme.NONE) null else ref,
             approvedOrigins = previous?.approvedOrigins.orEmpty(),
             selectedModel = selectedModel,
+            commonModels = commonModelIds(previous?.commonModels.orEmpty(), selectedModel),
             modelCache = previous?.takeIf {
                 it.apiAddress == apiAddress && it.protocol == draft.protocol &&
                     (!openRouter || newCredential.isBlank())
@@ -311,20 +312,61 @@ class ConnectionRepository(
     }
 
     suspend fun selectModel(connectionId: String, modelId: String) {
-        if (modelId.isBlank()) throw GatewayException.Configuration("Model id is required")
+        val model = modelId.trim()
+        if (model.isEmpty()) throw GatewayException.Configuration("Model id is required")
         stateStore.update { state ->
+            val connection = state.connection(connectionId)
+            val selected = connection.copy(
+                selectedModel = model,
+                commonModels = commonModelIds(connection.commonModels, model),
+            )
             state.copy(
-                connections = state.connections.map {
-                    if (it.id == connectionId) it.copy(selectedModel = modelId.trim()) else it
-                },
+                connections = state.connections.map { if (it.id == connectionId) selected else it },
                 recentConnectionId = connectionId,
             )
         }
     }
 
-    suspend fun activate(connectionId: String) {
-        requireConnection(connectionId)
-        stateStore.update { state -> state.copy(recentConnectionId = connectionId) }
+    suspend fun addCommonModel(connectionId: String, modelId: String) =
+        setCommonModel(connectionId, modelId, add = true)
+
+    suspend fun removeCommonModel(connectionId: String, modelId: String) =
+        setCommonModel(connectionId, modelId, add = false)
+
+    private suspend fun setCommonModel(connectionId: String, modelId: String, add: Boolean) {
+        val model = modelId.trim()
+        if (model.isEmpty()) throw GatewayException.Configuration("Model id is required")
+        val snapshot = stateStore.current()
+        val connection = snapshot.connection(connectionId)
+        if ((model in connection.commonModels) == add) return
+        val models = if (add) connection.commonModels + model else connection.commonModels - model
+        val updated = connection.copy(
+            commonModels = models,
+            selectedModel = connection.selectedModel.takeIf { it in models } ?: models.firstOrNull().orEmpty(),
+        )
+        // Only changing the connection's default can affect the active model. Check readiness
+        // against the old list so starring a first model elsewhere never steals the fallback.
+        var recentId = snapshot.recentConnectionId
+        if (updated.selectedModel != connection.selectedModel) {
+            val ready = snapshot.connections.filter {
+                it.selectedModel.isNotBlank() && when (credentialStatus(it)) {
+                    CredentialStatus.READY, CredentialStatus.NOT_REQUIRED -> true
+                    else -> false
+                }
+            }
+            val activeId = activeConnectionId(ready, recentId)
+            if (!add && activeId == connectionId) {
+                throw GatewayException.Configuration("Cannot remove active model")
+            }
+            if (add && activeId != null) recentId = activeId
+        }
+        stateStore.update { state ->
+            if (state != snapshot) throw GatewayException.Configuration("Connection changed during save")
+            state.copy(
+                connections = state.connections.map { if (it.id == connectionId) updated else it },
+                recentConnectionId = recentId,
+            )
+        }
     }
 
     suspend fun delete(connectionId: String) {
@@ -355,8 +397,10 @@ class ConnectionRepository(
         }
     }
 
-    suspend fun requireConnection(id: String): StoredConnection =
-        stateStore.current().connections.firstOrNull { it.id == id }
+    suspend fun requireConnection(id: String): StoredConnection = stateStore.current().connection(id)
+
+    private fun GatewayAppState.connection(id: String): StoredConnection =
+        connections.firstOrNull { it.id == id }
             ?: throw GatewayException.Configuration("Connection does not exist")
 
     companion object {
