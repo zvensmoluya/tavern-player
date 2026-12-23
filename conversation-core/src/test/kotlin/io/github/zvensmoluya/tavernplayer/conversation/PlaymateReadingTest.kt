@@ -53,6 +53,22 @@ class PlaymateReadingTest {
         assertFalse(result.nativeToolsEnabled)
     }
 
+    @Test fun `player floors belong to the side chat partner even under a different in-game name`() {
+        val floor = "第15楼 · 玩家（旅人）\n我对店主说：「别再来找我了。」"
+        val request = input.copy(
+            history = listOf(ConversationMessage("q", MessageRole.USER, "我是不是太狠了？", "阿青")),
+            playmateReading = PlaymateReading(story = listOf(floor)),
+        )
+        val messages = (compiler.compile(request) as CompilationResult.Success).plan.messages
+        val instruction = messages.single { it.origin == PromptOrigin("playmate", listOf("instructions")) }
+        assertTrue(instruction.required && instruction.role == MessageRole.SYSTEM)
+        assertTrue("标为「玩家」的楼层也都是正在和你聊天的阿青发的" in instruction.content)
+        assertTrue("用「你」称呼对方" in instruction.content)
+        assertTrue("别当成玩家在对你说话" in instruction.content)
+        assertTrue(messages.single { it.origin.stage == PLAYMATE_STORY_STAGE }.content.endsWith(floor))
+        assertEquals("我是不是太狠了？", messages.single { it.origin.stage == "chat-history" }.content)
+    }
+
     @Test fun `context cuts old floors before the latest story and preserves shared entries and question`() {
         val base = input.copy(playmateReading = input.playmateReading!!.copy(
             story = listOf("old".repeat(3000), "current"),
