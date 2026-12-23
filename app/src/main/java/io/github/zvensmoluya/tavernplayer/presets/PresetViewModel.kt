@@ -8,8 +8,10 @@ import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetPromptDefinition
 import io.github.zvensmoluya.tavernplayer.content.PresetReasoningEffort
+import io.github.zvensmoluya.tavernplayer.content.PresetRemovalPlan
 import io.github.zvensmoluya.tavernplayer.content.PresetVerbosity
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
+import io.github.zvensmoluya.tavernplayer.content.remove
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +19,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+data class PresetRemovalUndo(val previous: PresetAsset, val wasDirty: Boolean, val count: Int)
 
 data class PresetUiState(
     val presets: List<PresetAsset> = emptyList(),
@@ -29,6 +33,7 @@ data class PresetUiState(
     val activationError: String? = null,
     val importDiagnostics: List<CompatibilityDiagnostic> = emptyList(),
     val message: String? = null,
+    val removalUndo: PresetRemovalUndo? = null,
 ) {
     val activePreset: PresetAsset?
         get() = presets.firstOrNull { it.id == activePresetId }
@@ -58,6 +63,7 @@ class PresetViewModel(
                         activePresetId = library.activePresetId,
                         selectedPresetId = selected,
                         draft = refreshedDraft,
+                        removalUndo = current.removalUndo.takeIf { refreshedDraft === current.draft },
                     )
                 }
             }
@@ -102,7 +108,7 @@ class PresetViewModel(
                     ready.copy(message = message, activationError = message.takeUnless { editAfterActivation })
                 } else {
                     val active = result.getOrThrow()
-                    if (editAfterActivation) ready.copy(selectedPresetId = active.id, draft = active, dirty = false)
+                    if (editAfterActivation) ready.copy(selectedPresetId = active.id, draft = active, dirty = false, removalUndo = null)
                     else ready.copy(message = "已切换到 ${active.name}")
                 }
             }
@@ -112,13 +118,33 @@ class PresetViewModel(
 
     fun cancelEditor() {
         editAfterActivation = false
-        _uiState.update { it.copy(selectedPresetId = null, draft = null, dirty = false, message = null) }
+        _uiState.update { it.copy(selectedPresetId = null, draft = null, dirty = false, message = null, removalUndo = null) }
     }
 
     fun updateDraft(transform: (PresetAsset) -> PresetAsset) {
         _uiState.update { state ->
             val draft = state.draft ?: return@update state
-            state.copy(draft = transform(draft), dirty = true, message = null)
+            state.copy(draft = transform(draft), dirty = true, message = null, removalUndo = null)
+        }
+    }
+
+    // The preview was prepared off the UI thread. Never replace a different revision of the draft.
+    fun applyRemoval(original: PresetAsset, plan: PresetRemovalPlan) {
+        _uiState.update { state ->
+            if (state.busy || state.draft !== original || plan.isEmpty) return@update state
+            state.copy(
+                draft = original.remove(plan),
+                dirty = true,
+                removalUndo = PresetRemovalUndo(original, state.dirty, plan.count),
+                message = null,
+            )
+        }
+    }
+
+    fun undoRemoval() {
+        _uiState.update { state ->
+            val undo = state.removalUndo?.takeUnless { state.busy } ?: return@update state
+            state.copy(draft = undo.previous, dirty = undo.wasDirty, removalUndo = null, message = null)
         }
     }
 
@@ -208,6 +234,7 @@ class PresetViewModel(
                         it.copy(
                             selectedPresetId = saved.id.takeUnless { closeEditor },
                             draft = saved.takeUnless { closeEditor },
+                            removalUndo = null,
                             dirty = false,
                             busy = false,
                             message = "已保存 ${saved.name}",
@@ -237,6 +264,7 @@ class PresetViewModel(
                         it.copy(
                             selectedPresetId = copied.id,
                             draft = copied,
+                            removalUndo = null,
                             dirty = false,
                             busy = false,
                             message = "$message ${copied.name}",
@@ -251,7 +279,7 @@ class PresetViewModel(
         val draft = _uiState.value.draft ?: return
         runCatching { repository.initialVersion(draft.id) }
             .onSuccess { restored ->
-                _uiState.update { it.copy(draft = restored, dirty = true, message = "已恢复初始设置，保存后生效") }
+                _uiState.update { it.copy(draft = restored, dirty = true, removalUndo = null, message = "已恢复初始设置，保存后生效") }
             }
             .onFailure { error -> _uiState.update { it.copy(message = error.displayMessage()) } }
     }
@@ -266,6 +294,7 @@ class PresetViewModel(
                         it.copy(
                             selectedPresetId = null,
                             draft = null,
+                            removalUndo = null,
                             dirty = false,
                             busy = false,
                             message = "已删除 ${deleted.name}",
@@ -295,6 +324,7 @@ class PresetViewModel(
                                 busy = false,
                                 selectedPresetId = result.preset.id,
                                 draft = result.preset,
+                                removalUndo = null,
                                 dirty = false,
                                 importDiagnostics = result.diagnostics,
                                 message = if (result.duplicate) "这个 Preset 已经导入" else "已导入 ${result.preset.name}",

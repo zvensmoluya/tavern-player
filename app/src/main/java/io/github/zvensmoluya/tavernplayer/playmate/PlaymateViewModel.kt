@@ -96,7 +96,7 @@ class PlaymateViewModel internal constructor(
         thread.send(text, typed, prepare = { record, prompt ->
             val character = selected.characterId?.let { id ->
                 checkNotNull(library.characters.find { it.id == id }) { "原角色不可用，请重新选择玩伴" }.snapshot()
-            } ?: PlaymateGenerator.white
+            }
             val reading = getApplication<Application>().readForPlaymate(chat.messages, selected.recent, record.position)
             val question = ConversationMessage(
                 UUID.randomUUID().toString(), MessageRole.USER, prompt, persona.name,
@@ -109,7 +109,11 @@ class PlaymateViewModel internal constructor(
                 story = reading.story, readingNote = reading.note,
                 shared = entries.filter { it.id in record.shared }.map { "${it.title}\n${it.text}" },
                 runtime = record.runtime,
+                whiteName = selected.whiteName, whitePersona = selected.whitePersona,
+                chatInstructions = selected.chatInstructions,
             )
-        }, generate = generator::generate)
+        }, generate = { request, preview ->
+            generator.generate(request, onTrace = { thread.lastTrace = it }, onPreview = preview)
+        })
     }
 }

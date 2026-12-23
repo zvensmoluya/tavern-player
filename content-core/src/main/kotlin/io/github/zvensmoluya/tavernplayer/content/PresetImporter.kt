@@ -514,7 +514,7 @@ class PresetImporter(
             ignoreUnknownKeys = true
             isLenient = false
         }
-        private val LEGACY_PROMPT_FIELDS = linkedMapOf(
+        internal val LEGACY_PROMPT_FIELDS = linkedMapOf(
             "main_prompt" to "main",
             "nsfw_prompt" to "nsfw",
             "jailbreak_prompt" to "jailbreak",

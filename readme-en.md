@@ -74,7 +74,9 @@ While waiting for a reply, you can draft your next message, return to the list o
 
 Enable **我的 → 玩伴** to invite a playmate into a private side chat. Tap the portrait beside the composer to share a reaction, ask how to reply, or type your own message. Sending a message makes a separate, potentially billable request, even while a main reply is in progress. The playmate reads both sides of the story, excluding unfinished streams. You can limit the history and share specific character settings and world book entries. Side chats and sharing choices are saved separately for each conversation and playmate character.
 
-Use the built-in playmate or choose a character card. The playmate follows your main model by default and can use a different connection, model, and player identity. Its preset library is separate. Import a preset or copy one from the main library, then search and toggle prompts in batches without changing the original.
+Edit the built-in playmate’s name and personality under **内置玩伴人设**, or invite a character card. **聊天要求** applies to every playmate and stays in effect across preset changes. The default asks for direct conversation without narration or stage directions. Both editors can restore their defaults. In the side chat, **更多 → 玩伴上下文** lets you search the latest request by source or content while it remains in memory.
+
+The playmate follows your main model by default and can use a different connection, model, and player identity. Its preset library is separate. Import a preset or copy one from the main library. Under **批量调整**, search prompts or text processing rules, delete selected entries, keep only selected entries, or remove disabled entries. The last two actions cover the entire category, including hidden search results. Check the preview before confirming. You can undo a deletion before the next edit. Save the draft to apply it.
 
 Enable background reply notifications under **My** to hear when a reply finishes, ends early or fails while the app is in the background. Notifications hide names and chat content. Tap to return to the conversation. Android may stop the app before a reply finishes.
 

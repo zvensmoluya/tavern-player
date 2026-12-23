@@ -150,4 +150,68 @@ class PlaymateUiTest {
         assertEquals(12, settings.recent)
         compose.onNodeWithText("最近 12 楼").assertExists()
     }
+
+    @Test fun `editing the built in name and personality leaves the selected card and chat instructions intact`() {
+        val start = PlaymateSettings(enabled = true, characterId = "a", chatInstructions = "只谈看过的剧情。")
+        var settings by mutableStateOf(start)
+        compose.setContent {
+            TavernPlayerTheme {
+                PlaymateSettingsScreen(settings, listOf(PlaymateOption("a", "角色 A")), emptyList(),
+                    Persona("test", "我"), "默认玩伴", { settings = it }, {}, {})
+            }
+        }
+        compose.onNodeWithText("内置玩伴人设").performScrollTo().performClick()
+        val name = compose.onNodeWithTag("playmateWhiteName")
+        val body = compose.onNodeWithTag("playmateWhitePersona")
+        val description = "喜欢找出伏笔。\n也会猜错。"
+        name.performTextReplacement(" ")
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        name.performTextReplacement("阿雪")
+        body.performTextClearance()
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        body.performTextReplacement(description)
+        compose.onNodeWithText("恢复默认").performClick()
+        name.assertTextContains(PlaymateSettings().whiteName)
+        body.assertTextEquals(PlaymateSettings().whitePersona)
+        compose.onNodeWithText("撤销恢复").performClick()
+        name.assertTextContains("阿雪")
+        body.assertTextEquals(description)
+        assertEquals(start, settings)
+        compose.onNodeWithText("保存").performClick()
+        assertEquals(start.copy(whiteName = "阿雪", whitePersona = description), settings)
+        compose.onNodeWithText("玩伴角色").performScrollTo().performClick()
+        compose.onNodeWithText("阿雪").performClick()
+        assertNull(settings.characterId)
+        compose.onNodeWithText("阿雪").assertExists()
+        assertEquals(description, settings.whitePersona)
+    }
+
+    @Test fun `chat instructions support discarding edits and explicitly saving an empty value`() {
+        val start = PlaymateSettings(enabled = true, whiteName = "阿雪", chatInstructions = "一起猜谜。")
+        var settings by mutableStateOf(start)
+        compose.setContent {
+            TavernPlayerTheme {
+                PlaymateSettingsScreen(settings, emptyList(), emptyList(),
+                    Persona("test", "我"), "默认玩伴", { settings = it }, {}, {})
+            }
+        }
+        compose.onNodeWithText("聊天要求").performScrollTo().performClick()
+        val body = compose.onNodeWithTag("playmateChatInstructions")
+        body.performTextReplacement("不要剧透。")
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("继续编辑").performClick()
+        body.assertTextEquals("不要剧透。")
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("放弃修改").performClick()
+        assertEquals(start, settings)
+        compose.onNodeWithText("聊天要求").performScrollTo().performClick()
+        body.assertTextEquals(start.chatInstructions).performTextClearance()
+        compose.onNodeWithText("留空后，聊天风格由玩伴预设决定。").assertExists()
+        compose.onNodeWithText("保存").performClick()
+        assertEquals(start.copy(chatInstructions = ""), settings)
+        compose.onNodeWithText("聊天要求").performScrollTo().performClick()
+        compose.onNodeWithText("恢复默认").performClick()
+        compose.onNodeWithText("保存").performClick()
+        assertEquals(start.copy(chatInstructions = PlaymateSettings().chatInstructions), settings)
+    }
 }

@@ -28,6 +28,14 @@ internal fun PreparedMessage.contextTitle(promptName: String? = null): String {
             else -> promptName?.let { "预设 · $it" } ?: "提示词"
         }
         "world-book" -> "世界书"
+        PLAYMATE_STORY_STAGE -> "共同阅读 · 剧情"
+        "playmate" -> when (id) {
+            "persona" -> "玩伴 · 内置玩伴人设"
+            "chat-instructions" -> "玩伴 · 聊天要求"
+            "shared" -> "共同阅读 · 玩家分享的设定"
+            "conversation" -> "玩伴 · 阅读位置与聊天分隔"
+            else -> "玩伴 · 场外聊天说明"
+        }
         TURN_GUIDANCE_STAGE -> if (id == "rewrite") "改写回复" else "本轮提示"
         "system-squash" -> "系统指令"
         "chat-history" -> when (role) {

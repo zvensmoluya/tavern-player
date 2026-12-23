@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,8 +21,13 @@ import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
+import io.github.zvensmoluya.tavernplayer.content.remove
 import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -93,6 +99,129 @@ class PresetScreenTest {
         assertEquals(original.promptOrder.map {
             if (it.identifier in setOf("main", "nsfw")) it.copy(enabled = false) else it
         }, draft.promptOrder)
+    }
+
+    private fun previewRemoval(label: String) {
+        when (label) {
+            "删除所选" -> compose.onNodeWithTag("batchDelete").performClick()
+            "删除单条" -> compose.onNodeWithTag("deleteSingleEntry").performClick()
+            else -> {
+                compose.onNodeWithTag("batchMore").performClick()
+                compose.onNodeWithText(label).performClick()
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("confirmEntryRemoval").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
+    fun `single deletions from either detail page return to the unsaved editor`() {
+        val original = editablePreset()
+        var draft by mutableStateOf(original)
+        compose.setContent {
+            TavernPlayerTheme {
+                PresetScreen(
+                    PresetUiState(draft = draft, dirty = draft != original),
+                    PresetScreenActions(applyRemoval = { before, plan -> draft = before.remove(plan) }),
+                )
+            }
+        }
+        compose.onNodeWithTag("prompt-details-main").performClick()
+        previewRemoval("删除单条")
+        compose.onNodeWithTag("confirmEntryRemoval").performClick()
+        compose.onNodeWithTag("savePreset").assertIsEnabled()
+        assertFalse(draft.prompts.any { it.identifier == "main" })
+        compose.onNodeWithTag("presetEditor").performScrollToNode(hasTestTag("regex-details-display"))
+        compose.onNodeWithTag("regex-details-display").performClick()
+        previewRemoval("删除单条")
+        compose.onNodeWithTag("confirmEntryRemoval").performClick()
+        compose.onNodeWithTag("savePreset").assertIsEnabled()
+        assertTrue(draft.regexScripts.isEmpty())
+    }
+
+    @Test
+    fun `conditional prompt can be removed with tool warning but cannot be switched`() {
+        val base = editablePreset()
+        val extensions = buildJsonObject {
+            putJsonObject("SPreset") {
+                putJsonObject("ToolBindings") { putJsonObject("main") {} }
+            }
+        }
+        val original = base.copy(
+            source = JsonObject(base.source + ("extensions" to extensions)),
+            prompts = base.prompts.map {
+                if (it.identifier == "main") it.copy(raw = buildJsonObject {
+                    put("spreset_condition_enabled", true)
+                }) else it
+            },
+        )
+        var draft by mutableStateOf(original)
+        compose.setContent {
+            TavernPlayerTheme {
+                PresetScreen(
+                    PresetUiState(draft = draft, dirty = draft != original),
+                    PresetScreenActions(applyRemoval = { before, plan -> draft = before.remove(plan) }),
+                )
+            }
+        }
+        compose.onNodeWithTag("openPromptBatch").performClick()
+        compose.onNodeWithTag("batch-prompt-main").performClick()
+        compose.onNodeWithText("启用").assertIsNotEnabled()
+        compose.onNodeWithText("停用").assertIsNotEnabled()
+        previewRemoval("删除所选")
+        compose.onNodeWithText("工具绑定", substring = true).assertExists()
+        compose.onNodeWithText("取消").performClick()
+        assertEquals(original, draft)
+        previewRemoval("删除所选")
+        compose.onNodeWithTag("confirmEntryRemoval").performClick()
+        compose.onNodeWithTag("batch-prompt-main").assertDoesNotExist()
+        assertFalse(draft.prompts.any { it.identifier == "main" })
+        assertTrue(draft.promptOrder.any { it.identifier == "chatHistory" })
+    }
+
+    @Test
+    fun `regex keep warns about hidden rules then supports undo or clean disabled`() {
+        val base = editablePreset()
+        val first = base.regexScripts.single()
+        val original = base.copy(regexScripts = listOf(
+            first,
+            first.copy(id = "extra", name = "Extra", replaceString = "other"),
+            first.copy(id = "inactive", name = "Inactive", replaceString = "none", disabled = true),
+            first.copy(id = "repeated", name = "Preserved"),
+            first.copy(id = "repeated", name = "Preserved too", disabled = true),
+        ))
+        var draft by mutableStateOf(original)
+        compose.setContent {
+            TavernPlayerTheme {
+                PresetScreen(
+                    PresetUiState(
+                        draft = draft, dirty = draft != original,
+                        removalUndo = if (draft == original) null else PresetRemovalUndo(original, false, 2),
+                    ),
+                    PresetScreenActions(
+                        applyRemoval = { before, plan -> draft = before.remove(plan) },
+                        undoRemoval = { draft = original },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithTag("openRegexBatch").performClick()
+        compose.onNodeWithTag("regexSearch").performTextReplacement("bar")
+        compose.onNodeWithTag("batch-regex-display").performClick()
+        previewRemoval("仅保留所选")
+        compose.onNodeWithText("2 项不在当前", substring = true).assertExists()
+        compose.onNodeWithTag("confirmEntryRemoval").performClick()
+        compose.onNodeWithTag("undoRemoval").assertIsEnabled()
+        assertEquals(listOf("display", "repeated", "repeated"), draft.regexScripts.map { it.id })
+        compose.onNodeWithTag("undoRemoval").performClick()
+        assertEquals(original, draft)
+        previewRemoval("清理已停用")
+        compose.onNodeWithTag("confirmEntryRemoval").performClick()
+        compose.onNodeWithText("返回").performClick()
+        compose.onNodeWithTag("savePreset").assertIsEnabled()
+        assertEquals(listOf("display", "extra", "repeated", "repeated"), draft.regexScripts.map { it.id })
+        assertEquals(original.prompts, draft.prompts)
     }
 
     @Test

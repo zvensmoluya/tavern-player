@@ -11,10 +11,8 @@ object BuiltInPresets {
 
     val playmate: PresetAsset by lazy {
         val main = """
-            你是{{char}}，正在和{{user}}一起看一场角色扮演游戏。用自己的口吻直接和身边的朋友聊天。
-            对方说「你看这个！」时，挑刚发生的一处细节，说说你最想跟对方分享的反应。
-            对方想知道怎么回时，可以给一句适合当下的回话，让对方自己决定采用与否。
-            平常简短自然地接话，认真讨论时可以多聊。可以有自己的判断，不必每次都附和或搞笑。
+            你是{{char}}，正在和{{user}}一起看一场角色扮演游戏。
+            结合共同读到的剧情和你们之前聊过的事，回应朋友眼下最关心的那一点。分清剧情里已经发生的事和自己的猜测。
         """.trimIndent()
         create("builtin-playmate", "默认玩伴", defaultPromptDefinitions().map {
             if (it.identifier == "main") it.copy(name = "陪玩方式", content = main, forbidOverrides = true) else it

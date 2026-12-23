@@ -41,6 +41,7 @@ class PlaymateThreadTest {
         val proceed = CompletableDeferred<Unit>()
         thread.send("you", false, ::prepare) { request, preview ->
             assertEquals(listOf("first"), request.shared)
+            thread.lastTrace = GenerationTraceState(finishReason = "debug-only")
             preview("partial")
             proceed.await()
             PlaymateResult("done", ConversationRuntimeState(generationIndex = 1), sourceText = "raw")
@@ -62,7 +63,10 @@ class PlaymateThreadTest {
         assertEquals("raw", saved.messages.last().sourceText)
         assertEquals(1, saved.runtime.generationIndex)
         assertEquals(setOf("second"), saved.shared)
+        assertEquals("debug-only", thread.lastTrace?.finishReason)
+        assertFalse(folder.root.walk().filter { it.isFile }.any { "debug-only" in it.readText() })
         thread.clear()
+        assertNull(thread.lastTrace)
         waitFor { thread.canRelease }
         assertEquals(PlaymateRecord(shared = setOf("second")), store.read(key))
     }

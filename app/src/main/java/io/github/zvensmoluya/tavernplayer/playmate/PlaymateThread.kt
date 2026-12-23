@@ -6,6 +6,7 @@ import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import io.github.zvensmoluya.modelgateway.GatewayException
 import io.github.zvensmoluya.tavernplayer.conversation.ConversationMessage
+import io.github.zvensmoluya.tavernplayer.conversation.GenerationTraceState
 import io.github.zvensmoluya.tavernplayer.conversation.MessageRole
 import io.github.zvensmoluya.tavernplayer.conversation.PlaymateRequest
 import io.github.zvensmoluya.tavernplayer.conversation.PlaymateResult
@@ -41,6 +42,8 @@ internal class PlaymateThread(
     var unread by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
+    // Only the current request, never serialized alongside the chat.
+    var lastTrace by mutableStateOf<GenerationTraceState?>(null, referentialEqualityPolicy())
     var unsaved by mutableStateOf(false)
         private set
 
@@ -100,6 +103,7 @@ internal class PlaymateThread(
         if (!ready || running) return
         error = null
         draft = ""
+        lastTrace = null
         save(PlaymateRecord(shared = shared))
     }
 
@@ -116,6 +120,7 @@ internal class PlaymateThread(
         if (typed) draft = ""
         question = text
         error = null
+        lastTrace = null
         job = scope.launch {
             var replied = false
             try {
@@ -126,7 +131,7 @@ internal class PlaymateThread(
                 currentCoroutineContext().ensureActive()
                 val user = request.history.last()
                 val reply = ConversationMessage(
-                    UUID.randomUUID().toString(), MessageRole.ASSISTANT, result.text, request.character.name,
+                    UUID.randomUUID().toString(), MessageRole.ASSISTANT, result.text, request.speaker.name,
                     sourceText = result.sourceText, createdAtEpochMillis = System.currentTimeMillis(),
                 )
                 // A new sharing selection made while streaming applies to the next request.

@@ -27,9 +27,14 @@ object PresetExporter {
 
     /** Keep legacy configuration prompts in sync with the persisted source after deleting rules. */
     fun withCurrentSource(preset: PresetAsset): PresetAsset {
+        val clearRules = preset.regexScripts.isEmpty() && preset.source.nativeRegexes() is JsonArray
+        return merge(preset, if (clearRules) PresetReferenceCleanup(clearRegexes = true) else null)
+    }
+
+    internal fun merge(preset: PresetAsset, cleanup: PresetReferenceCleanup?): PresetAsset {
         val root = preset.source.toMutableMap()
 
-        val prompts = if (preset.regexScripts.isEmpty()) clearLegacyRegexes(root, preset.prompts) else preset.prompts
+        val prompts = cleanup?.clean(root, preset.prompts) ?: preset.prompts
         root["prompts"] = JsonArray(prompts.map(::exportPrompt))
         root["prompt_order"] = exportPromptOrder(root["prompt_order"], preset.promptOrder)
 

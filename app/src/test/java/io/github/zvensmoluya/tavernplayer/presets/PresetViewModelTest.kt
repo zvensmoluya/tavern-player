@@ -2,9 +2,13 @@ package io.github.zvensmoluya.tavernplayer.presets
 
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
+import io.github.zvensmoluya.tavernplayer.content.PresetPromptDefinition
+import io.github.zvensmoluya.tavernplayer.content.planRemoval
 import io.github.zvensmoluya.tavernplayer.conversation.MainDispatcherRule
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -19,6 +23,75 @@ class PresetViewModelTest {
 
     @get:Rule
     val temporary = TemporaryFolder()
+
+    @Test
+    fun `keep and clean distinguish conditional unused and protected entries`() {
+        val base = BuiltInPresets.playmate
+        val source = base.copy(
+            prompts = base.prompts.map {
+                when (it.identifier) {
+                    "main" -> it.copy(raw = buildJsonObject { put("spreset_condition_enabled", true) })
+                    "chatHistory" -> it.copy(marker = false)
+                    else -> it
+                }
+            } + PresetPromptDefinition("unused") + PresetPromptDefinition("SPresetSettings"),
+            promptOrder = base.promptOrder.map { if (it.identifier == "main") it.copy(enabled = false) else it },
+        )
+        val entries = source.batchEntries(regex = false)
+        assertEquals(setOf("enhanceDefinitions"), RemovalMode.CLEAN.targets(entries, emptySet()))
+        assertEquals(setOf("main", "nsfw", "jailbreak", "unused"), RemovalMode.KEEP.targets(entries, setOf("enhanceDefinitions")))
+        assertTrue(RemovalMode.KEEP.targets(entries, emptySet()).isEmpty())
+        assertEquals(EntryStatus.CONDITIONAL, entries.single { it.id == "main" }.status)
+        assertEquals(EntryStatus.UNUSED, entries.single { it.id == "unused" }.status)
+    }
+
+    @Test
+    fun `playmate deletion stays in draft and can undo discard save and restore`() = runTest {
+        val root = temporary.newFolder("playmate-removal")
+        val repo = PresetRepository.playmate(root, mainDispatcher.dispatcher)
+        val vm = PresetViewModel(repo)
+        val active = repo.captureActive()
+        fun draft() = requireNotNull(vm.uiState.value.draft)
+        fun removeMain() {
+            val original = draft()
+            vm.applyRemoval(original, original.planRemoval(promptIds = setOf("main")))
+        }
+
+        vm.openEditor(active.id)
+        val stale = draft()
+        val plan = stale.planRemoval(promptIds = setOf("main"))
+        removeMain()
+        assertFalse(draft().prompts.any { it.identifier == "main" })
+        assertTrue(vm.uiState.value.dirty)
+        assertEquals(active, repo.captureActive())
+        vm.undoRemoval()
+        assertEquals(active, draft())
+        assertFalse(vm.uiState.value.dirty)
+        vm.setPromptEnabled("nsfw", false)
+        val edited = draft()
+        vm.applyRemoval(stale, plan)
+        assertEquals(edited, draft())
+        removeMain()
+        vm.undoRemoval()
+        assertEquals(edited, draft())
+        assertTrue(vm.uiState.value.dirty)
+
+        removeMain()
+        vm.cancelEditor()
+        vm.openEditor(active.id)
+        assertNull(vm.uiState.value.removalUndo)
+        assertEquals(active, draft())
+        removeMain()
+        vm.save()
+        assertNull(vm.uiState.value.removalUndo)
+        assertFalse(PresetRepository.playmate(root).captureActive().prompts.any { it.identifier == "main" })
+        assertEquals(BuiltInPresets.default, PresetRepository(root).captureActive())
+        vm.restoreInitial()
+        assertTrue(draft().prompts.any { it.identifier == "main" })
+        assertFalse(repo.captureActive().prompts.any { it.identifier == "main" })
+        vm.save()
+        assertTrue(PresetRepository.playmate(root).captureActive().prompts.any { it.identifier == "main" })
+    }
 
     @Test
     fun `low memory gives an actionable error and file length hints cannot truncate input`() {

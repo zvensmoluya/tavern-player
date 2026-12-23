@@ -65,6 +65,27 @@ class PlaymateReadingTest {
         assertTrue(overflow.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" && "玩伴" in it.message })
     }
 
+    @Test fun `independent settings are required and survive preset processing and context cuts`() {
+        val reading = input.playmateReading!!.copy(
+            story = listOf("old".repeat(3000), "last"),
+            builtInPersona = "{{char}}爱看热闹。",
+            chatInstructions = "只对{{user}}说话。{{incvar::test}}",
+        )
+        val trimmed = input.copy(playmateReading = reading, maxInputTokens = 2048)
+        val plan = (compiler.compile(trimmed) as CompilationResult.Success).plan
+        assertFalse(plan.messages.any { "oldold" in it.content })
+        val settings = plan.messages.filter { it.origin.stage == "playmate" &&
+            it.origin.sourceIds.single() in setOf("persona", "chat-instructions") }
+        assertEquals(2, settings.size)
+        assertTrue(settings.all { it.required && it.isSPresetProtected && it.role == MessageRole.SYSTEM })
+        assertTrue("白爱看热闹" in settings.first().content)
+        assertTrue("只对阿青说话。{{incvar::test}}" in settings.last().content)
+        assertFalse("test" in plan.runtimeState.localVariables)
+        val overflow = trimmed.copy(playmateReading = reading.copy(chatInstructions = "word ".repeat(6000)))
+        val failed = compiler.compile(overflow) as CompilationResult.Failure
+        assertTrue(failed.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" })
+    }
+
     @Test fun `missing history or a blank question cannot become a request to continue the story`() {
         val preset = input.preset.copy(promptOrder = input.preset.promptOrder.filterNot { it.identifier == "chatHistory" })
         for (request in listOf(input.copy(preset = preset), input.copy(history = input.history.dropLast(1)))) {

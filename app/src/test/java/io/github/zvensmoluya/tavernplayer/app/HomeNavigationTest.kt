@@ -67,6 +67,7 @@ class HomeNavigationTest {
         click("openPlaymate")
         click("playmateMore")
         compose.onNodeWithText("玩伴设置").performClick()
+        compose.waitUntil(8_000) { compose.onAllNodesWithTag("playmateEnable").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("playmateEnable").assertIsOn()
         compose.onNode(hasContentDescription("返回") and hasAnyAncestor(isDialog())).performClick()
         compose.onNodeWithContentDescription("关闭玩伴聊天").performClick()

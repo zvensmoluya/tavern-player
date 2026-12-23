@@ -31,6 +31,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.zvensmoluya.tavernplayer.R
+import io.github.zvensmoluya.tavernplayer.conversation.GenerationContextScreen
+import io.github.zvensmoluya.tavernplayer.conversation.GenerationTraceState
 import io.github.zvensmoluya.tavernplayer.conversation.SafeMarkdownText
 import io.github.zvensmoluya.tavernplayer.ui.CharacterPortrait
 import io.github.zvensmoluya.tavernplayer.ui.PlayerIcon
@@ -86,10 +88,12 @@ internal fun PlaymateSheet(
     onDismiss: () -> Unit,
     onRetrySave: (() -> Unit)? = null,
     onShortcut: (String) -> Unit = onSend,
+    trace: GenerationTraceState? = null,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var books by rememberSaveable(character.id) { mutableStateOf(false) }
     var confirmClear by rememberSaveable(character.id) { mutableStateOf(false) }
+    var contextOpen by rememberSaveable(character.id, trace != null) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val canWrite = ready && onRetrySave == null
     LaunchedEffect(canWrite) {
@@ -105,7 +109,8 @@ internal fun PlaymateSheet(
                 .padding(bottom = 8.dp).testTag("playmateSheet")) {
                 ChatHeading(character, modelName, presetName, onSettings, onDismiss,
                     mayExpand, expanded, onExpand = { expanded = !expanded },
-                    canClear = canWrite && lines.isNotEmpty() && !running, onClear = { confirmClear = true })
+                    hasContext = trace != null, onContext = { contextOpen = true },
+                    canClear = canWrite && (lines.isNotEmpty() || trace != null) && !running, onClear = { confirmClear = true })
                 Row(
                     Modifier.fillMaxWidth().testTag("playmateBooks").clickable(enabled = canWrite) { books = true }
                         .heightIn(min = 44.dp).padding(horizontal = 18.dp),
@@ -153,9 +158,12 @@ internal fun PlaymateSheet(
             }
         }
         if (books) ShareEntries(entries, shared, { onShare(it); books = false }, { books = false })
+        if (contextOpen && trace != null) {
+            GenerationContextScreen(trace, null, { null }, onDismiss = { contextOpen = false }, playmate = true)
+        }
         if (confirmClear) AlertDialog(
             onDismissRequest = { confirmClear = false }, title = { Text("清空玩伴聊天？") },
-            text = { Text("将清空本场对话中和${character.name}的聊天记录和草稿，保留主剧情和已分享的条目。此操作无法撤销。") },
+            text = { Text("将清空本场对话中和${character.name}的聊天记录、草稿和上一次玩伴请求，保留主剧情和已分享的条目。此操作无法撤销。") },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
             confirmButton = {
                 TextButton(onClick = { confirmClear = false; onClear() }, enabled = canWrite && !running,
@@ -169,6 +177,7 @@ internal fun PlaymateSheet(
 private fun ChatHeading(
     character: PlaymateOption, modelName: String, presetName: String, onSettings: () -> Unit, onDismiss: () -> Unit,
     mayExpand: Boolean, expanded: Boolean, onExpand: () -> Unit, canClear: Boolean, onClear: () -> Unit,
+    hasContext: Boolean, onContext: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -192,6 +201,7 @@ private fun ChatHeading(
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("玩伴设置") }, onClick = { menu = false; onSettings() })
+                DropdownMenuItem(text = { Text("玩伴上下文") }, enabled = hasContext, onClick = { menu = false; onContext() })
                 DropdownMenuItem(text = { Text("清空玩伴聊天") }, enabled = canClear, onClick = { menu = false; onClear() })
             }
         }

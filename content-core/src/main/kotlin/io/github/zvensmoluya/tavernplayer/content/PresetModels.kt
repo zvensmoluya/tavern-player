@@ -89,7 +89,7 @@ data class PresetPromptDefinition(
     val spresetConditionEnabled: Boolean
         get() = (raw["spreset_condition_enabled"] as? JsonPrimitive)?.booleanOrNull == true
     val isSPresetMetadata: Boolean
-        get() = identifier == "SPresetSettings" || identifier == "regexes-bindings"
+        get() = identifier == LEGACY_SETTINGS || identifier == LEGACY_REGEX
     val spresetConditionScript: String
         get() = (raw["spreset_condition_script"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
 }

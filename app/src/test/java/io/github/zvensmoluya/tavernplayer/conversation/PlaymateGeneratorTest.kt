@@ -61,9 +61,61 @@ class PlaymateGeneratorTest {
         val messages = fake.plan.messages.joinToString("\n") { it.content }
         assertTrue("店长认识旅人。" in messages && "门铃响了。" in messages && "你看这里！" in messages)
         assertFalse("小白" in messages)
+        assertFalse("白发红瞳" in messages)
+        assertTrue("环境或外貌描写" in messages)
         assertEquals(connection, fake.connection)
         assertEquals(128, fake.plan.maxOutputTokens)
         assertFalse(fake.plan.nativeToolsEnabled)
+    }
+
+    @Test fun `customized playmate survives a preset without character slots and each provider mapping`() {
+        val preset = BuiltInPresets.default.let { preset ->
+            preset.copy(promptOrder = preset.promptOrder.filter { it.identifier == "chatHistory" })
+        }
+        val custom = request.copy(
+            preset = preset, whiteName = "澄", whitePersona = "{{char}}和{{user}}喜欢猜谜。{{incvar::test}}",
+            chatInstructions = "{{char}}只说给{{user}}听，简短一点。",
+        )
+        val fake = FakeGenerator(flowOf(GenerationEvent.TextDelta("嗯")))
+        runBlocking { PlaymateGenerator(fake).generate(custom) {} }
+        val plan = fake.plan
+        val rule = plan.messages.single { it.origin.sourceIds == listOf("chat-instructions") }
+        assertTrue(rule.required)
+        assertTrue("澄只说给旅人听，简短一点。" in rule.content)
+        assertEquals("你看这个！", plan.messages[plan.messages.indexOf(rule) + 1].content)
+        assertFalse("test" in plan.runtimeState.localVariables)
+        for (protocol in ModelProtocol.entries) {
+            val preview = GenerationRequestMapper.map(connection.copy(protocol = protocol), plan).preview
+            val text = preview.captureText(plan)
+            assertTrue(protocol.name, text.single { "内置玩伴人设" in it.title }.text.contains("澄和旅人喜欢猜谜。{{incvar::test}}"))
+            assertTrue(protocol.name, text.single { "聊天要求" in it.title }.text.contains(rule.content))
+            assertTrue(protocol.name, text.any { "共同阅读 · 剧情" in it.title && "门铃响了" in it.text })
+            assertFalse(protocol.name, text.any { "小白" in it.text || "白发红瞳" in it.text })
+        }
+        runBlocking { PlaymateGenerator(fake).generate(custom.copy(chatInstructions = " ")) {} }
+        assertFalse(fake.plan.messages.any { it.origin.sourceIds == listOf("chat-instructions") })
+    }
+
+    @Test fun `trace captures mapped passages after a response but never claims a rejected request was sent`() {
+        var trace: GenerationTraceState? = null
+        for (success in listOf(true, false)) {
+            val fake = object : FakeGenerator(flowOf()) {
+                override fun stream(connection: StoredConnection, plan: GenerationPlan) = flow {
+                    emit(GenerationEvent.RequestPrepared(GenerationRequestMapper.map(connection, plan).preview))
+                    if (!success) error("rejected")
+                    emit(GenerationEvent.TextDelta("嗯"))
+                    emit(GenerationEvent.Usage(GenerationUsage(inputTokens = 410)))
+                }
+            }
+            val result = runCatching {
+                runBlocking { PlaymateGenerator(fake).generate(request, onTrace = { trace = it }) {} }
+            }
+            val plan = requireNotNull(trace?.plan)
+            assertEquals(success, result.isSuccess)
+            assertEquals(success, plan.sentPassages.any { "聊天要求" in it.title })
+            assertEquals(if (success) 410L else null, trace.usage?.inputTokens)
+            assertEquals(connection.selectedModel, trace.providerPreview?.model)
+        }
     }
 
     @Test fun `provider budget can trim early floors without generating twice`() {

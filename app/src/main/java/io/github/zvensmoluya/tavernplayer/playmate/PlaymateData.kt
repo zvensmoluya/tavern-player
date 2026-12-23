@@ -5,6 +5,7 @@ import io.github.zvensmoluya.tavernplayer.conversation.ChatUiState
 import io.github.zvensmoluya.tavernplayer.conversation.ConversationMessage
 import io.github.zvensmoluya.tavernplayer.conversation.ConversationRuntimeState
 import io.github.zvensmoluya.tavernplayer.conversation.Persona
+import io.github.zvensmoluya.tavernplayer.conversation.PlaymateDefaults
 import io.github.zvensmoluya.tavernplayer.storage.AtomicFileStore
 import java.io.File
 import java.util.UUID
@@ -24,6 +25,9 @@ internal data class PlaymateSettings(
     val recent: Int? = null,
     val shareShortcut: String = "你看这个！",
     val adviceShortcut: String = "帮我想想怎么回",
+    val whiteName: String = PlaymateDefaults.NAME,
+    val whitePersona: String = PlaymateDefaults.persona,
+    val chatInstructions: String = PlaymateDefaults.chatInstructions,
 ) {
     fun connection(chat: ChatUiState): StoredConnection? {
         if (connectionId == null) return chat.selectedConnection

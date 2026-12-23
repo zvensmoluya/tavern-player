@@ -84,8 +84,8 @@ internal fun PlaymateLauncher(model: PlaymateViewModel, library: CharacterLibrar
         return
     }
     val characterId = settings.characterId
-    val option = remember(library.characters, library.covers, characterId) {
-        if (characterId == null) PlaymateOption("", "小白")
+    val option = remember(library.characters, library.covers, characterId, settings.whiteName) {
+        if (characterId == null) PlaymateOption("", settings.whiteName)
         else PlaymateOption(characterId, library.characters.find { it.id == characterId }?.name ?: "角色不可用",
             library.avatarPath(characterId))
     }
@@ -114,5 +114,6 @@ internal fun PlaymateLauncher(model: PlaymateViewModel, library: CharacterLibrar
         onStop = thread::stop, onClear = thread::clear, onShare = thread::share,
         onSettings = { showSettings = true }, onDismiss = { opened = false },
         onRetrySave = if (thread.unsaved) thread::retrySave else null,
+        trace = thread.lastTrace,
     )
 }

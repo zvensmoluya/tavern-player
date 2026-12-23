@@ -76,8 +76,8 @@ data class ChatSquashSettings(
     val reSplit: Boolean = false,
 )
 
-private const val LEGACY_SETTINGS = "SPresetSettings"
-private const val LEGACY_REGEX = "regexes-bindings"
+internal const val LEGACY_SETTINGS = "SPresetSettings"
+internal const val LEGACY_REGEX = "regexes-bindings"
 
 private fun MutableList<CompatibilityDiagnostic>.warning(code: String, message: String, source: String? = null) {
     add(CompatibilityDiagnostic(CompatibilitySeverity.WARNING, code, message, source))
@@ -237,47 +237,4 @@ internal fun resolvePresetRegexes(
         id.isNullOrBlank() || seen.add(id)
     }
     return JsonArray(rules)
-}
-
-/** Only clear populated fallback lists on deletion. Keep unrelated fields and opaque payloads intact. */
-internal fun clearLegacyRegexes(
-    root: MutableMap<String, JsonElement>,
-    prompts: List<PresetPromptDefinition>,
-): List<PresetPromptDefinition> {
-    if (root["regex_scripts"] !is JsonArray &&
-        (root["extensions"] as? JsonObject)?.get("regex_scripts") !is JsonArray
-    ) return prompts
-
-    fun JsonObject.clearList(vararg path: String): JsonObject {
-        val key = path.first()
-        val value = this[key] ?: return this
-        val replacement = if (path.size > 1 && value is JsonObject) {
-            value.clearList(*path.drop(1).toTypedArray())
-        } else if (path.size == 1 && value is JsonArray && value.any { it is JsonObject }) {
-            JsonArray(emptyList())
-        } else return this
-        return if (replacement === value) this else JsonObject(this + (key to replacement))
-    }
-    if (root["regex_scripts"] is JsonArray) root["regex_scripts"] = JsonArray(emptyList())
-    (root["extensions"] as? JsonObject)?.let {
-        root["extensions"] = it.clearList("SPreset", "RegexBinding", "regexes")
-    }
-    (root["prompt_order"] as? JsonArray)?.let { buckets ->
-        val old = buckets.getOrNull(1) as? JsonObject ?: return@let
-        val updated = old.clearList("xiaobai_ext", "regexBindings", "scripts")
-        if (updated !== old) root["prompt_order"] = JsonArray(buckets.toMutableList().apply { set(1, updated) })
-    }
-    return prompts.map { prompt ->
-        when (prompt.identifier) {
-            LEGACY_SETTINGS -> {
-                val old = parseJson(prompt.content) as? JsonObject ?: return@map prompt
-                val updated = old.clearList("RegexBinding", "regexes")
-                if (updated === old) prompt else prompt.copy(content = updated.toString())
-            }
-            LEGACY_REGEX -> if ((parseJson(prompt.content) as? JsonArray)?.any { it is JsonObject } == true) {
-                prompt.copy(content = "[]")
-            } else prompt
-            else -> prompt
-        }
-    }
 }

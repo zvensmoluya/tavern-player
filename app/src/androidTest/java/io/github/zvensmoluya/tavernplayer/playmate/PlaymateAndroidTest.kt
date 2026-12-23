@@ -61,6 +61,7 @@ class PlaymateAndroidTest {
         val fake = object : ConversationGenerator {
             override fun stream(connection: StoredConnection, plan: GenerationPlan) = flow {
                 requests.add(plan.messages.joinToString("\n") { it.content })
+                emit(GenerationEvent.RequestPrepared(GenerationRequestMapper.map(connection, plan).preview))
                 emit(GenerationEvent.TextDelta("窗外还下着雨呢。"))
                 emit(GenerationEvent.Finished("stop"))
             }
@@ -83,7 +84,9 @@ class PlaymateAndroidTest {
         compose.setContent { TavernPlayerTheme { PlaymateLauncher(model, CharacterLibraryUiState(), chat) } }
         compose.waitUntil(5_000) { model.settings != null }
         compose.onNodeWithTag("openPlaymate").assertDoesNotExist()
-        compose.runOnIdle { model.configure(PlaymateSettings(enabled = true)) }
+        compose.runOnIdle { model.configure(PlaymateSettings(
+            enabled = true, whiteName = "阿雪", whitePersona = "{{char}}喜欢猜谜。", chatInstructions = "简短一点。",
+        )) }
         compose.onNodeWithTag("openPlaymate").performClick()
         compose.waitUntil(8_000) { compose.onAllNodes(hasTestTag("playmateBooks") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("playmateBooks").performClick()
@@ -93,13 +96,25 @@ class PlaymateAndroidTest {
         compose.onNodeWithTag("playmateShortcut0").performClick()
         compose.waitUntil(12_000) { compose.onAllNodesWithText("窗外还下着雨呢。").fetchSemanticsNodes().isNotEmpty() }
         val prompt = requests.single()
-        for (text in listOf("店员今天值班", "门铃响了", "我带了伞", "你看这个！")) assertTrue(text, text in prompt)
+        for (text in listOf("店员今天值班", "门铃响了", "我带了伞", "你看这个！", "阿雪喜欢猜谜。", "简短一点。")) assertTrue(text, text in prompt)
         for (text in listOf("隐藏设定", "隐藏推理", "本轮写作要求", "未完成片段", "还没写完")) assertFalse(text, text in prompt)
+        compose.onNodeWithTag("playmateMore").performClick()
+        compose.onNodeWithText("玩伴上下文").performClick()
+        compose.onNodeWithTag("playmateContextSearch").performTextReplacement("聊天要求")
+        compose.onNodeWithText("玩伴 · 聊天要求").assertExists()
+        compose.onNodeWithText("简短一点。", substring = true).assertExists()
+        compose.onNodeWithTag("playmateContextSearch").performTextReplacement("门铃")
+        compose.onNodeWithText("共同阅读 · 剧情").assertExists()
+        compose.onNodeWithText("玩伴 · 聊天要求").assertDoesNotExist()
+        compose.onNodeWithText("返回").performClick()
+        assertEquals(1, requests.size)
         compose.onNodeWithContentDescription("关闭玩伴聊天").performClick()
         val store = PlaymateStore(folder)
         val key = PlaymateKey("scene", null)
         compose.waitUntil(5_000) { runBlocking { store.read(key) }.messages.size == 2 }
         val saved = runBlocking { store.read(key) }
+        assertEquals("阿雪", saved.messages.last().authorName)
+        assertFalse(folder.resolve("tavern/playmates/${key.id}.json").readText().contains("门铃"))
         assertEquals(listOf("你看这个！", "窗外还下着雨呢。"), saved.messages.map { it.content })
         assertEquals(setOf("setting:DESCRIPTION"), saved.shared)
         assertEquals("还没写完", chat.input)

@@ -27,6 +27,7 @@ private enum class ContextPage(val label: String) { TEXT("正文"), OMITTED("未
 internal fun GenerationContextScreen(
     summary: GenerationTraceState, reply: ChatMessageState?,
     readSavedPlan: suspend (String) -> GenerationPlan?, onDismiss: () -> Unit,
+    playmate: Boolean = false,
 ) {
     val variantId = summary.plan?.deferredPartsVariantId
     var details by remember(variantId) { mutableStateOf<GenerationPlan?>(null) }
@@ -48,6 +49,7 @@ internal fun GenerationContextScreen(
     val plan = details ?: summary.plan
     val trace = details?.let { summary.copy(plan = it, compileTrace = it.trace, compileDiagnostics = it.diagnostics) } ?: summary
     var page by rememberSaveable(summary.replyMessageId, variantId) { mutableStateOf(ContextPage.TEXT) }
+    var search by rememberSaveable { mutableStateOf("") }
     val pending = variantId != null && details == null
     val title = when {
         pending || plan?.nativeToolCall != null -> "上一轮上下文"
@@ -57,13 +59,14 @@ internal fun GenerationContextScreen(
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Scaffold(topBar = {
-            TopAppBar(title = { Text(title) }, navigationIcon = {
+            TopAppBar(title = { Text(if (playmate) "玩伴上下文" else title) }, navigationIcon = {
                 TextButton(onClick = onDismiss) { Text("返回") }
             })
         }) { insets ->
             Column(Modifier.fillMaxSize().padding(insets)) {
                 plan?.presetName?.takeIf { it.isNotBlank() }?.let { name ->
-                    Text("本轮预设 · $name", Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    val label = if (playmate) title else "本轮预设"
+                    Text("$label · $name", Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -80,7 +83,17 @@ internal fun GenerationContextScreen(
                         Tab(selected = page == tab, onClick = { page = tab }, text = { Text(tab.label) })
                     }
                 }
-                key(page, summary.replyMessageId) {
+                if (playmate && page == ContextPage.TEXT) {
+                    OutlinedTextField(
+                        search, { search = it }, singleLine = true, placeholder = { Text("搜索来源或正文") },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+                            .testTag("playmateContextSearch"),
+                        trailingIcon = if (search.isEmpty()) null else {
+                            { TextButton(onClick = { search = "" }) { Text("清除") } }
+                        },
+                    )
+                }
+                key(page, summary.replyMessageId, search) {
                     LazyColumn(Modifier.fillMaxSize().testTag("traceSheet"),
                         contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         when {
@@ -112,7 +125,7 @@ internal fun GenerationContextScreen(
                                         Text("这里展示本轮编排结果。记录中缺少已发送正文的确认。",
                                             style = MaterialTheme.typography.bodySmall)
                                     }
-                                    contextText(plan)
+                                    contextText(plan, search.trim())
                                 }
                             }
                         }
@@ -123,7 +136,7 @@ internal fun GenerationContextScreen(
     }
 }
 
-private fun LazyListScope.contextText(plan: GenerationPlan) {
+private fun LazyListScope.contextText(plan: GenerationPlan, search: String) {
     plan.nativeToolCall?.let { call ->
         if (call.name != PlayerDiceTool.definition.name) {
             contextPassage(ContextPassage("预设工具 · ${call.displayName.ifBlank { call.name }}", call.formattedMessage))
@@ -139,7 +152,14 @@ private fun LazyListScope.contextText(plan: GenerationPlan) {
         }
     }
     val passages = plan.sentPassages.ifEmpty { plan.messages.flatMap { it.contextPassages() } }
-    passages.filter { it.text.isNotBlank() }.forEach { contextPassage(it) }
+    val matches = passages.filter { passage ->
+        passage.text.isNotBlank() && (search.isEmpty() ||
+            passage.title.contains(search, ignoreCase = true) || passage.text.contains(search, ignoreCase = true))
+    }
+    if (search.isNotEmpty()) item {
+        Text(if (matches.isEmpty()) "没有匹配的内容" else "找到 ${matches.size} 段", style = MaterialTheme.typography.bodySmall)
+    }
+    matches.forEach { contextPassage(it) }
 }
 
 private fun LazyListScope.contextPassage(passage: ContextPassage) {

@@ -44,8 +44,14 @@ internal fun PlaymateSettingsScreen(
     onPresets: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val builtin = PlaymateOption("", "小白")
-    val options = remember(characters) { listOf(builtin) + characters.filter { it.id.isNotEmpty() } }
+    val scroll = rememberScrollState()
+    var editor by rememberSaveable { mutableStateOf<PlaymateText?>(null) }
+    editor?.let { page ->
+        PlaymateTextEditor(page, settings, onSave = onChange, onClose = { editor = null })
+        return
+    }
+    val builtin = PlaymateOption("", settings.whiteName)
+    val options = remember(characters, builtin) { listOf(builtin) + characters.filter { it.id.isNotEmpty() } }
     val selected = options.firstOrNull { it.id == settings.characterId.orEmpty() }
     val model = connections.firstOrNull { it.id == settings.connectionId }
     val modelSummary = when {
@@ -61,7 +67,7 @@ internal fun PlaymateSettingsScreen(
         })
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
-            .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
+            .verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Surface(color = colors.primaryContainer, shape = MaterialTheme.shapes.extraLarge) {
                 Column(Modifier.fillMaxWidth().testTag("playmateEnable")
@@ -82,10 +88,20 @@ internal fun PlaymateSettingsScreen(
                         Setting("玩伴角色", selected?.name ?: "原角色已不可用，请重新选择", PlayerSymbol.CHARACTERS) {
                             edit = Edit.CHARACTER
                         }
+                        Setting(PlaymateText.WHITE.title,
+                            if (settings.characterId == null) "修改名字和性格" else "切回${settings.whiteName}后生效",
+                            PlayerSymbol.EDIT) { editor = PlaymateText.WHITE }
                         Setting(Edit.PERSONA.title, settings.persona?.name ?: "跟随默认身份 · ${defaultPersona.name}",
                             PlayerSymbol.PERSON) { edit = Edit.PERSONA }
+                    }
+                }
+                Surface(color = colors.surfaceContainerLow, shape = MaterialTheme.shapes.large) {
+                    Column {
                         Setting(Edit.MODEL.title, modelSummary, PlayerSymbol.MODEL) { edit = Edit.MODEL }
                         Setting("玩伴预设", presetName, PlayerSymbol.PRESET, onPresets)
+                        Setting(PlaymateText.CHAT.title, "所有玩伴共用，切换预设后保留", PlayerSymbol.EDIT) {
+                            editor = PlaymateText.CHAT
+                        }
                     }
                 }
                 Surface(color = colors.surfaceContainerLow, shape = MaterialTheme.shapes.large) {

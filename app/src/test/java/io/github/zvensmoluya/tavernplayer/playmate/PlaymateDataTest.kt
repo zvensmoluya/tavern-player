@@ -66,7 +66,8 @@ class PlaymateDataTest {
     @Test fun `a restart restores one transcript and selection per conversation and card`() = runBlocking {
         val store = PlaymateStore(folder.root)
         assertFalse(store.settings().enabled)
-        val settings = PlaymateSettings(enabled = true, characterId = "a", recent = 20)
+        val settings = PlaymateSettings(enabled = true, characterId = "a", recent = 20,
+            whiteName = "阿雪", whitePersona = "旧朋友", chatInstructions = "")
         store.save(settings)
         val key = PlaymateKey("first", "a")
         val record = PlaymateRecord(
@@ -80,5 +81,14 @@ class PlaymateDataTest {
         assertEquals(PlaymateRecord(), restored.read(PlaymateKey("first", null)))
         assertEquals(PlaymateRecord(), restored.read(PlaymateKey("first", "b")))
         assertEquals(PlaymateRecord(), restored.read(PlaymateKey("branch", "a")))
+    }
+
+    @Test fun `existing settings adopt editable defaults without resetting the chosen model or shortcut`() = runBlocking {
+        val directory = folder.newFolder("tavern", "playmates")
+        directory.resolve("settings.json").writeText(
+            """{"enabled":true,"connectionId":"side","modelId":"first","shareShortcut":"快看"}"""
+        )
+        val settings = PlaymateStore(folder.root).settings()
+        assertEquals(PlaymateSettings(enabled = true, connectionId = "side", modelId = "first", shareShortcut = "快看"), settings)
     }
 }

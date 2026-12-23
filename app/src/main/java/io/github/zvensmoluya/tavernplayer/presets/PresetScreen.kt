@@ -68,8 +68,11 @@ import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationSettings
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationTrigger
 import io.github.zvensmoluya.tavernplayer.content.PresetPromptDefinition
+import io.github.zvensmoluya.tavernplayer.content.PresetRemovalPlan
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
+import io.github.zvensmoluya.tavernplayer.content.canRemove
+import io.github.zvensmoluya.tavernplayer.content.editableRegexes
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -92,6 +95,8 @@ data class PresetScreenActions(
     val delete: (String) -> Unit = {},
     val exportCurrent: () -> Unit = {},
     val copyForPlaymate: (PresetAsset) -> Unit = {},
+    val applyRemoval: (PresetAsset, PresetRemovalPlan) -> Unit = { _, _ -> },
+    val undoRemoval: () -> Unit = {},
 )
 
 @Composable
@@ -169,6 +174,8 @@ fun PresetRoute(
             saveAndClose = viewModel::saveAndClose,
             saveAs = viewModel::saveAs,
             copyForPlaymate = viewModel::copyForPlaymate,
+            applyRemoval = viewModel::applyRemoval,
+            undoRemoval = viewModel::undoRemoval,
             restoreInitial = viewModel::restoreInitial,
             delete = viewModel::delete,
             exportCurrent = {
@@ -365,7 +372,7 @@ private fun PresetEditor(
         promptDetailId != null -> {
             val prompt = preset.prompts.firstOrNull { it.identifier == promptDetailId }
             if (prompt != null) {
-                PromptDetailPage(prompt, editable, actions) { promptDetailId = null }
+                PromptDetailPage(preset, prompt, editable, actions) { promptDetailId = null }
             } else {
                 promptDetailId = null
             }
@@ -373,7 +380,7 @@ private fun PresetEditor(
         regexDetailId != null -> {
             val regex = preset.regexScripts.firstOrNull { it.id == regexDetailId }
             if (regex != null) {
-                RegexDetailPage(regex) { regexDetailId = null }
+                RegexDetailPage(preset, regex, editable, actions) { regexDetailId = null }
             } else {
                 regexDetailId = null
             }
@@ -390,8 +397,10 @@ private fun PresetEditor(
             actions = actions,
             onBack = { page = PresetEditorPage.MAIN },
         )
-        page == PresetEditorPage.BATCH -> PromptBatchPage(
+        page == PresetEditorPage.BATCH || page == PresetEditorPage.REGEX_BATCH -> PresetBatchPage(
             preset = preset,
+            regex = page == PresetEditorPage.REGEX_BATCH,
+            undo = state.removalUndo,
             actions = actions,
             onBack = { page = PresetEditorPage.MAIN },
         )
@@ -408,6 +417,7 @@ private fun PresetEditor(
             onOpenParameters = { page = PresetEditorPage.REQUEST_PARAMETERS },
             onOpenAdvanced = { page = PresetEditorPage.ADVANCED },
             onOpenBatch = { page = PresetEditorPage.BATCH },
+            onOpenRegexBatch = { page = PresetEditorPage.REGEX_BATCH },
             onSaveAs = {
                 saveAsName = "${preset.name} 分支"
                 saveAsVisible = true
@@ -465,7 +475,7 @@ private fun PresetEditor(
         AlertDialog(
             onDismissRequest = { restoreConfirmation = false },
             title = { Text("恢复初始设置？") },
-            text = { Text("当前草稿会恢复到导入、内置或创建分支时的状态；保存后才会生效。") },
+            text = { Text("整个草稿会恢复到导入、内置或创建副本时的状态，包括当时的提示词和文本处理规则。保存后生效。") },
             confirmButton = {
                 TextButton(onClick = {
                     restoreConfirmation = false
@@ -497,6 +507,7 @@ private fun PresetEditor(
 private enum class PresetEditorPage {
     MAIN,
     BATCH,
+    REGEX_BATCH,
     REQUEST_PARAMETERS,
     ADVANCED,
 }
@@ -516,13 +527,15 @@ private fun PresetMainEditor(
     onOpenParameters: () -> Unit,
     onOpenAdvanced: () -> Unit,
     onOpenBatch: () -> Unit,
+    onOpenRegexBatch: () -> Unit,
     onSaveAs: () -> Unit,
     onRestore: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val quickPrompts = preset.quickPromptDefinitions()
+    val editableRegexes = remember(preset.regexScripts) { preset.editableRegexes() }
     val unusedPromptCount = preset.prompts.count { definition ->
-        !definition.marker && !definition.isSPresetMetadata && preset.promptOrder.none { it.identifier == definition.identifier }
+        definition.canRemove && preset.promptOrder.none { it.identifier == definition.identifier }
     }
     val enabledRequestParameters = PresetGenerationParameter.entries.count(
         preset.generationSettings::isEnabled,
@@ -546,6 +559,13 @@ private fun PresetMainEditor(
                     }
                 },
                 actions = {
+                    if (state.removalUndo != null) {
+                        TextButton(
+                            modifier = Modifier.testTag("undoRemoval"),
+                            enabled = editable,
+                            onClick = actions.undoRemoval,
+                        ) { Text("撤销删除") }
+                    }
                     TextButton(
                         modifier = Modifier.testTag("savePreset"),
                         enabled = state.dirty && !state.busy,
@@ -570,25 +590,24 @@ private fun PresetMainEditor(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("批量调整", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                            TextButton(
+                                modifier = Modifier.testTag("openPromptBatch"),
+                                enabled = editable && preset.prompts.any { it.canRemove },
+                                onClick = onOpenBatch,
+                            ) { Text("提示词") }
+                            TextButton(
+                                modifier = Modifier.testTag("openRegexBatch"),
+                                enabled = editable && editableRegexes.isNotEmpty(),
+                                onClick = onOpenRegexBatch,
+                            ) { Text("文本处理") }
+                        }
                     }
                 }
             }
             item("quick-prompt-title") {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        "Prompt 开关",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    if (quickPrompts.isNotEmpty()) {
-                        TextButton(
-                            modifier = Modifier.testTag("openPromptBatch"),
-                            enabled = editable,
-                            onClick = onOpenBatch,
-                        ) { Text("搜索与批量调整") }
-                    }
-                }
+                Text("Prompt 开关", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
             if (quickPrompts.isEmpty()) {
                 item("quick-prompt-empty") { StatusText("这个 Preset 没有可供玩家调整的普通 Prompt。") }
@@ -610,14 +629,17 @@ private fun PresetMainEditor(
             }
             if (unusedPromptCount > 0) {
                 item("unused-prompt-note") {
-                    StatusText("另有 $unusedPromptCount 个未进入编排的 Prompt 定义已完整保留；开关不会把它们追加到队列。")
+                    StatusText("另有 $unusedPromptCount 个未编排的提示词，可在「批量调整」中查看和删除。")
                 }
             }
             item("regex-title") {
                 Text("文本处理开关", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
             if (preset.regexScripts.isEmpty()) item("regex-empty") { StatusText("没有 Preset Regex") }
-            items(preset.regexScripts, key = { "regex-${it.id}" }) { regex ->
+            if (editableRegexes.size < preset.regexScripts.size) item("regex-conflicts") {
+                StatusText("${preset.regexScripts.size - editableRegexes.size} 条规则使用重复 ID，已原样保留，无法单独编辑或删除。")
+            }
+            items(editableRegexes, key = { "regex-${it.id}" }) { regex ->
                 QuickSetting(
                     rowTag = "regex-${regex.id}",
                     switchTag = "regex-enabled-${regex.id}",
@@ -726,6 +748,7 @@ private fun RegexDefinition.scopeDescription(): String = when {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PromptDetailPage(
+    preset: PresetAsset,
     prompt: PresetPromptDefinition,
     editable: Boolean,
     actions: PresetScreenActions,
@@ -737,6 +760,11 @@ internal fun PromptDetailPage(
             TopAppBar(
                 title = { Text(prompt.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
+                actions = {
+                    if (editable && prompt.canRemove) {
+                        RemoveEntryButton(preset, prompt.identifier, false, actions, onBack)
+                    }
+                },
             )
         },
     ) { padding ->
@@ -829,7 +857,13 @@ internal fun PromptDetailPage(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RegexDetailPage(regex: RegexDefinition, onBack: () -> Unit) {
+internal fun RegexDetailPage(
+    preset: PresetAsset,
+    regex: RegexDefinition,
+    editable: Boolean,
+    actions: PresetScreenActions,
+    onBack: () -> Unit,
+) {
     var showMatch by rememberSaveable { mutableStateOf(false) }
     var showReplacement by rememberSaveable { mutableStateOf(false) }
     val matchBlocks = if (showMatch) remember(regex.findRegex) { regex.findRegex.sourceBlocks() } else emptyList()
@@ -841,6 +875,9 @@ private fun RegexDetailPage(regex: RegexDefinition, onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("文本处理详情") },
                 navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
+                actions = {
+                    if (editable) RemoveEntryButton(preset, regex.id, true, actions, onBack)
+                },
             )
         },
     ) { padding ->
