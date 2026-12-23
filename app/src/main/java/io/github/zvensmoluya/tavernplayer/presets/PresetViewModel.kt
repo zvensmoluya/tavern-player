@@ -220,10 +220,18 @@ class PresetViewModel(
 
     fun saveAs(name: String) {
         val draft = _uiState.value.draft ?: return
+        createCopy("已另存并切换到") { repository.saveAs(draft, name) }
+    }
+
+    fun copyForPlaymate(preset: PresetAsset) {
+        createCopy("玩伴已使用副本") { repository.copyForPlaymate(preset) }
+    }
+
+    private fun createCopy(message: String, create: suspend () -> PresetAsset) {
         if (_uiState.value.busy) return
         _uiState.update { it.copy(busy = true, message = null) }
         viewModelScope.launch {
-            runCatching { repository.saveAs(draft, name) }
+            runCatching { create() }
                 .onSuccess { copied ->
                     _uiState.update {
                         it.copy(
@@ -231,7 +239,7 @@ class PresetViewModel(
                             draft = copied,
                             dirty = false,
                             busy = false,
-                            message = "已另存并切换到 ${copied.name}",
+                            message = "$message ${copied.name}",
                         )
                     }
                 }

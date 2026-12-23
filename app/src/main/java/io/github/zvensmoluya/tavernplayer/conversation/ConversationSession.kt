@@ -1178,19 +1178,6 @@ class ConversationSession(
         }
     }
 
-    private suspend fun NormalGenerationInput.withPresetScripts(connection: StoredConnection, type: String): NormalGenerationInput {
-        val settings = preset.sPreset
-        val squash = settings.chatSquash
-        val source = connection.spresetSource()
-        return copy(
-            spresetDecisions = QuickJsSPresetConditions().evaluate(this, source, type),
-            spresetPostScript = if (squash.squashedPostScriptEnable) QuickJsSPresetPostScript(squash.squashedPostScript) else null,
-            spresetFinalRequest = settings.finalRequestProcessing.takeIf { it.enabled }?.let {
-                QuickJsSPresetFinalRequest(it.script, source, modelId, type, character.promptName, persona.name)
-            },
-        )
-    }
-
     private suspend fun generate(
         connection: StoredConnection,
         generationId: String,
@@ -2329,7 +2316,7 @@ private fun PersistedMessageStatus.toUiStatus(): ChatMessageStatus = when (this)
 
 private fun Long.toIntSafe(): Int? = takeIf { it in 1..Int.MAX_VALUE }?.toInt()
 
-private fun Throwable.userMessage(): String = when (this) {
+internal fun Throwable.userMessage(): String = when (this) {
     is GatewayException.Authentication -> credentialFailureText(null)
     is GatewayException.AuthenticationFailure -> credentialFailureText(status)
     is GatewayException.RateLimited -> "请求过于频繁，请稍后再试"

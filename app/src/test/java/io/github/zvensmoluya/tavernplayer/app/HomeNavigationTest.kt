@@ -13,6 +13,7 @@ import io.github.zvensmoluya.tavernplayer.characters.*
 import io.github.zvensmoluya.tavernplayer.connections.*
 import io.github.zvensmoluya.tavernplayer.conversation.*
 import io.github.zvensmoluya.tavernplayer.personas.*
+import io.github.zvensmoluya.tavernplayer.playmate.PlaymateViewModel
 import io.github.zvensmoluya.tavernplayer.presets.*
 import io.github.zvensmoluya.tavernplayer.transfer.ShelfTransferReceiver
 import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
@@ -38,6 +39,39 @@ class HomeNavigationTest {
     private lateinit var back: OnBackPressedDispatcher
 
     @After fun close() { models.clear(); repository?.close() }
+
+    @Test fun `playmate is opt in and returning from its settings preserves the main draft`() {
+        val fixture = fixture()
+        compose.setContent { TavernPlayerTheme {
+            back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+            fixture.Content()
+        } }
+        fun click(tag: String) {
+            compose.waitUntil(8_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag(tag).performClick()
+        }
+        click("recent-${fixture.conversationId}")
+        click("chatInput")
+        compose.onNodeWithTag("openPlaymate").assertDoesNotExist()
+        click("backToCharacter")
+        click("tab-MY")
+        compose.onNodeWithTag("mySettings").performScrollToNode(hasTestTag("openPlaymateSettings"))
+        click("openPlaymateSettings")
+        click("playmateEnable")
+        compose.runOnIdle { back.onBackPressed() }
+        click("tab-CONVERSATIONS")
+        click("recent-${fixture.conversationId}")
+        click("openPlaymate")
+        compose.onNodeWithContentDescription("关闭玩伴聊天").performClick()
+        compose.onNodeWithTag("chatInput").performTextReplacement("写到一半")
+        click("openPlaymate")
+        click("playmateMore")
+        compose.onNodeWithText("玩伴设置").performClick()
+        compose.onNodeWithTag("playmateEnable").assertIsOn()
+        compose.onNode(hasContentDescription("返回") and hasAnyAncestor(isDialog())).performClick()
+        compose.onNodeWithContentDescription("关闭玩伴聊天").performClick()
+        compose.onNodeWithTag("chatInput").assertTextContains("写到一半")
+    }
 
     @Test fun `pick a recent player line from history and rename it manually from chat`() {
         val fixture = fixture()
@@ -183,6 +217,8 @@ class HomeNavigationTest {
         val library = keep(CharacterLibraryViewModel(characters, conversations, personas, presets,
             ShelfTransferReceiver { error("unused") }))
         return Fixture(card.character.id, saved.id, library,
+            playmates = { keep(PlaymateViewModel(androidx.test.core.app.ApplicationProvider.getApplicationContext(),
+                { presets }, { error("No generation during navigation") }, root)) },
             chat = { keep(ChatViewModel(connections, PromptCompiler(), object : ConversationGenerator {
                 override fun stream(connection: StoredConnection, plan: GenerationPlan): Flow<GenerationEvent> = error("No generation during navigation")
             }, conversations, presets, projectionDispatcher = dispatcher.dispatcher)) },
@@ -194,13 +230,16 @@ class HomeNavigationTest {
         val characterId: String, val conversationId: String, val library: CharacterLibraryViewModel,
         chat: () -> ChatViewModel, connections: () -> ModelConnectionsViewModel,
         presets: () -> PresetViewModel, persona: () -> PersonaViewModel,
+        playmates: () -> PlaymateViewModel,
     ) {
         private val chat by lazy(chat)
         private val connections by lazy(connections)
         private val presets by lazy(presets)
         private val persona by lazy(persona)
+        private val playmates by lazy(playmates)
         @androidx.compose.runtime.Composable fun Content() {
             TavernPlayerApp({ chat }, { connections }, library, { presets }, { persona },
+                playmates = { playmates },
                 appearance = io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance(), saveAppearance = {})
         }
     }

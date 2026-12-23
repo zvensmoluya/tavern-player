@@ -28,6 +28,65 @@ class PresetRepositoryTest {
     val temporary = TemporaryFolder()
 
     @Test
+    fun `playmate copies and imports have independent selection persistence and restore points`() = runTest {
+        val root = temporary.newFolder("playmate")
+        val io = StandardTestDispatcher(testScheduler)
+        val main = PresetRepository(root, ioDispatcher = io)
+        main.importPreset(presetJson(0.7), "Writer.json")
+        val original = main.captureActive()
+        val source = main.save(original.copy(prompts = original.prompts.map {
+            if (it.identifier == "main") it.copy(content = "Updated") else it
+        }))
+        val mainLibrary = main.library.value
+        val companion = PresetRepository.playmate(root, io)
+        assertEquals(BuiltInPresets.playmate, companion.captureActive())
+        assertEquals(4_096, companion.captureActive().generationSettings.maxOutputTokens)
+        val first = companion.copyForPlaymate(source)
+        val second = companion.copyForPlaymate(source)
+        assertNotEquals(first.id, second.id)
+        assertNotEquals(first.name, second.name)
+        companion.save(second.withPromptSwitches(setOf("main", "chatHistory"), enabled = false))
+
+        val reopened = PresetRepository.playmate(root, io)
+        assertEquals(second.id, reopened.captureActive().id)
+        assertFalse(reopened.captureActive().promptOrder.single { it.identifier == "main" }.enabled)
+        assertTrue(reopened.captureActive().promptOrder.single { it.identifier == "chatHistory" }.enabled)
+        val restored = reopened.initialVersion(second.id)
+        assertEquals("Updated", restored.prompts.single { it.identifier == "main" }.content)
+        assertTrue(restored.promptOrder.single { it.identifier == "main" }.enabled)
+        assertTrue(reopened.get(first.id)!!.promptOrder.single { it.identifier == "main" }.enabled)
+        reopened.importPreset(presetJson(0.9), "Other.json")
+        assertEquals("Other", reopened.captureActive().name)
+        reopened.delete(reopened.captureActive().id)
+        assertEquals(BuiltInPresets.playmate.id, reopened.captureActive().id)
+        val edited = reopened.save(reopened.captureActive().withPromptSwitches(setOf("main"), enabled = false))
+        val reset = PresetRepository.playmate(root, io).initialVersion(edited.id)
+        assertTrue(reset.promptOrder.single { it.identifier == "main" }.enabled)
+        assertEquals(BuiltInPresets.playmate.prompts.first().content, reset.prompts.first().content)
+        assertSame(mainLibrary, main.library.value)
+        assertEquals(source.id, PresetRepository(root, ioDispatcher = io).captureActive().id)
+        assertEquals(source.contentSha256, PresetRepository(root, ioDispatcher = io).captureActive().contentSha256)
+    }
+
+    @Test
+    fun `batch switches never move prompts or affect structural and conditional entries`() {
+        val base = BuiltInPresets.playmate
+        val preset = base.copy(prompts = base.prompts.map {
+            if (it.identifier == "main") it.copy(raw = buildJsonObject {
+                put("spreset_condition_enabled", true)
+            }) else it
+        })
+        val updated = preset.withPromptSwitches(
+            setOf("main", "nsfw", "jailbreak", "chatHistory", "worldInfoAfter", "missing"),
+            enabled = false,
+        )
+        assertEquals(preset.promptOrder.map {
+            if (it.identifier == "nsfw" || it.identifier == "jailbreak") it.copy(enabled = false) else it
+        }, updated.promptOrder)
+        assertEquals(preset.prompts, updated.prompts)
+    }
+
+    @Test
     fun `import deduplicates content allocates names and persists complete source`() = runTest {
         val root = temporary.newFolder("preset-import")
         var importedId = 0

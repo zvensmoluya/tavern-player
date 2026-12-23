@@ -60,7 +60,7 @@ class PresetLibraryState internal constructor(
     }
 
     val activePreset: PresetAsset
-        get() = presets.firstOrNull { it.id == activePresetId } ?: BuiltInPresets.default
+        get() = presets.firstOrNull { it.id == activePresetId } ?: presets.first { it.builtIn }
 }
 
 interface ActivePresetSource {
@@ -100,13 +100,20 @@ class InvalidPresetNameException : PresetRepositoryException("Preset 名称不�
  * and extensions remain inert data unless a separate supported runtime explicitly consumes them.
  */
 @OptIn(ExperimentalSerializationApi::class)
-class PresetRepository(
-    filesDir: File,
+class PresetRepository private constructor(
+    private val root: File,
+    private val builtIn: PresetAsset,
     private val importer: PresetImporter = PresetImporter(),
     private val idFactory: () -> String = { UUID.randomUUID().toString() },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ActivePresetSource {
-    private val root = File(filesDir, "tavern/presets")
+    constructor(
+        filesDir: File,
+        importer: PresetImporter = PresetImporter(),
+        idFactory: () -> String = { UUID.randomUUID().toString() },
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) : this(File(filesDir, "tavern/presets"), BuiltInPresets.default, importer, idFactory, ioDispatcher)
+
     private val manifestFile = File(root, MANIFEST_FILE)
     private val selectionFile = File(root, "selection.json")
     private var manifestRevision: String? = null
@@ -226,21 +233,33 @@ class PresetRepository(
             findRequired(preset.id)
             val requested = requestedName.trim().takeIf(String::isNotEmpty) ?: throw InvalidPresetNameException()
             if (hasNameConflict(requested)) throw PresetNameConflictException(requested)
-            val current = PresetExporter.withCurrentSource(preset)
-            val source = current.source
-            val fingerprint = PresetExporter.fingerprint(source)
-            val copied = current.snapshot().copy(
-                id = uniqueId(),
-                sourceSha256 = fingerprint,
-                contentSha256 = fingerprint,
-                name = requested,
-                source = source,
-                initialState = PresetInitialState(source),
-                builtIn = false,
-            )
-            persistAndPublish(_library.value.presets + copied, copied.id)
-            copied.snapshot()
+            copyAndActivate(preset, requested)
         }
+    }
+
+    // The current source becomes the copy's reset point, independently of the original preset.
+    // A second copy intentionally remains distinct even when the source JSON hasn't changed.
+    internal suspend fun copyForPlaymate(preset: PresetAsset): PresetAsset = write {
+        check(builtIn.id == BuiltInPresets.playmate.id)
+        mutex.withLock {
+            copyAndActivate(preset, allocateName(preset.name, _library.value.presets))
+        }
+    }
+
+    private fun copyAndActivate(preset: PresetAsset, name: String): PresetAsset {
+        val current = PresetExporter.withCurrentSource(preset)
+        val source = current.source
+        val fingerprint = PresetExporter.fingerprint(source)
+        val copied = current.snapshot().copy(
+            id = uniqueId(),
+            sourceSha256 = fingerprint,
+            contentSha256 = fingerprint,
+            name = name,
+            initialState = PresetInitialState(source),
+            builtIn = false,
+        )
+        persistAndPublish(_library.value.presets + copied, copied.id)
+        return copied.snapshot()
     }
 
     fun initialVersion(presetId: String): PresetAsset {
@@ -267,7 +286,7 @@ class PresetRepository(
             if (preset.builtIn) throw BuiltInPresetMutationException()
             val users = _library.value.presets.filterNot { it.id == presetId }
             val nextActive = if (_library.value.activePresetId == presetId) {
-                BuiltInPresets.DEFAULT_ID
+                builtIn.id
             } else {
                 _library.value.activePresetId
             }
@@ -294,7 +313,7 @@ class PresetRepository(
                 "delete" -> {
                     if (requireNotNull(target).builtIn) throw BuiltInPresetMutationException()
                     presets = presets.filterNot { it.id == id }
-                    if (active == id) active = BuiltInPresets.DEFAULT_ID
+                    if (active == id) active = builtIn.id
                 }
                 "rename", "create", "replace" -> {
                     val name = if (operation == "replace") requireNotNull(target).name else args.text("name").trim()
@@ -409,10 +428,10 @@ class PresetRepository(
     }
 
     private fun libraryState(presets: List<PresetAsset>, requestedActiveId: String?, version: Long): PresetLibraryState {
-        val activeId = requestedActiveId?.takeIf { id -> presets.any { it.id == id } } ?: BuiltInPresets.DEFAULT_ID
+        val activeId = requestedActiveId?.takeIf { id -> presets.any { it.id == id } } ?: builtIn.id
         return PresetLibraryState(
-            presets = listOf(presets.first { it.id == BuiltInPresets.DEFAULT_ID }) +
-                presets.filter { it.id != BuiltInPresets.DEFAULT_ID }.sortedWith(PRESET_ORDER),
+            presets = listOf(presets.first { it.id == builtIn.id }) +
+                presets.filter { it.id != builtIn.id }.sortedWith(PRESET_ORDER),
             activePresetId = activeId,
             version = version,
         )
@@ -421,17 +440,15 @@ class PresetRepository(
     private fun normalizeLoaded(presets: List<PresetAsset>): List<PresetAsset> {
         val accepted = mutableListOf<PresetAsset>()
         val ids = mutableSetOf<String>()
-        val persistedBuiltIn = presets.firstOrNull { it.id == BuiltInPresets.DEFAULT_ID }
-        val builtIn = persistedBuiltIn?.copy(
-            id = BuiltInPresets.DEFAULT_ID,
-            sourceSha256 = BuiltInPresets.default.sourceSha256,
-            initialState = BuiltInPresets.default.initialState,
+        val persistedBuiltIn = presets.firstOrNull { it.id == builtIn.id }
+        accepted += persistedBuiltIn?.copy(
+            sourceSha256 = builtIn.sourceSha256,
+            initialState = builtIn.initialState,
             builtIn = true,
-        )?.let(::normalize) ?: BuiltInPresets.default
-        accepted += builtIn
-        ids += BuiltInPresets.DEFAULT_ID
+        )?.let(::normalize) ?: builtIn
+        ids += builtIn.id
         presets.forEach { candidate ->
-            if (candidate.id == BuiltInPresets.DEFAULT_ID || candidate.id.isBlank() || !ids.add(candidate.id)) return@forEach
+            if (candidate.id.isBlank() || !ids.add(candidate.id)) return@forEach
             val named = candidate.copy(
                 name = allocateName(candidate.name, accepted),
                 builtIn = false,
@@ -450,9 +467,12 @@ class PresetRepository(
         )
     }
 
-    private companion object {
-        const val MANIFEST_FILE = "library.json"
-        const val MAX_ID_ATTEMPTS = 100
+    companion object {
+        private const val MANIFEST_FILE = "library.json"
+        private const val MAX_ID_ATTEMPTS = 100
+
+        fun playmate(filesDir: File, ioDispatcher: CoroutineDispatcher = Dispatchers.IO): PresetRepository =
+            PresetRepository(File(filesDir, "tavern/playmate-presets"), BuiltInPresets.playmate, ioDispatcher = ioDispatcher)
     }
 }
 

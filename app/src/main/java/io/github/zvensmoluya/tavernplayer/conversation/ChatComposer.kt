@@ -65,6 +65,7 @@ internal fun ChatComposer(
     onFocused: () -> Unit,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
+    playmate: (@Composable () -> Unit)? = null,
 ) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(focusInput, state.canDraft) {
@@ -126,6 +127,7 @@ internal fun ChatComposer(
         }
         // 保持同一个输入节点，让输入法组词、光标和选区随布局一起保留。
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
+            if (!expanded) playmate?.invoke()
             val field = if (expanded) Modifier.fillMaxHeight() else Modifier.heightIn(min = 56.dp)
                 .background(colors.surfaceContainerLow, shape)
                 .border(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outlineVariant, shape)

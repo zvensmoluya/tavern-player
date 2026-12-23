@@ -10,6 +10,10 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import io.github.zvensmoluya.tavernplayer.conversation.PlaymateGenerator
+import io.github.zvensmoluya.tavernplayer.playmate.PlaymateViewModel
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -26,6 +30,17 @@ import io.github.zvensmoluya.tavernplayer.ui.theme.darkReadingSurface
 class MainActivity : ComponentActivity() {
     private val notifications by viewModels<ReplyNotifications>()
     private val graph by lazy { AppGraph(this) }
+    private val playmates by viewModels<PlaymateViewModel> {
+        val services = graph
+        val app = application
+        viewModelFactory {
+            initializer {
+                PlaymateViewModel(app, { services.presetRepository }, {
+                    PlaymateGenerator(services.conversationGenerator, ejsRuntime = services.ejsRuntime)
+                })
+            }
+        }
+    }
     private val modelConnectionsViewModel by viewModels<ModelConnectionsViewModel> {
         ModelConnectionsViewModel.Factory(graph.connectionRepository, graph.gateway)
     }
@@ -111,6 +126,7 @@ class MainActivity : ComponentActivity() {
                     { graph.worldBookRepository },
                     appearance, graph.libraryPreferences::setAppearance,
                     notifications = notifications,
+                    playmates = { playmates },
                 )
             }
         }

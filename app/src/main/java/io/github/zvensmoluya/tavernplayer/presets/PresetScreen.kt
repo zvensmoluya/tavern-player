@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -59,6 +60,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.PresetExporter
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
@@ -88,12 +91,31 @@ data class PresetScreenActions(
     val restoreInitial: () -> Unit = {},
     val delete: (String) -> Unit = {},
     val exportCurrent: () -> Unit = {},
+    val copyForPlaymate: (PresetAsset) -> Unit = {},
 )
+
+@Composable
+fun PlaymatePresetRoute(
+    repository: PresetRepository,
+    mainRepository: PresetRepository,
+    onBack: () -> Unit,
+) {
+    val owner = LocalActivity.current as ViewModelStoreOwner
+    val viewModel = remember(owner, repository) {
+        ViewModelProvider(owner, PresetViewModel.Factory(repository))["playmate-presets", PresetViewModel::class.java]
+    }
+    val mainLibrary by mainRepository.library.collectAsState()
+    PresetRoute(viewModel, onBack = {
+        viewModel.cancelEditor()
+        onBack()
+    }, copySources = mainLibrary.presets)
+}
 
 @Composable
 fun PresetRoute(
     viewModel: PresetViewModel,
     onBack: () -> Unit,
+    copySources: List<PresetAsset>? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
@@ -132,6 +154,7 @@ fun PresetRoute(
 
     PresetScreen(
         state = state,
+        copySources = copySources,
         actions = PresetScreenActions(
             back = onBack,
             importFile = { importLauncher.launch(arrayOf("application/json", "text/json", "text/plain")) },
@@ -145,6 +168,7 @@ fun PresetRoute(
             save = viewModel::save,
             saveAndClose = viewModel::saveAndClose,
             saveAs = viewModel::saveAs,
+            copyForPlaymate = viewModel::copyForPlaymate,
             restoreInitial = viewModel::restoreInitial,
             delete = viewModel::delete,
             exportCurrent = {
@@ -161,10 +185,11 @@ fun PresetRoute(
 fun PresetScreen(
     state: PresetUiState,
     actions: PresetScreenActions,
+    copySources: List<PresetAsset>? = null,
 ) {
     val draft = state.draft
     if (draft == null) {
-        PresetCenter(state, actions)
+        PresetCenter(state, actions, copySources)
     } else {
         key(draft.id) { PresetEditor(state, draft, actions) }
     }
@@ -172,11 +197,36 @@ fun PresetScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PresetCenter(state: PresetUiState, actions: PresetScreenActions) {
+private fun PresetCenter(state: PresetUiState, actions: PresetScreenActions, copySources: List<PresetAsset>?) {
+    var copying by rememberSaveable { mutableStateOf(false) }
+    if (copying && copySources != null) {
+        AlertDialog(
+            onDismissRequest = { copying = false },
+            title = { Text("从主笔预设复制") },
+            text = {
+                LazyColumn {
+                    item { StatusText("点选后，玩伴会使用独立副本。主笔的选择和原预设都保持不变。") }
+                    items(copySources, key = PresetAsset::id) { source ->
+                        TextButton(
+                            modifier = Modifier.fillMaxWidth().testTag("copy-preset-${source.id}"),
+                            onClick = {
+                                copying = false
+                                actions.copyForPlaymate(source)
+                            },
+                        ) {
+                            Text(source.name, modifier = Modifier.weight(1f))
+                            Text("复制")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { copying = false }) { Text("取消") } },
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("预设") },
+                title = { Text(if (copySources != null) "玩伴预设" else "预设") },
                 navigationIcon = { TextButton(onClick = actions.back) { Text("返回") } },
                 actions = {
                     TextButton(
@@ -193,6 +243,15 @@ private fun PresetCenter(state: PresetUiState, actions: PresetScreenActions) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (copySources != null) {
+                item("copy") {
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth().testTag("copyFromMainPreset"),
+                        enabled = !state.busy && copySources.isNotEmpty(),
+                        onClick = { copying = true },
+                    ) { Text("从主笔预设复制") }
+                }
+            }
             state.message?.let { message -> item("message") { StatusText(message) } }
             if (state.importDiagnostics.isNotEmpty()) {
                 item("diagnostics") {
@@ -331,6 +390,11 @@ private fun PresetEditor(
             actions = actions,
             onBack = { page = PresetEditorPage.MAIN },
         )
+        page == PresetEditorPage.BATCH -> PromptBatchPage(
+            preset = preset,
+            actions = actions,
+            onBack = { page = PresetEditorPage.MAIN },
+        )
         else -> PresetMainEditor(
             listState = mainListState,
             snackbar = snackbar,
@@ -343,6 +407,7 @@ private fun PresetEditor(
             onOpenRegex = { regexDetailId = it },
             onOpenParameters = { page = PresetEditorPage.REQUEST_PARAMETERS },
             onOpenAdvanced = { page = PresetEditorPage.ADVANCED },
+            onOpenBatch = { page = PresetEditorPage.BATCH },
             onSaveAs = {
                 saveAsName = "${preset.name} 分支"
                 saveAsVisible = true
@@ -431,6 +496,7 @@ private fun PresetEditor(
 
 private enum class PresetEditorPage {
     MAIN,
+    BATCH,
     REQUEST_PARAMETERS,
     ADVANCED,
 }
@@ -449,6 +515,7 @@ private fun PresetMainEditor(
     onOpenRegex: (String) -> Unit,
     onOpenParameters: () -> Unit,
     onOpenAdvanced: () -> Unit,
+    onOpenBatch: () -> Unit,
     onSaveAs: () -> Unit,
     onRestore: () -> Unit,
     onDelete: () -> Unit,
@@ -507,7 +574,21 @@ private fun PresetMainEditor(
                 }
             }
             item("quick-prompt-title") {
-                Text("Prompt 开关", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "Prompt 开关",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (quickPrompts.isNotEmpty()) {
+                        TextButton(
+                            modifier = Modifier.testTag("openPromptBatch"),
+                            enabled = editable,
+                            onClick = onOpenBatch,
+                        ) { Text("搜索与批量调整") }
+                    }
+                }
             }
             if (quickPrompts.isEmpty()) {
                 item("quick-prompt-empty") { StatusText("这个 Preset 没有可供玩家调整的普通 Prompt。") }
@@ -644,7 +725,7 @@ private fun RegexDefinition.scopeDescription(): String = when {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PromptDetailPage(
+internal fun PromptDetailPage(
     prompt: PresetPromptDefinition,
     editable: Boolean,
     actions: PresetScreenActions,
@@ -1313,7 +1394,7 @@ private fun StatusText(message: String) {
 private fun PresetAsset.withGeneration(transform: PresetGenerationSettings.() -> PresetGenerationSettings): PresetAsset =
     copy(generationSettings = generationSettings.transform())
 
-private fun PresetAsset.quickPromptDefinitions(): List<PresetPromptDefinition> {
+internal fun PresetAsset.quickPromptDefinitions(): List<PresetPromptDefinition> {
     val definitions = prompts.associateBy(PresetPromptDefinition::identifier)
     return promptOrder.mapNotNull { entry -> definitions[entry.identifier]?.takeUnless { it.marker || it.isSPresetMetadata } }
 }

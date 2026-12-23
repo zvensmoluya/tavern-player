@@ -819,8 +819,14 @@ class PromptCompiler(
         val processHistory = shouldSquash || (!squash.enabled && squash.squashedPostScriptEnable)
         val shouldProject = processHistory || spreset.finalRequestProcessing.enabled || !spreset.forcedPostProcessing.isNullOrEmpty() ||
             declarations.definitions.isNotEmpty() || nativeTools.isNotEmpty()
-        val preparedForTransport = if (input.preset.controlSettings.squashSystemMessages)
+        val squashed = if (input.preset.controlSettings.squashSystemMessages)
             squashSystemMessages(prepared, trace, shouldProject) else prepared
+        val preparedForTransport = if (input.playmateReading == null) squashed else
+            input.playmateReading.attach(squashed, input) ?: run {
+                diagnostics += error("PLAYMATE_MISSING_INPUT",
+                    "玩伴预设未保留本轮提问，请检查聊天历史是否已启用，或正文是否被替换规则清空。")
+                return CompilationResult.Failure(diagnostics, trace)
+            }
         val prefill = ejs.resolve(restoreContent(expandedPrefill))
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
 

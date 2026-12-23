@@ -294,6 +294,8 @@ class ContextBudgeter(
                 DiagnosticSeverity.ERROR,
                 "MANDATORY_CONTEXT_OVERFLOW",
                 when {
+                    input.playmateReading != null ->
+                        "最新剧情、分享的设定、提问和玩伴提示合计超过上下文容量，请减少分享内容或调整玩伴预设。"
                     input.rewrite != null ->
                         "回复草稿、改写要求与其他必选内容合计超过输入预算，请缩短改写要求或增加上下文容量。"
                     working.any { it.origin.stage == TURN_GUIDANCE_STAGE } ->
@@ -309,7 +311,8 @@ class ContextBudgeter(
     }
 
     private fun oldestRemovableIndex(messages: List<PreparedMessage>, candidates: List<BudgetMessage>): Int {
-        val history = messages.indexOfFirst { !it.required && it.origin.stage == "chat-history" && !it.isLastUserMessage(messages) }
+        val history = messages.indexOfFirst { !it.required && (it.origin.stage == PLAYMATE_STORY_STAGE ||
+            (it.origin.stage == "chat-history" && !it.isLastUserMessage(messages))) }
         if (history >= 0) return history
         val examples = messages.indexOfFirst { !it.required && it.origin.stage == "dialogue-example" }
         if (examples >= 0) return examples

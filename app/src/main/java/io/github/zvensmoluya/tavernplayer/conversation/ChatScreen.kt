@@ -113,6 +113,7 @@ fun ChatRoute(
     focusInput: Boolean = false,
     onFocused: () -> Unit = {},
     readRewritePrompt: suspend () -> String = { DEFAULT_REWRITE_PROMPT },
+    playmate: (@Composable () -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     val presetState by presetViewModel.uiState.collectAsState()
@@ -121,6 +122,7 @@ fun ChatRoute(
         conversationTitle = conversationTitle ?: state.character.name,
         links = links, focusInput = focusInput, onFocused = onFocused, startAtOpening = startAtOpening,
         presetState = presetState,
+        playmate = playmate,
         showChatAvatars = showChatAvatars,
         browserEnvironment = viewModel.browserEnvironment,
         worldBookLibrary = worldBookLibrary,
@@ -256,6 +258,7 @@ fun ChatScreen(
     bottomBarInsets: WindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
     showChatAvatars: Boolean = false,
     conversationTitle: String = state.character.name,
+    playmate: (@Composable () -> Unit)? = null,
     links: BranchLinks = BranchLinks(),
     startAtOpening: Boolean = false,
     focusInput: Boolean = false,
@@ -431,7 +434,7 @@ fun ChatScreen(
                         }
                     }
                     if (state.readOnlyReason == null) ChatComposer(turnState, actions, focusInput, onFocused,
-                        expanded = writing, onExpandedChange = { writing = it })
+                        expanded = writing, onExpandedChange = { writing = it }, playmate = playmate)
                     else Text("仅可阅读历史 · ${state.readOnlyReason}", modifier = Modifier.padding(12.dp))
                 }
             }

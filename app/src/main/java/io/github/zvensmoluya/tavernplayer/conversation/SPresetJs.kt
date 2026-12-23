@@ -71,6 +71,19 @@ internal object SPresetJs {
     }
 }
 
+internal suspend fun NormalGenerationInput.withPresetScripts(connection: StoredConnection, type: String): NormalGenerationInput {
+    val settings = preset.sPreset
+    val squash = settings.chatSquash
+    val source = connection.spresetSource()
+    return copy(
+        spresetDecisions = QuickJsSPresetConditions().evaluate(this, source, type),
+        spresetPostScript = if (squash.squashedPostScriptEnable) QuickJsSPresetPostScript(squash.squashedPostScript) else null,
+        spresetFinalRequest = settings.finalRequestProcessing.takeIf { it.enabled }?.let {
+            QuickJsSPresetFinalRequest(it.script, source, modelId, type, character.promptName, persona.name)
+        },
+    )
+}
+
 internal fun StoredConnection.spresetSource(): String = when (protocol) {
     ModelProtocol.ANTHROPIC_MESSAGES -> "claude"
     ModelProtocol.GEMINI_INTERACTIONS, ModelProtocol.GEMINI_GENERATE_CONTENT ->

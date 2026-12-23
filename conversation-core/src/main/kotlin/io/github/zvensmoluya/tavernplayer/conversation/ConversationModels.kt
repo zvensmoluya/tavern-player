@@ -240,6 +240,8 @@ data class NormalGenerationInput(
     val boundTools: List<PresetToolDefinition> = emptyList(),
     val toolDiagnostics: List<CompilationDiagnostic> = emptyList(),
     val rewrite: RewriteRequest? = null,
+    /** Read-only story excerpts for a playmate request. Never part of the playmate's own history. */
+    val playmateReading: PlaymateReading? = null,
 )
 
 @Serializable

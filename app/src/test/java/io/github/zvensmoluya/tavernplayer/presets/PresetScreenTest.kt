@@ -21,11 +21,13 @@ import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 
@@ -34,6 +36,64 @@ import org.robolectric.annotation.Config
 class PresetScreenTest {
     @get:Rule
     val compose = createComposeRule()
+
+    @get:Rule
+    val temporary = TemporaryFolder()
+
+    @Test
+    fun `playmate preset chooser copies a main asset without activating the original`() {
+        val root = temporary.newFolder("playmate")
+        val main = PresetRepository(root, ioDispatcher = Dispatchers.Unconfined)
+        val playmate = PresetRepository.playmate(root, Dispatchers.Unconfined)
+        val original = main.captureActive()
+        var closed = false
+        compose.setContent {
+            TavernPlayerTheme {
+                PlaymatePresetRoute(playmate, main) { closed = true }
+            }
+        }
+        compose.onNodeWithText("玩伴预设").assertIsDisplayed()
+        compose.onNodeWithTag("copyFromMainPreset").performClick()
+        compose.onNodeWithTag("copy-preset-${original.id}").performClick()
+        compose.onNodeWithTag("prompt-enabled-main").performClick()
+        compose.onNodeWithTag("cancelPresetEdit").performClick()
+        compose.onNodeWithText("保存并返回").performClick()
+        compose.onNodeWithText("玩伴预设").assertIsDisplayed()
+        compose.onNodeWithText("返回").performClick()
+        assertTrue(closed)
+        assertEquals(original, main.captureActive())
+        assertFalse(playmate.captureActive().promptOrder.single { it.identifier == "main" }.enabled)
+    }
+
+    @Test
+    fun `search and batch change only selected switches in the local draft`() {
+        val original = editablePreset()
+        var draft by mutableStateOf(original)
+        compose.setContent {
+            TavernPlayerTheme {
+                PresetScreen(
+                    state = PresetUiState(draft = draft, dirty = draft != original),
+                    actions = PresetScreenActions(updateDraft = { draft = it(draft) }),
+                )
+            }
+        }
+        compose.onNodeWithTag("openPromptBatch").performClick()
+        compose.onNodeWithTag("promptSearch").performTextReplacement("FICTIONAL")
+        compose.onNodeWithTag("batch-prompt-main").performClick()
+        compose.onNodeWithTag("batch-prompt-nsfw").assertDoesNotExist()
+        compose.onNodeWithTag("promptSearch").performTextReplacement("Auxiliary")
+        compose.onNodeWithTag("batch-details-nsfw").performClick()
+        compose.onNodeWithTag("promptName-nsfw").assertIsDisplayed()
+        compose.onNodeWithText("返回").performClick()
+        compose.onNodeWithTag("batch-prompt-nsfw").performClick()
+        compose.onNodeWithText("已选 2 项").assertExists()
+        compose.onNodeWithText("停用").performClick()
+        compose.onNodeWithText("返回").performClick()
+        compose.onNodeWithTag("savePreset").assertIsEnabled()
+        assertEquals(original.promptOrder.map {
+            if (it.identifier in setOf("main", "nsfw")) it.copy(enabled = false) else it
+        }, draft.promptOrder)
+    }
 
     @Test
     fun `center shows active metadata and opens an asset`() {

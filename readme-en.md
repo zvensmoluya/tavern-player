@@ -70,7 +70,11 @@ Once your draft reaches three lines, you can expand it to full screen. Tap **提
 
 Tap **改写** under the latest reply to revise the selected version using the current model, preset, and world books. You can add a one-time request such as “Keep the dialogue and trim the scenery.” Switch between versions to compare them. Open **我的 → 改写提示词** to edit the shared prompt in full screen. You can undo a reset before saving.
 
-While waiting for a reply, you can draft your next message, return to the list or browse another conversation. The list shows which conversation is generating. Only one reply can run at a time. If a stream ends early, the text stays available with a short explanation.
+While waiting for a reply, you can draft your next message, return to the list or browse another conversation. The list shows which conversation is generating. Only one main story reply can run at a time. If a stream ends early, the text stays available with a short explanation.
+
+Enable **我的 → 玩伴** to invite a playmate into a private side chat. Tap the portrait beside the composer to share a reaction, ask how to reply, or type your own message. Sending a message makes a separate, potentially billable request, even while a main reply is in progress. The playmate reads both sides of the story, excluding unfinished streams. You can limit the history and share specific character settings and world book entries. Side chats and sharing choices are saved separately for each conversation and playmate character.
+
+Use the built-in playmate or choose a character card. The playmate follows your main model by default and can use a different connection, model, and player identity. Its preset library is separate. Import a preset or copy one from the main library, then search and toggle prompts in batches without changing the original.
 
 Enable background reply notifications under **My** to hear when a reply finishes, ends early or fails while the app is in the background. Notifications hide names and chat content. Tap to return to the conversation. Android may stop the app before a reply finishes.
 

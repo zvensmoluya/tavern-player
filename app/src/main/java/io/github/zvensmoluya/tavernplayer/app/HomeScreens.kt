@@ -145,10 +145,11 @@ internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets
     showChatAvatars: Boolean, onShowChatAvatars: (Boolean) -> Unit,
     appearance: ReadingAppearance, saveAppearance: suspend (ReadingAppearance) -> Unit,
     onOpenRewritePrompt: () -> Unit,
+    onPlaymate: (() -> Unit)? = null,
     notifications: ReplyNotifications? = null) {
     var showTheme by rememberSaveable { mutableStateOf(false) }
     Scaffold(topBar = { LibraryHeader("我的", "你的身份与故事偏好") }) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+        LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).testTag("mySettings"),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item {
@@ -173,6 +174,9 @@ internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets
             }
             item {
                 SettingsEntry("改写提示词", "设置改写回复时的通用要求", PlayerSymbol.EDIT, "openRewritePrompt", onOpenRewritePrompt)
+            }
+            if (onPlaymate != null) item {
+                SettingsEntry("玩伴", "邀请一位朋友陪你看剧情、想回复", PlayerSymbol.CHAT, "openPlaymateSettings", onPlaymate)
             }
             item {
                 SettingsEntry("主题配色", appearance.theme.title, PlayerSymbol.THEME, "openReadingTheme") { showTheme = true }

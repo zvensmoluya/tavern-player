@@ -27,10 +27,14 @@ import io.github.zvensmoluya.tavernplayer.connections.ModelConnectionsViewModel
 import io.github.zvensmoluya.tavernplayer.conversation.BranchLinks
 import io.github.zvensmoluya.tavernplayer.conversation.storage.ConversationSummary
 import io.github.zvensmoluya.tavernplayer.conversation.ChatRoute
+import io.github.zvensmoluya.tavernplayer.conversation.ChatUiState
 import io.github.zvensmoluya.tavernplayer.conversation.ChatViewModel
 import io.github.zvensmoluya.tavernplayer.conversation.ConversationTitleDialog
 import io.github.zvensmoluya.tavernplayer.personas.PersonaRoute
 import io.github.zvensmoluya.tavernplayer.personas.PersonaViewModel
+import io.github.zvensmoluya.tavernplayer.playmate.PlaymateLauncher
+import io.github.zvensmoluya.tavernplayer.playmate.PlaymateSettingsRoute
+import io.github.zvensmoluya.tavernplayer.playmate.PlaymateViewModel
 import io.github.zvensmoluya.tavernplayer.presets.PresetRoute
 import io.github.zvensmoluya.tavernplayer.presets.PresetViewModel
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance
@@ -46,6 +50,7 @@ fun TavernPlayerApp(
     appearance: ReadingAppearance,
     saveAppearance: suspend (ReadingAppearance) -> Unit,
     notifications: ReplyNotifications? = null,
+    playmates: (() -> PlaymateViewModel)? = null,
 ) {
     val libraryState by characterLibraryViewModel.uiState.collectAsState()
     val generatingId = notifications?.tracker?.generatingId?.collectAsState()?.value
@@ -154,7 +159,14 @@ fun TavernPlayerApp(
                     )
                     AppSurface.MY -> MyScreen(libraryState.persona, ::openPersona, ::openPresets, ::openWorldBooks,
                         libraryState.showChatAvatars, characterLibraryViewModel::setShowChatAvatars, appearance, saveAppearance,
-                        onOpenRewritePrompt = { surface = AppSurface.REWRITE_PROMPT }, notifications = notifications)
+                        onOpenRewritePrompt = { surface = AppSurface.REWRITE_PROMPT }, notifications = notifications,
+                        onPlaymate = if (playmates == null) null else ({ surface = AppSurface.PLAYMATE }))
+                    AppSurface.PLAYMATE -> {
+                        val models by connectionsViewModel().uiState.collectAsState()
+                        PlaymateSettingsRoute(requireNotNull(playmates)(), libraryState, models.connections) {
+                            surface = AppSurface.MY
+                        }
+                    }
                     AppSurface.REWRITE_PROMPT -> RewritePromptScreen(
                         read = characterLibraryViewModel::readRewritePrompt,
                         save = characterLibraryViewModel::setRewritePrompt,
@@ -220,6 +232,9 @@ fun TavernPlayerApp(
                         onCreated = { id, from, focus -> visitChat(id, null, from, focus) },
                         focusInput = focusInput, onFocused = { focusInput = false },
                         viewModel = chatViewModel(),
+                        playmate = playmates?.let { provider ->
+                            { state -> PlaymateLauncher(provider(), libraryState, state) }
+                        },
                         presetViewModel = presetViewModel,
                         showChatAvatars = libraryState.showChatAvatars,
                         readRewritePrompt = characterLibraryViewModel::readRewritePrompt,
@@ -282,6 +297,7 @@ internal enum class AppSurface {
     PRESET_CENTER,
     GLOBAL_WORLD_BOOKS,
     REWRITE_PROMPT,
+    PLAYMATE,
     PERSONA,
 }
 
@@ -308,6 +324,7 @@ private fun OpenedConversation(
     focusInput: Boolean,
     onFocused: () -> Unit,
     viewModel: ChatViewModel,
+    playmate: (@Composable (ChatUiState) -> Unit)?,
     presetViewModel: () -> PresetViewModel,
     showChatAvatars: Boolean,
     readRewritePrompt: suspend () -> String,
@@ -348,6 +365,7 @@ private fun OpenedConversation(
             BranchLinks(current, parent?.displayTitle(state.character.name), summaries.filter { it.branch?.parentId == conversationId }, anchor, replyEntry)
         }
         ChatRoute(viewModel, presetViewModel(), links = links, onVisit = onVisit,
+            playmate = { playmate?.invoke(state) },
             readRewritePrompt = readRewritePrompt,
             focusInput = focusInput, onFocused = onFocused, startAtOpening = opening,
             conversationTitle = links.current?.displayTitle(state.character.name) ?: state.character.name,
