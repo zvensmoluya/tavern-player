@@ -32,7 +32,10 @@ internal class FloorInterceptor private constructor(
 
         private const val TEXT_STAGE = "floor-text"
         private const val MARKER = """\s*(?:LATEST_USER_INPUT|USER_INPUT_LIBRARY|占位2)\s*"""
-        private val userMarker = Regex("""\{\{$MARKER}}|\[_${MARKER}_]""")
+        // Android ICU requires escaped closing delimiters. Keep this optional matcher off the chat startup path.
+        private val userMarker by lazy { Regex("""\{\{$MARKER\}\}|\[_${MARKER}_\]""") }
+
+        fun containsUserMarker(text: String) = userMarker.containsMatchIn(text)
 
         fun applied(plan: GenerationPlan) = plan.messages.lastOrNull()?.origin?.stage == STAGE
         fun insertedText(plan: GenerationPlan) = plan.trace.lastOrNull()?.stage == TEXT_STAGE
@@ -44,7 +47,7 @@ internal class FloorInterceptor private constructor(
         val transport = settings["toolTransport"] == JsonPrimitive(true)
         // Some presets enable the user library by default without adding its marker.
         if (!transport && settings["textLibraryPromptEnabled"] != JsonPrimitive(true) &&
-            plan.messages.none { userMarker.containsMatchIn(it.content) }) return plan
+            plan.messages.none { containsUserMarker(it.content) }) return plan
         if (protocol != ModelProtocol.OPENAI_RESPONSES || plan.nativeToolsEnabled || plan.tools.isNotEmpty() ||
             plan.messages.any { it.injection != null } || plan.assistantPrefill.isNotEmpty()
         ) return plan.copy(diagnostics = plan.diagnostics + CompilationDiagnostic(DiagnosticSeverity.WARNING,

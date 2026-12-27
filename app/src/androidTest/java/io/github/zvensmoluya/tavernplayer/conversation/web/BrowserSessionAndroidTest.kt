@@ -6,6 +6,7 @@ import android.webkit.WebView
 import androidx.core.view.allViews
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
@@ -29,6 +30,7 @@ import io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader
 import io.github.zvensmoluya.tavernplayer.content.BrowserScriptSource
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
 import io.github.zvensmoluya.tavernplayer.presets.PresetLibraryState
+import io.github.zvensmoluya.tavernplayer.presets.PresetRepository
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingAppearance
 import io.github.zvensmoluya.tavernplayer.ui.theme.ReadingTheme
 import io.github.zvensmoluya.tavernplayer.ui.theme.TavernPlayerTheme
@@ -46,6 +48,47 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(AndroidJUnit4::class)
 class BrowserSessionAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun openSavedAndNewChatsWithDefaultPreset() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val graph = AppGraph(context)
+        val root = File(context.cacheDir, "chat-open-${UUID.randomUUID()}")
+        val presets = PresetRepository(root)
+        fun repository() = ConversationRepository(root, graph.promptCompiler, prepareBrowser = graph.browserEnvironment::prepare)
+        fun create(store: ConversationRepository, name: String) = runBlocking {
+            store.create(CharacterAsset(name, name = name, firstMessage = "Hello"), Persona("p", "User"), presets.captureActive()).id
+        }
+        try {
+            val saved = repository().use { create(it, "Saved") }
+            repository().use { store ->
+                val session = compose.runOnUiThread {
+                    ConversationSession(graph.connectionRepository, graph.promptCompiler, graph.conversationGenerator,
+                        store, presets, browserEnvironment = graph.browserEnvironment)
+                }
+                try {
+                    compose.setContent {
+                        TavernPlayerTheme {
+                            ChatScreen(session.uiState.collectAsState().value, ChatScreenActions(
+                                updateInput = session::updateInput, send = {}, cancel = {}, retry = {},
+                                selectModel = { _, _ -> }, reset = {}, openModels = {}),
+                                browserEnvironment = graph.browserEnvironment, browserInvoke = session::invokeBrowser)
+                        }
+                    }
+                    fun open(id: String, name: String) {
+                        compose.runOnUiThread { session.loadConversation(id) }
+                        compose.waitUntil(15_000) { session.uiState.value.let { it.conversationId == id && !it.busy } }
+                        compose.onNodeWithText(name).assertIsDisplayed()
+                        compose.onNodeWithTag("chatInput").assertIsDisplayed()
+                    }
+                    open(saved, "Saved")
+                    open(create(store, "New"), "New")
+                } finally {
+                    val closed = compose.runOnUiThread { session.close() }
+                    runBlocking { closed.join() }
+                }
+            }
+        } finally { root.deleteRecursively() }
+    }
 
     @Test fun rapidSelectionLoadsTheLastPresetScriptWithTheUpdatedLibrary() {
         val graph = AppGraph(InstrumentationRegistry.getInstrumentation().targetContext)

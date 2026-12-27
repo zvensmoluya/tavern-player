@@ -5,11 +5,22 @@ import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class RegexAndroidSmokeTest {
+    @Test
+    fun floorPanelMarkersCompileAndMatchOnAndroidRuntime() {
+        for (name in listOf("LATEST_USER_INPUT", "USER_INPUT_LIBRARY", "占位2")) {
+            assertTrue(FloorInterceptor.containsUserMarker("before {{ $name }} after"))
+            assertTrue(FloorInterceptor.containsUserMarker("[_${name}_]"))
+            assertFalse(FloorInterceptor.containsUserMarker("{{${name}_]"))
+        }
+        assertFalse(FloorInterceptor.containsUserMarker("{{user}}"))
+    }
+
     @Test
     fun macroAndCharacterRegexCompileOnAndroidRuntime() {
         val character = CharacterAsset(id = "card", name = "少女").snapshot()
