@@ -32,7 +32,7 @@ internal fun GenerationPlan.withReplyOutput(connection: StoredConnection, output
         tools = if (read) listOf(readContext, submitResponse) else listOf(submitResponse),
         toolChoice = submitResponse.name,
         replyTextFunction = submitResponse.name,
-        trace = trace + CompilationTraceEntry(OUTPUT_STAGE, emptyList(), "正文输出模式 · ${mode.label}"),
+        trace = trace + CompilationTraceEntry(OUTPUT_STAGE, emptyList(), "正文输出 · ${mode.label}"),
     )
 }
 

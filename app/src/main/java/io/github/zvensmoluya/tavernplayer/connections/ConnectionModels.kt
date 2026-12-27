@@ -66,10 +66,10 @@ data class ModelTokenLimits(
     val outputTokens: Long? = null,
 )
 
-enum class ReplyOutputMode(val label: String, val description: String) {
-    STANDARD("标准输出", "沿用预设和模型的默认回复方式。"),
-    TOOL("工具输出", "保留原消息顺序，让模型通过工具提交整段回复。"),
-    READ_WRITE("工具读写", "将上下文包装成一次模拟读取的结果，再让模型通过工具提交回复。"),
+enum class ReplyOutputMode(val label: String) {
+    STANDARD("直接输出"),
+    TOOL("封装输出"),
+    READ_WRITE("封装输出（含上下文）"),
 }
 
 data class StoredConnection(

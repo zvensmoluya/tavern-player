@@ -28,7 +28,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
@@ -515,7 +517,7 @@ private fun ConnectionEditor(
                     }
                     if (stored.protocol == ModelProtocol.OPENAI_RESPONSES) item("replyOutput") {
                         Column(section) {
-                            SelectionRow("正文输出模式", stored.replyOutputMode.label,
+                            SelectionRow("正文输出", stored.replyOutputMode.label,
                                 { actions.showPage(ConnectionPage.REPLY_OUTPUT) }, enabled = detail)
                         }
                     }
@@ -528,25 +530,47 @@ private fun ConnectionEditor(
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("正文输出模式", style = MaterialTheme.typography.titleLarge)
+            val output = editor.draft.replyOutputMode
+            val wrapped = output != ReplyOutputMode.STANDARD
+            Text("正文输出", style = MaterialTheme.typography.titleLarge)
             Text("对这条连接的所有模型生效，仅用于主聊天。", style = MaterialTheme.typography.bodyMedium)
             Column(Modifier.selectableGroup()) {
-                ReplyOutputMode.entries.forEach { mode ->
-                    val selected = editor.draft.replyOutputMode == mode
+                listOf(ReplyOutputMode.STANDARD, ReplyOutputMode.TOOL).forEach { mode ->
+                    val selected = if (mode == ReplyOutputMode.STANDARD) !wrapped else wrapped
                     Row(Modifier.fillMaxWidth().selectable(selected, enabled = !editor.saving, role = Role.RadioButton,
-                        onClick = { actions.updateReplyOutput(mode) }).padding(vertical = 12.dp),
+                        onClick = { if (!selected) actions.updateReplyOutput(mode) }).padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         RadioButton(selected, onClick = null)
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(mode.label, style = MaterialTheme.typography.titleMedium)
-                            Text(mode.description, style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(mode.label, style = MaterialTheme.typography.titleMedium)
+                                if (mode == ReplyOutputMode.TOOL) Text("实验性", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary)
+                            }
+                            Text(if (mode == ReplyOutputMode.STANDARD) "模型直接生成回复正文。"
+                                else "模型按指定格式提交回复，播放器从中提取正文。",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             }
-            Text("两种工具模式均为实验功能，需要模型支持指定工具调用，会增加输入用量。已有工具或预设输出处理优先。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (wrapped) {
+                val includeContext = output == ReplyOutputMode.READ_WRITE
+                Row(Modifier.fillMaxWidth().padding(start = 36.dp)
+                    .toggleable(includeContext, enabled = !editor.saving, role = Role.Switch) {
+                        actions.updateReplyOutput(if (it) ReplyOutputMode.READ_WRITE else ReplyOutputMode.TOOL)
+                    }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("同时封装上下文", style = MaterialTheme.typography.titleSmall)
+                        Text("将提示词、角色设定和聊天历史打包后交给模型。",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = includeContext, onCheckedChange = null, enabled = !editor.saving)
+                }
+                Text("封装会增加输入用量，部分模型可能不支持。已有工具或预设输出处理优先。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             editor.message?.let { StatusText(it, error = true) }
             Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TextButton(onClick = ::leave, enabled = !editor.saving) { Text("取消") }

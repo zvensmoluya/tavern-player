@@ -6,6 +6,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -109,20 +111,34 @@ class ModelConnectionsScreenTest {
         val before = store.value
         fun open() {
             compose.onNodeWithTag("connectionEditorList").performScrollToKey("replyOutput")
-            compose.onNodeWithText("正文输出模式").performClick()
+            compose.onNodeWithText("正文输出").performClick()
         }
+        val context = compose.onNodeWithText("同时封装上下文")
         open()
-        compose.onNodeWithText("工具输出").performClick()
+        context.assertDoesNotExist()
+        compose.onNodeWithText("封装输出").performClick()
+        context.assertIsOff().performClick().assertIsOn()
         compose.onNodeWithText("取消").performScrollTo().performClick()
         assertEquals(before, store.value)
-        for (mode in listOf(ReplyOutputMode.TOOL, ReplyOutputMode.READ_WRITE, ReplyOutputMode.STANDARD)) {
-            open()
-            compose.onNodeWithText(mode.label).performClick()
+        fun save(mode: ReplyOutputMode) {
             compose.onNodeWithText("保存").performScrollTo().performClick()
             compose.waitUntil { store.value.connections.single { it.id == "limits" }.replyOutputMode == mode }
             compose.onNodeWithText(mode.label).assertExists()
             assertEquals(before.connections.single { it.id == "second" }, store.value.connections.single { it.id == "second" })
         }
+        open()
+        context.assertDoesNotExist()
+        compose.onNodeWithText("封装输出").performClick()
+        save(ReplyOutputMode.TOOL)
+        open()
+        context.assertIsOff().performClick()
+        save(ReplyOutputMode.READ_WRITE)
+        open()
+        compose.onNodeWithText("封装输出").assertIsSelected().performClick()
+        context.assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("直接输出").performClick()
+        context.assertDoesNotExist()
+        save(ReplyOutputMode.STANDARD)
     }
 
     @Test
@@ -164,7 +180,7 @@ class ModelConnectionsScreenTest {
         val saved = store.value.connections.single()
         assertEquals("https://relay.example.test/api/v1", saved.apiAddress)
         assertEquals(ConnectionTemplates.openAiChat.protocol, saved.protocol)
-        compose.onNodeWithText("正文输出模式").assertDoesNotExist()
+        compose.onNodeWithText("正文输出").assertDoesNotExist()
         assertEquals("custom-model", saved.selectedModel)
         compose.onNodeWithTag("testConnection").assertIsNotEnabled()
         compose.onNodeWithText("确认地址").performScrollTo().performClick()
