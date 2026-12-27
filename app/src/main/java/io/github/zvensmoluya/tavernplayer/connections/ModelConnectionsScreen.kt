@@ -1,6 +1,7 @@
 package io.github.zvensmoluya.tavernplayer.connections
 
 import androidx.activity.compose.BackHandler
+import io.github.zvensmoluya.modelgateway.ModelProtocol
 import androidx.compose.material3.IconButton
 import io.github.zvensmoluya.tavernplayer.ui.LibraryHeader
 import io.github.zvensmoluya.tavernplayer.ui.LibraryEmptyState
@@ -89,6 +90,7 @@ fun ModelConnectionsRoute(
             chooseProtocol = viewModel::chooseProtocol,
             updateName = viewModel::updateName,
             updateUserAgent = viewModel::updateUserAgent,
+            updateReplyOutput = viewModel::updateReplyOutput,
             updateApiAddress = viewModel::updateApiAddress,
             updateCredential = viewModel::updateCredential,
             selectModel = viewModel::selectModel,
@@ -121,6 +123,7 @@ data class ConnectionScreenActions(
     val chooseProtocol: (String) -> Unit,
     val updateName: (String) -> Unit,
     val updateUserAgent: (String) -> Unit,
+    val updateReplyOutput: (ReplyOutputMode) -> Unit,
     val updateApiAddress: (String) -> Unit,
     val updateCredential: (String) -> Unit,
     val selectModel: (String) -> Unit,
@@ -510,7 +513,44 @@ private fun ConnectionEditor(
                             }
                         }
                     }
+                    if (stored.protocol == ModelProtocol.OPENAI_RESPONSES) item("replyOutput") {
+                        Column(section) {
+                            SelectionRow("正文输出模式", stored.replyOutputMode.label,
+                                { actions.showPage(ConnectionPage.REPLY_OUTPUT) }, enabled = detail)
+                        }
+                    }
                 }
+            }
+        }
+    }
+    if (page == ConnectionPage.REPLY_OUTPUT) ScrollableBottomSheet(
+        onDismissRequest = { if (!editor.saving) leave() },
+    ) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("正文输出模式", style = MaterialTheme.typography.titleLarge)
+            Text("对这条连接的所有模型生效，仅用于主聊天。", style = MaterialTheme.typography.bodyMedium)
+            Column(Modifier.selectableGroup()) {
+                ReplyOutputMode.entries.forEach { mode ->
+                    val selected = editor.draft.replyOutputMode == mode
+                    Row(Modifier.fillMaxWidth().selectable(selected, enabled = !editor.saving, role = Role.RadioButton,
+                        onClick = { actions.updateReplyOutput(mode) }).padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        RadioButton(selected, onClick = null)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(mode.label, style = MaterialTheme.typography.titleMedium)
+                            Text(mode.description, style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            Text("两种工具模式均为实验功能，需要模型支持指定工具调用，会增加输入用量。已有工具或预设输出处理优先。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            editor.message?.let { StatusText(it, error = true) }
+            Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(onClick = ::leave, enabled = !editor.saving) { Text("取消") }
+                Button(onClick = actions.save, enabled = !editor.saving && dirty) { Text("保存") }
             }
         }
     }

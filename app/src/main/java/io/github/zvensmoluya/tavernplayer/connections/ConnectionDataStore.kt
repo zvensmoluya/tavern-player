@@ -107,6 +107,7 @@ private fun StoredConnection.toJson(): JsonObject = buildJsonObject {
     put("protocol", protocol.name)
     put("apiAddress", apiAddress)
     userAgent?.let { put("userAgent", it) }
+    if (replyOutputMode != ReplyOutputMode.STANDARD) put("replyOutputMode", replyOutputMode.name)
     put("streamEndpoint", streamEndpoint)
     catalogEndpoint?.let { put("catalogEndpoint", it) }
     put("authScheme", authScheme.name)
@@ -179,6 +180,8 @@ private fun JsonObject.toConnection(): StoredConnection {
         protocol = protocol,
         apiAddress = apiAddress,
         userAgent = string("userAgent"),
+        replyOutputMode = ReplyOutputMode.entries.firstOrNull { it.name == string("replyOutputMode") }
+            ?: ReplyOutputMode.STANDARD,
         openRouterEndpoints = obj("openRouterEndpoints").orEmpty().mapNotNull { (model, element) ->
             val row = element as? JsonObject ?: return@mapNotNull null
             val tag = row.string("tag")?.takeIf(String::isNotBlank) ?: return@mapNotNull null

@@ -160,19 +160,19 @@ class ModelGatewayConversationGenerator(
             connection = connection,
             onRouteChanged = { summary -> emit(GenerationEvent.Diagnostic(summary)) },
         ) { target ->
-            dispatch(prepared, target, FloorInterceptor.applied(plan)) { event -> emit(event) }
+            dispatch(prepared, target, plan.replyTextFunction) { event -> emit(event) }
         }
     }
 
     private suspend fun dispatch(
         prepared: PreparedGenerationRequest,
         target: ConnectionTarget,
-        previewFloorOutput: Boolean,
+        replyTextFunction: String?,
         emit: suspend (GenerationEvent) -> Unit,
     ) {
         when (prepared) {
             is PreparedGenerationRequest.Responses -> gateway.responses.stream(target, prepared.request,
-                previewFunction = if (previewFloorOutput) FloorInterceptor.WRITE else null,
+                previewFunction = replyTextFunction,
             ).collect { event ->
                 when (event) {
                     is ResponsesEvent.ToolArgumentDelta -> emit(GenerationEvent.ToolArgumentDelta(event.delta))
@@ -456,10 +456,7 @@ internal object GenerationRequestMapper {
             message.role == MessageRole.SYSTEM && message.origin.stage == "assistant-state-contract"
         }
         val playerOwnedInstructions = if (playerOwnedContract != null) {
-            plan.messages.filter { message ->
-                message.role == MessageRole.SYSTEM &&
-                    message.origin.stage in PLAYER_OWNED_RESPONSES_INSTRUCTION_STAGES
-            }
+            plan.messages.filter { it.isPlayerInstruction() }
         } else {
             emptyList()
         }
@@ -491,6 +488,7 @@ internal object GenerationRequestMapper {
                 tools = plan.gatewayTools(),
                 toolChoice = plan.toolChoice,
                 captureToolReplay = plan.captureToolReplay,
+                singleToolCall = plan.replyTextFunction != null,
                 model = connection.selectedModel,
                 input = messages,
                 instructions = instructions,
@@ -508,11 +506,6 @@ internal object GenerationRequestMapper {
                 .copy(orderedSources = if (playerOwnedContract != null) playerOwnedInstructions + transportMessages else null),
         )
     }
-
-    private val PLAYER_OWNED_RESPONSES_INSTRUCTION_STAGES = setOf(
-        "conversation-state",
-        "assistant-state-contract",
-    )
 
     private fun chat(
         connection: StoredConnection,

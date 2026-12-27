@@ -7,7 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** Only the decoded story is journaled, even if the Responses stream ends mid-string. */
-internal fun Flow<GenerationEvent>.restoreFloorOutput(): Flow<GenerationEvent> = flow {
+internal fun Flow<GenerationEvent>.restoreToolReply(function: String): Flow<GenerationEvent> = flow {
     val reader = ContentReader()
     val plain = StringBuilder()
     val preview = StringBuilder()
@@ -32,7 +32,7 @@ internal fun Flow<GenerationEvent>.restoreFloorOutput(): Flow<GenerationEvent> =
             is GenerationEvent.ToolCalls -> {
                 // Only a normal end may commit the authoritative, validated snapshot.
                 val call = event.calls.singleOrNull()
-                complete = if (!receivedCall && call?.name == FloorInterceptor.WRITE) {
+                complete = if (!receivedCall && call?.name == function) {
                     val args = try { Json.parseToJsonElement(call.arguments) as? JsonObject }
                         catch (_: IllegalArgumentException) { null }
                     (args?.get("content") as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -54,7 +54,7 @@ internal fun Flow<GenerationEvent>.restoreFloorOutput(): Flow<GenerationEvent> =
                         emit(if (toolEnd) GenerationEvent.Finished("stop") else event)
                     }
                     receivedCall || preview.isNotEmpty() || toolEnd -> {
-                        emit(GenerationEvent.Diagnostic("预设工具未返回完整正文，已保留收到的文字"))
+                        emit(GenerationEvent.Diagnostic("输出工具未返回完整正文，已保留收到的文字"))
                         emit(GenerationEvent.Finished("tool_calls"))
                     }
                     else -> emit(event)

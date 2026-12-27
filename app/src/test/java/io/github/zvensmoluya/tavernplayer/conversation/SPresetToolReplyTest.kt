@@ -274,13 +274,62 @@ class SPresetToolReplyTest {
         }
     }
 
-    private fun connections(protocol: ModelProtocol = ModelProtocol.OPENAI_CHAT_COMPLETIONS): ConnectionRepository {
+    @Test fun connectionModesUseOneRequestAndOnlyPersistDecodedHistory() = runTest {
+        val root = temp.newFolder()
+        val presets = PresetRepository(root, ioDispatcher = main.dispatcher)
+        val requests = mutableListOf<GenerationPlan>()
+        val model = object : ConversationGenerator {
+            override fun stream(connection: StoredConnection, plan: GenerationPlan) = flow {
+                requests += plan
+                emit(GenerationEvent.RequestPrepared(GenerationRequestMapper.map(connection, plan).preview))
+                if (connection.replyOutputMode == ReplyOutputMode.STANDARD) {
+                    emit(GenerationEvent.TextDelta("Regular"))
+                } else {
+                    emit(GenerationEvent.ToolArgumentDelta("""{"content":"Turn """))
+                    emit(GenerationEvent.ToolCalls(listOf(GeneratedToolCall("reply", "submit_response",
+                        """{"content":"Turn ${requests.size}"}"""))))
+                }
+                emit(GenerationEvent.Finished("completed"))
+            }
+        }
+        val id = repository(root).use {
+            it.create(DemoConversationContent.character, DemoConversationContent.persona, presets.captureActive()).id
+        }
+        val modes = listOf(ReplyOutputMode.TOOL, ReplyOutputMode.READ_WRITE, ReplyOutputMode.STANDARD)
+        for ((index, mode) in modes.withIndex()) repository(root).use { repo ->
+            val session = ConversationSession(connections(ModelProtocol.OPENAI_RESPONSES, mode), PromptCompiler(), model,
+                repo, presets, projectionDispatcher = main.dispatcher)
+            suspend fun idle() = withContext(Dispatchers.Default) { withTimeout(20_000) { session.uiState.first { !it.busy } } }
+            try {
+                session.loadConversation(id)
+                idle()
+                session.updateInput("Continue $index")
+                session.send()
+                val expected = if (index == 2) "Regular" else "Turn ${index + 1}"
+                assertEquals(expected, idle().messages.last().message.content)
+                assertEquals(index + 1, requests.size)
+                val saved = repo.get(id)!!.turns.last().selected
+                assertEquals(PersistedMessageStatus.COMPLETE, saved.status)
+                assertEquals(expected, saved.message.content)
+                assertNull(saved.generationPlan?.nativeToolCall)
+            } finally { session.close().join() }
+        }
+        assertEquals(listOf(1, 2, 0), requests.map { it.tools.size })
+        assertTrue(requests[1].messages.last().injection!!.toolResults.single().content.toString().contains("Turn 1"))
+        assertTrue(requests.last().messages.any { it.role == MessageRole.ASSISTANT && it.content == "Turn 2" })
+        assertTrue(requests.last().messages.none { it.injection != null || "submit_response" in it.content })
+    }
+
+    private fun connections(
+        protocol: ModelProtocol = ModelProtocol.OPENAI_CHAT_COMPLETIONS,
+        mode: ReplyOutputMode = ReplyOutputMode.STANDARD,
+    ): ConnectionRepository {
         val connection = StoredConnection(
             id = "test", name = "Test", templateId = "test", protocol = protocol,
             apiAddress = "https://example.com/v1", streamEndpoint = if (protocol == ModelProtocol.OPENAI_RESPONSES)
                 "https://example.com/v1/responses" else "https://example.com/v1/chat/completions",
             catalogEndpoint = null, authScheme = AuthScheme.NONE, credentialRef = null, approvedOrigins = emptySet(),
-            selectedModel = "model", modelCache = ModelCache(),
+            selectedModel = "model", modelCache = ModelCache(), replyOutputMode = mode,
         )
         val store = object : ConnectionStateStore {
             override val state = MutableStateFlow(GatewayAppState(connections = listOf(connection), recentConnectionId = connection.id))

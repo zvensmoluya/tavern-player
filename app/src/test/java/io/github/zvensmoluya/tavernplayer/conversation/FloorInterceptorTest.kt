@@ -124,7 +124,7 @@ class FloorInterceptorTest {
         suspend fun reply(name: String, reason: String) = flowOf(
             GenerationEvent.ToolCalls(listOf(GeneratedToolCall("r", name, """{"content":"Story"}"""))),
             GenerationEvent.Finished(reason),
-        ).restoreFloorOutput().toList().filterIsInstance<GenerationEvent.TextDelta>()
+        ).restoreToolReply(FloorInterceptor.WRITE).toList().filterIsInstance<GenerationEvent.TextDelta>()
         assertEquals("Story", reply("output_everything_here", "completed").single().text)
         assertTrue(reply("read_everything_here", "completed").isEmpty())
         assertTrue(reply("output_everything_here", "max_output_tokens").isEmpty())
@@ -137,7 +137,7 @@ class FloorInterceptorTest {
         suspend fun render(final: String) = (deltas + listOf(
             GenerationEvent.ToolCalls(listOf(GeneratedToolCall("r", FloorInterceptor.WRITE, final))),
             GenerationEvent.Finished("completed"),
-        )).asFlow().restoreFloorOutput().toList().filterIsInstance<GenerationEvent.TextDelta>()
+        )).asFlow().restoreToolReply(FloorInterceptor.WRITE).toList().filterIsInstance<GenerationEvent.TextDelta>()
         val unchanged = render(args)
         assertEquals(content, unchanged.joinToString("") { it.text })
         assertEquals("🚀", unchanged.last().text)
@@ -149,7 +149,7 @@ class FloorInterceptorTest {
     @Test fun interruptedToolStreamKeepsOnlyDecodedContent() = runBlocking {
         suspend fun cut(fragment: String) = flowOf(
             GenerationEvent.ToolArgumentDelta(fragment), GenerationEvent.Finished("max_output_tokens"),
-        ).restoreFloorOutput().toList()
+        ).restoreToolReply(FloorInterceptor.WRITE).toList()
         assertEquals(listOf(GenerationEvent.TextDelta("Part"), GenerationEvent.Finished("max_output_tokens")),
             cut("""{"content":"Part\uD83D\uDE"""))
         assertTrue(cut("""{"other":"secret","content":"ignored""").none { it is GenerationEvent.TextDelta })

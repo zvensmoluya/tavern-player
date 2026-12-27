@@ -12,6 +12,7 @@ import io.github.zvensmoluya.tavernplayer.connections.ConnectionStateStore
 import io.github.zvensmoluya.tavernplayer.connections.CredentialStore
 import io.github.zvensmoluya.tavernplayer.connections.GatewayAppState
 import io.github.zvensmoluya.tavernplayer.connections.ModelCache
+import io.github.zvensmoluya.tavernplayer.connections.ReplyOutputMode
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.connections.StoredModel
 import java.io.IOException
@@ -45,6 +46,32 @@ import org.junit.Test
  * triggers a second request.
  */
 class ConversationRouteFallbackTest {
+    @Test fun `reply functions stream decoded text over HTTPS without a second request`() = runBlocking {
+        RouteServer().use { server ->
+            val store = FakeConnectionStateStore()
+            for (mode in listOf(ReplyOutputMode.TOOL, ReplyOutputMode.READ_WRITE)) {
+                val connection = server.connection().copy(replyOutputMode = mode)
+                store.seed(GatewayAppState(connections = listOf(connection)))
+                val request = plan().withReplyOutput(connection, false)
+                val name = checkNotNull(request.replyTextFunction)
+                server.enqueueSse("""
+                    data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"item","call_id":"reply","name":"$name","arguments":""}}
+
+                    data: {"type":"response.function_call_arguments.delta","item_id":"item","delta":"{\"content\":\"门"}
+
+                    data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","id":"item","call_id":"reply","name":"$name","arguments":"{\"content\":\"门开了\"}"}]}}
+                """.trimIndent() + "\n\n")
+                val events = server.generator(store).streamMainReply(connection, request, "gen", kotlinx.coroutines.Dispatchers.Default) {
+                    _, _ -> error("Reply output must not run a tool")
+                }.restoreToolReply(name).toList()
+                assertEquals(listOf("门", "开了"), events.filterIsInstance<GenerationEvent.TextDelta>().map { it.text })
+                assertEquals("completed", events.filterIsInstance<GenerationEvent.Finished>().single().reason)
+                assertEquals(JsonPrimitive("submit_response"), server.takeBody().getValue("tool_choice").jsonObject["name"])
+            }
+            assertEquals(2, server.requestCount)
+        }
+    }
+
     // Use the same real clock for the transport and the execution timeout on Dispatchers.Default.
     @Test fun `the live response call id and local roll reach exactly one HTTPS continuation`() = runBlocking {
         RouteServer().use { server ->

@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class ConnectionPage { CREATE, DETAIL, ADDRESS, KEY, MODELS, NAME, LIMITS, KEY_USAGE, USER_AGENT, PROVIDERS }
+enum class ConnectionPage { CREATE, DETAIL, ADDRESS, KEY, MODELS, NAME, LIMITS, KEY_USAGE, USER_AGENT, PROVIDERS, REPLY_OUTPUT }
 
 data class ConnectionEditorState(
     val draft: ConnectionDraft,
@@ -196,6 +196,7 @@ class ModelConnectionsViewModel(
 
     fun updateName(value: String) = updateDraft { copy(name = value) }
     fun updateUserAgent(value: String) = updateDraft { copy(userAgent = value) }
+    fun updateReplyOutput(value: ReplyOutputMode) = updateDraft { copy(replyOutputMode = value) }
     fun updateApiAddress(value: String) = changeSettings {
         it.copy(draft = it.draft.copy(apiAddress = value), confirmCredentialReuse = false, message = null, modelMessage = null)
     }
@@ -230,6 +231,7 @@ class ModelConnectionsViewModel(
                         templateId = editor.draft.templateId)
                     ConnectionPage.NAME -> current.copy(name = editor.draft.name)
                     ConnectionPage.USER_AGENT -> current.copy(userAgent = editor.draft.userAgent)
+                    ConnectionPage.REPLY_OUTPUT -> current.copy(replyOutputMode = editor.draft.replyOutputMode)
                     ConnectionPage.LIMITS -> {
                         if (current.selectedModel != editor.initialDraft.selectedModel) {
                             throw GatewayException.Configuration("Connection changed during save")
@@ -447,6 +449,7 @@ private fun StoredConnection.toDraft() = ConnectionDraft(
     apiAddress = apiAddress,
     selectedModel = selectedModel,
     userAgent = userAgent.orEmpty(),
+    replyOutputMode = replyOutputMode,
     contextTokenLimitOverride = modelTokenLimitOverrides[selectedModel]?.contextTokens?.toString().orEmpty(),
     outputTokenLimitOverride = modelTokenLimitOverrides[selectedModel]?.outputTokens?.toString().orEmpty(),
 )
@@ -506,6 +509,7 @@ private fun StoredConnection.matches(draft: ConnectionDraft): Boolean =
     name == draft.name.trim() &&
         templateId == draft.templateId &&
         userAgent.orEmpty() == draft.userAgent.trim(' ') &&
+        replyOutputMode == draft.replyOutputMode &&
         protocol == draft.protocol &&
         apiAddress == draft.apiAddress.trim().trimEnd('/') &&
         selectedModel == draft.selectedModel.trim() &&

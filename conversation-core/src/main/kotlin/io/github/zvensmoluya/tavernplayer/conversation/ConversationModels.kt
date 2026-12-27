@@ -329,6 +329,8 @@ data class GenerationPlan(
     val nativeToolCall: NativeToolCallRecord? = null,
     /** A saved plan can describe a tool call but can never authorize another one. */
     @Transient val nativeToolsEnabled: Boolean = false,
+    /** A display-only Responses function selected locally for this request. Never execute it. */
+    @Transient val replyTextFunction: String? = null,
 )
 
 @Serializable

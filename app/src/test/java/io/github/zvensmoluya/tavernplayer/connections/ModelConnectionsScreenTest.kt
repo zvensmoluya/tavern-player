@@ -104,6 +104,28 @@ class ModelConnectionsScreenTest {
     }
 
     @Test
+    fun `reply output saves per Responses connection only on confirmation`() {
+        val store = showStoredModel(includeSecond = true)
+        val before = store.value
+        fun open() {
+            compose.onNodeWithTag("connectionEditorList").performScrollToKey("replyOutput")
+            compose.onNodeWithText("正文输出模式").performClick()
+        }
+        open()
+        compose.onNodeWithText("工具输出").performClick()
+        compose.onNodeWithText("取消").performScrollTo().performClick()
+        assertEquals(before, store.value)
+        for (mode in listOf(ReplyOutputMode.TOOL, ReplyOutputMode.READ_WRITE, ReplyOutputMode.STANDARD)) {
+            open()
+            compose.onNodeWithText(mode.label).performClick()
+            compose.onNodeWithText("保存").performScrollTo().performClick()
+            compose.waitUntil { store.value.connections.single { it.id == "limits" }.replyOutputMode == mode }
+            compose.onNodeWithText(mode.label).assertExists()
+            assertEquals(before.connections.single { it.id == "second" }, store.value.connections.single { it.id == "second" })
+        }
+    }
+
+    @Test
     fun `stored model exposes optional token limit overrides`() {
         showStoredModel()
         compose.onNodeWithContentDescription("更多操作").performClick()
@@ -142,6 +164,7 @@ class ModelConnectionsScreenTest {
         val saved = store.value.connections.single()
         assertEquals("https://relay.example.test/api/v1", saved.apiAddress)
         assertEquals(ConnectionTemplates.openAiChat.protocol, saved.protocol)
+        compose.onNodeWithText("正文输出模式").assertDoesNotExist()
         assertEquals("custom-model", saved.selectedModel)
         compose.onNodeWithTag("testConnection").assertIsNotEnabled()
         compose.onNodeWithText("确认地址").performScrollTo().performClick()
@@ -464,6 +487,7 @@ class ModelConnectionsScreenTest {
         chooseProtocol = {},
         updateName = {},
         updateUserAgent = {},
+        updateReplyOutput = {},
         updateApiAddress = {},
         updateCredential = {},
         selectModel = {},

@@ -51,6 +51,11 @@ class JsonConnectionDataStoreTest {
         assertEquals(AuthScheme.BEARER, connection.authScheme)
         assertEquals(setOf("https://gateway.example.test:443"), connection.approvedOrigins)
         assertEquals(listOf("model-a"), connection.commonModels)
+        assertEquals(ReplyOutputMode.STANDARD, connection.replyOutputMode)
+        val changed = decoded.copy(connections = listOf(connection.copy(replyOutputMode = ReplyOutputMode.READ_WRITE)))
+        val encoded = JsonConnectionDataStore.encodeState(changed)
+        assertEquals(changed, JsonConnectionDataStore.decodeState(encoded))
+        assertEquals(decoded, JsonConnectionDataStore.decodeState(encoded.replace("READ_WRITE", "future-mode")))
     }
 
     @Test

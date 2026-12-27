@@ -62,6 +62,7 @@ data class ResponsesRequest(
     val tools: List<GatewayTool> = emptyList(),
     val toolChoice: String? = null,
     val captureToolReplay: Boolean = false,
+    val singleToolCall: Boolean = false,
 )
 
 data class ResponsesUsage(
@@ -186,10 +187,8 @@ private fun validateRequest(request: ResponsesRequest) {
 
 fun ResponsesRequest.toJson(providerTag: String? = null): JsonObject = buildJsonObject {
     putToolOptions(ModelProtocol.OPENAI_RESPONSES, tools, toolChoice)
-    if (captureToolReplay) {
-        put("include", JsonArray(listOf(JsonPrimitive("reasoning.encrypted_content"))))
-        put("parallel_tool_calls", false)
-    }
+    if (captureToolReplay) put("include", JsonArray(listOf(JsonPrimitive("reasoning.encrypted_content"))))
+    if (captureToolReplay || singleToolCall) put("parallel_tool_calls", false)
     providerTag?.let {
         put("provider", buildJsonObject {
             put("only", JsonArray(listOf(JsonPrimitive(it))))

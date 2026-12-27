@@ -1294,7 +1294,7 @@ class ConversationSession(
                 return
             }
             val compiled = (compilation as CompilationResult.Success).plan
-            val candidate = if (interceptor == null) compiled else try {
+            val processed = if (interceptor == null) compiled else try {
                 withContext(projectionDispatcher) {
                     interceptor.prepare(compiled, connection.protocol, connection.selectedModel, connection.spresetSource())
                 }
@@ -1305,6 +1305,9 @@ class ConversationSession(
                     "预设面板无法处理本轮请求，未发送。可关闭面板中的反截断和文本插入后重试")
                 showCompilationFailure(compiled.diagnostics + failure, compiled.trace, appendAssistantTurn)
                 return
+            }
+            val candidate = withContext(projectionDispatcher) {
+                processed.withReplyOutput(connection, preset.sPreset.outputPreprocessing.enabled)
             }
             val validation = try {
                 withContext(projectionDispatcher) { generator.validateTokens(connection, candidate) }
@@ -1524,8 +1527,8 @@ class ConversationSession(
                 _uiState.update { it.copy(toolProgress = if (call.followUpStarted)
                     "$label · 正在续写（第 2 次请求）" else "$label · 正在核对续写预算") }
             }
-            val output = if (FloorInterceptor.applied(finalPlan)) reply.restoreFloorOutput()
-                else reply.preprocessSPresetOutput(preset.sPreset.outputPreprocessing, connection.spresetSource(), connection.selectedModel)
+            val output = finalPlan.replyTextFunction?.let { reply.restoreToolReply(it) }
+                ?: reply.preprocessSPresetOutput(preset.sPreset.outputPreprocessing, connection.spresetSource(), connection.selectedModel)
             output.collect { event ->
                 if (event is GenerationEvent.ToolCalls) throw GatewayException.Protocol("收到未启用转正文的工具调用，未执行")
                 if (event is GenerationEvent.RequestPrepared) mappedRequest = event.preview

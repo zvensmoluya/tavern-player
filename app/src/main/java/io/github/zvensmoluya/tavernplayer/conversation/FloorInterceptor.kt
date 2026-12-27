@@ -37,7 +37,7 @@ internal class FloorInterceptor private constructor(
 
         fun containsUserMarker(text: String) = userMarker.containsMatchIn(text)
 
-        fun applied(plan: GenerationPlan) = plan.messages.lastOrNull()?.origin?.stage == STAGE
+        fun applied(plan: GenerationPlan) = plan.replyTextFunction == WRITE
         fun insertedText(plan: GenerationPlan) = plan.trace.lastOrNull()?.stage == TEXT_STAGE
     }
 
@@ -139,7 +139,7 @@ internal class FloorInterceptor private constructor(
             toolCalls = listOf(PresetToolCall(id, READ, args)),
             toolResults = listOf(PresetToolResult(id, READ, JsonPrimitive(payload))),
         ))
-        return plan.copy(messages = messages, tools = tools.definitions, toolChoice = tools.choice,
+        return plan.copy(messages = messages, tools = tools.definitions, toolChoice = tools.choice, replyTextFunction = WRITE,
             trace = plan.trace + CompilationTraceEntry(STAGE, listOf(source.id), "Responses · 预设面板工具输出"))
     }
 

@@ -8,6 +8,9 @@ import io.github.zvensmoluya.modelgateway.anthropic.AnthropicThinkingType
 import io.github.zvensmoluya.modelgateway.gemini.GeminiContentRole
 import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionInputStep
 import io.github.zvensmoluya.tavernplayer.connections.ModelCache
+import io.github.zvensmoluya.tavernplayer.connections.ReplyOutputMode
+import io.github.zvensmoluya.modelgateway.responses.toJson
+import kotlinx.serialization.json.*
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationSettings
@@ -21,6 +24,62 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GenerationRequestMapperTest {
+    @Test fun `Responses reply modes preserve controls and wrap context only for read write`() {
+        val base = plan()
+        val connection = connection(ModelProtocol.OPENAI_RESPONSES)
+        fun map(plan: GenerationPlan) = GenerationRequestMapper.map(connection, plan) as PreparedGenerationRequest.Responses
+        val original = map(base)
+        assertTrue(base === base.withReplyOutput(connection, false))
+        val tool = base.withReplyOutput(connection.copy(replyOutputMode = ReplyOutputMode.TOOL), false)
+        val direct = map(tool)
+        assertEquals(original.request.input, direct.request.input)
+        assertEquals(original.request.instructions, direct.request.instructions)
+        assertEquals(listOf("submit_response"), tool.tools.map { it.name })
+        val pinned = PreparedMessage(MessageRole.SYSTEM, "state contract", PromptOrigin("assistant-state-contract", emptyList()))
+        val wrapped = base.copy(messages = base.messages + pinned)
+            .withReplyOutput(connection.copy(replyOutputMode = ReplyOutputMode.READ_WRITE), false)
+        val read = map(wrapped)
+        assertEquals(pinned.content, read.request.instructions)
+        assertEquals(listOf("read_context", "submit_response"), wrapped.tools.map { it.name })
+        val rows = read.request.toJson().getValue("input").jsonArray
+        assertEquals(3, rows.size)
+        val call = rows[1].jsonObject
+        val result = rows[2].jsonObject
+        assertEquals(JsonPrimitive("function_call"), call["type"])
+        assertEquals(JsonPrimitive("read_context"), call["name"])
+        assertEquals(JsonPrimitive("function_call_output"), result["type"])
+        assertEquals(call["call_id"], result["call_id"])
+        val payload = Json.parseToJsonElement(result.getValue("output").jsonPrimitive.content)
+        assertEquals(SPresetMessages.encode(base.messages), payload.jsonObject["messages"])
+        assertEquals(base.messages.map { it.content },
+            read.preview.captureText(wrapped).filter { it.title.startsWith("工具读取") }.map { it.text })
+        for ((plan, mapped) in listOf(tool to direct, wrapped to read)) {
+            assertEquals("submit_response", plan.replyTextFunction)
+            assertFalse(plan.nativeToolsEnabled)
+            val body = mapped.request.toJson()
+            assertEquals(JsonPrimitive("submit_response"), body.getValue("tool_choice").jsonObject["name"])
+            assertEquals(JsonPrimitive(false), body["parallel_tool_calls"])
+            assertEquals(JsonPrimitive(true), body["stream"])
+            assertEquals(JsonPrimitive(512), body["max_output_tokens"])
+            assertTrue(mapped.conservativeInputTokens() > original.conservativeInputTokens())
+        }
+    }
+
+    @Test fun `reply modes defer to existing tooling and leave other protocols alone`() {
+        val base = plan()
+        val selected = connection(ModelProtocol.OPENAI_RESPONSES).copy(replyOutputMode = ReplyOutputMode.TOOL)
+        val active = base.withReplyOutput(selected, false)
+        for (existing in listOf(base.copy(nativeToolsEnabled = true), base.copy(tools = active.tools),
+            base.copy(assistantPrefill = "intro"), active)) {
+            val skipped = existing.withReplyOutput(selected, false)
+            assertEquals("REPLY_OUTPUT_SKIPPED", skipped.diagnostics.last().code)
+            assertEquals(existing, skipped.copy(diagnostics = existing.diagnostics))
+        }
+        assertTrue(base.withReplyOutput(selected, true).tools.isEmpty())
+        for (protocol in ModelProtocol.entries - ModelProtocol.OPENAI_RESPONSES)
+            assertTrue(base === base.withReplyOutput(selected.copy(protocol = protocol), false))
+    }
+
     @Test fun `stop sequences follow provider support and report limits`() {
         val stops = List(6) { "end$it" }
         val plan = plan().copy(stopStrings = stops)

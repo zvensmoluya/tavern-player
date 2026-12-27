@@ -3,6 +3,7 @@ package io.github.zvensmoluya.tavernplayer.connections
 import io.github.zvensmoluya.modelgateway.AuthScheme
 import io.github.zvensmoluya.modelgateway.ConnectionTarget
 import io.github.zvensmoluya.modelgateway.GatewayException
+import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.OpenRouterClient
 import io.github.zvensmoluya.modelgateway.OpenRouterEndpoint
 import io.github.zvensmoluya.modelgateway.catalog.ModelCatalog
@@ -96,6 +97,8 @@ class ConnectionRepository(
             modelTokenLimitOverrides = tokenLimitOverrides,
             openRouterEndpoints = if (openRouter) previous?.openRouterEndpoints.orEmpty() else emptyMap(),
             userAgent = userAgent,
+            replyOutputMode = if (draft.protocol == ModelProtocol.OPENAI_RESPONSES) draft.replyOutputMode
+                else ReplyOutputMode.STANDARD,
         )
         val currentOrigins = candidate.currentOrigins()
         val stored = when {

@@ -79,7 +79,9 @@ internal fun ProviderRequestPreview.captureText(plan: GenerationPlan): List<Cont
             offset += 2
         } while (true)
     }
-    return if (sourceIndex == sources.size) passages else mapped.plainPassages()
+    val text = if (sourceIndex == sources.size) passages else mapped.plainPassages()
+    val nested = structuredMessages.lastOrNull()?.readContextPassages().orEmpty()
+    return if (nested.isEmpty()) text else text + nested
 }
 
 private fun List<ProviderPreviewMessage>.plainPassages() = filter { it.content.isNotEmpty() }.map { block ->

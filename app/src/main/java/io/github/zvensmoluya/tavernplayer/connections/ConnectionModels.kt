@@ -66,6 +66,12 @@ data class ModelTokenLimits(
     val outputTokens: Long? = null,
 )
 
+enum class ReplyOutputMode(val label: String, val description: String) {
+    STANDARD("标准输出", "沿用预设和模型的默认回复方式。"),
+    TOOL("工具输出", "保留原消息顺序，让模型通过工具提交整段回复。"),
+    READ_WRITE("工具读写", "将上下文包装成一次模拟读取的结果，再让模型通过工具提交回复。"),
+}
+
 data class StoredConnection(
     val id: String,
     val name: String,
@@ -83,6 +89,7 @@ data class StoredConnection(
     val userAgent: String? = null,
     val openRouterEndpoints: Map<String, OpenRouterEndpoint> = emptyMap(),
     val commonModels: List<String> = commonModelIds(emptyList(), selectedModel),
+    val replyOutputMode: ReplyOutputMode = ReplyOutputMode.STANDARD,
 ) {
     fun target(): ConnectionTarget = ConnectionTarget(
         protocol = protocol,
@@ -141,6 +148,7 @@ data class ConnectionDraft(
     val contextTokenLimitOverride: String = "",
     val outputTokenLimitOverride: String = "",
     val userAgent: String = "",
+    val replyOutputMode: ReplyOutputMode = ReplyOutputMode.STANDARD,
 )
 
 sealed interface ModelDiscoveryResult {
