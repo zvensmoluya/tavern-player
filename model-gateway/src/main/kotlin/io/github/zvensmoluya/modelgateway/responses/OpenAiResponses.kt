@@ -87,6 +87,8 @@ sealed interface ResponsesEvent {
     val raw: JsonObject
 
     data class ToolCalls(val calls: List<GeneratedToolCall>, override val raw: JsonObject) : ResponsesEvent
+    /** Opt-in display fragment only. Never use a delta to execute a tool. */
+    data class ToolArgumentDelta(val delta: String, override val raw: JsonObject) : ResponsesEvent
 
     data class Started(val responseId: String?, override val raw: JsonObject) : ResponsesEvent
     data class TextDelta(val text: String, override val raw: JsonObject) : ResponsesEvent
@@ -104,7 +106,7 @@ sealed interface ResponsesEvent {
 class OpenAiResponsesClient internal constructor(
     private val transport: GatewayTransport,
 ) {
-    fun stream(target: ConnectionTarget, request: ResponsesRequest): Flow<ResponsesEvent> = flow {
+    fun stream(target: ConnectionTarget, request: ResponsesRequest, previewFunction: String? = null): Flow<ResponsesEvent> = flow {
         requireProtocol(target)
         validateRequest(request)
         val calls = ToolCallStream<ResponsesEvent>(ResponsesEvent::ToolCalls)
@@ -116,7 +118,7 @@ class OpenAiResponsesClient internal constructor(
         val body = request.toJson(endpoint?.tag).toString()
         transport.postSse(target, target.resolveStreamUrl(request.model), body).collect { frame ->
             if (frame.data == "[DONE]") return@collect
-            parse(frame.data, calls).forEach { emit(it) }
+            parse(frame.data, calls, previewFunction).forEach { emit(it) }
         }
         calls.publish { emit(it) }
     }
@@ -140,6 +142,7 @@ class ResponsesAccumulator {
     fun accept(event: ResponsesEvent) {
         when (event) {
             is ResponsesEvent.ToolCalls -> toolCalls += event.calls
+            is ResponsesEvent.ToolArgumentDelta -> Unit
             is ResponsesEvent.Started -> responseId = event.responseId ?: responseId
             is ResponsesEvent.TextDelta -> text.append(event.text)
             is ResponsesEvent.ReasoningDelta -> reasoning.append(event.text)
@@ -250,7 +253,7 @@ fun ResponsesRequest.toJson(providerTag: String? = null): JsonObject = buildJson
     store?.let { put("store", it) }
 }
 
-private fun parse(data: String, calls: ToolCallStream<ResponsesEvent>): List<ResponsesEvent> {
+private fun parse(data: String, calls: ToolCallStream<ResponsesEvent>, previewFunction: String?): List<ResponsesEvent> {
     val raw = try {
         json.parseToJsonElement(data) as? JsonObject
             ?: throw GatewayException.Protocol("Responses event was not a JSON object")
@@ -299,9 +302,12 @@ private fun parse(data: String, calls: ToolCallStream<ResponsesEvent>): List<Res
             listOf(ResponsesEvent.Lifecycle(type, raw))
         }
         "response.function_call_arguments.delta", "response.function_call_arguments.done" -> {
+            val delta = raw.string("delta")
             calls.add(raw.long("output_index"), itemId = raw.string("item_id"),
-                arguments = raw["arguments"].toolArguments(), delta = raw.string("delta"))
-            emptyList()
+                arguments = raw["arguments"].toolArguments(), delta = delta)
+            if (type == "response.function_call_arguments.delta" && !delta.isNullOrEmpty() &&
+                !previewFunction.isNullOrEmpty() && calls.singleFunctionName == previewFunction
+            ) listOf(ResponsesEvent.ToolArgumentDelta(delta, raw)) else emptyList()
         }
         "response.content_part.added",
         "response.content_part.done",

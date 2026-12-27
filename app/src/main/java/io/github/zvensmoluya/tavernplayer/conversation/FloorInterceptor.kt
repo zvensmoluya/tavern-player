@@ -13,7 +13,7 @@ internal class FloorInterceptor private constructor(
 ) {
     companion object {
         private const val READ = "read_everything_here"
-        private const val WRITE = "output_everything_here"
+        const val WRITE = "output_everything_here"
         private const val STAGE = "floor-interceptor"
 
         private val markers = listOf("__unicodeFloorInterceptor__", "prepareRequest", "getStatus", "toolTransport", READ, WRITE)
@@ -24,32 +24,31 @@ internal class FloorInterceptor private constructor(
 
         fun capture(script: BrowserScriptSource, args: JsonObject): FloorInterceptor? {
             val settings = args["settings"] as? JsonObject ?: return null
-            if (settings["toolTransport"] != JsonPrimitive(true)) return null
+            if (listOf("toolTransport", "textLibraryPromptEnabled", "textLibraryUserInputEnabled")
+                    .none { settings[it] == JsonPrimitive(true) }) return null
             val library = (args["library"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             return FloorInterceptor(script, settings, library)
         }
 
-        // A read call is an example in the input only. Never render its arguments as a reply.
-        val output = SPresetScriptSettings(enabled = true, consumeToolCalls = true,
-            toolCallFormatter = SPresetScriptSettings(enabled = true, script = """
-                ({calls}) => {
-                    const call = calls[0];
-                    if (calls.length !== 1 || call.name !== '$WRITE' ||
-                        typeof call.arguments.content !== 'string') throw new TypeError();
-                    return call.arguments.content;
-                }
-            """.trimIndent()))
+        private const val TEXT_STAGE = "floor-text"
+        private const val MARKER = """\s*(?:LATEST_USER_INPUT|USER_INPUT_LIBRARY|占位2)\s*"""
+        private val userMarker = Regex("""\{\{$MARKER}}|\[_${MARKER}_]""")
 
         fun applied(plan: GenerationPlan) = plan.messages.lastOrNull()?.origin?.stage == STAGE
+        fun insertedText(plan: GenerationPlan) = plan.trace.lastOrNull()?.stage == TEXT_STAGE
     }
 
     fun matches(program: BrowserScriptSource?) = program?.id == source.id && program.sha256 == source.sha256
 
     suspend fun prepare(plan: GenerationPlan, protocol: ModelProtocol, model: String, provider: String): GenerationPlan {
+        val transport = settings["toolTransport"] == JsonPrimitive(true)
+        // Some presets enable the user library by default without adding its marker.
+        if (!transport && settings["textLibraryPromptEnabled"] != JsonPrimitive(true) &&
+            plan.messages.none { userMarker.containsMatchIn(it.content) }) return plan
         if (protocol != ModelProtocol.OPENAI_RESPONSES || plan.nativeToolsEnabled || plan.tools.isNotEmpty() ||
             plan.messages.any { it.injection != null } || plan.assistantPrefill.isNotEmpty()
         ) return plan.copy(diagnostics = plan.diagnostics + CompilationDiagnostic(DiagnosticSeverity.WARNING,
-            "FLOOR_INTERCEPTOR_SKIPPED", "预设面板的工具输出仅适用于无其他工具、结构化示范或预填充的 Responses 请求"))
+            "FLOOR_INTERCEPTOR_SKIPPED", "预设面板仅适用于无其他工具、结构化示范或预填充的 Responses 请求"))
 
         val input = buildJsonObject {
             put("settings", settings)
@@ -83,7 +82,23 @@ internal class FloorInterceptor private constructor(
             }
         """
         val body = SPresetJs.run(script, input, "return fn(input);").jsonObject
-        return mapSingleExchange(plan, body)
+        return if (transport) mapSingleExchange(plan, body) else mapText(plan, body)
+    }
+
+    private fun mapText(plan: GenerationPlan, body: JsonObject): GenerationPlan {
+        require("tools" !in body && "tool_choice" !in body)
+        val rows = body.getValue("messages").jsonArray
+        require(rows.size == plan.messages.size)
+        val messages = plan.messages.mapIndexed { index, original ->
+            val row = rows[index].jsonObject
+            require(row.string("role") == original.role.name.lowercase())
+            val text = row.string("content")
+            if (text == original.content) return@mapIndexed original
+            if (original.isSPresetProtected) require(original.content in text)
+            original.copy(content = text, sources = original.sources.take(1))
+        }
+        return if (messages == plan.messages) plan else plan.copy(messages = messages,
+            trace = plan.trace + CompilationTraceEntry(TEXT_STAGE, listOf(source.id), "Responses · 预设面板文本插入"))
     }
 
     // Accept only the synthetic full-prompt exchange. Connection, limits, reasoning and

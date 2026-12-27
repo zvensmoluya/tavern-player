@@ -12,6 +12,8 @@ import io.github.zvensmoluya.tavernplayer.presets.PresetLibraryImportResult
 import io.github.zvensmoluya.tavernplayer.presets.PresetRepository
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -194,7 +196,7 @@ class SPresetToolReplyTest {
         }
     }
 
-    @Test fun embeddedPanelSelectsResponsesOutputForOneTurnAndRestoresNormalHistory() = runTest {
+    @Test fun embeddedPanelRestoresNormalHistoryAndKeepsInterruptedToolText() = runTest {
         val root = temp.newFolder()
         val presets = PresetRepository(root, ioDispatcher = main.dispatcher)
         val source = FloorInterceptorTest.floorScriptFixture
@@ -207,11 +209,18 @@ class SPresetToolReplyTest {
         """.trimIndent().encodeToByteArray()
         val preset = (presets.importPreset(bytes, "fixture.json") as PresetLibraryImportResult.Saved).preset
         val plans = mutableListOf<GenerationPlan>()
+        val waitingForStop = CompletableDeferred<Unit>()
         val model = object : ConversationGenerator {
             override fun stream(connection: StoredConnection, plan: GenerationPlan) = flow {
                 plans += plan
                 emit(GenerationEvent.RequestPrepared(GenerationRequestMapper.map(connection, plan).preview))
                 if (plan.tools.isNotEmpty()) {
+                    emit(GenerationEvent.ToolArgumentDelta("""{"content":"Arriv"""))
+                    if (plans.size == 3) {
+                        waitingForStop.complete(Unit)
+                        awaitCancellation()
+                    }
+                    if (plans.size == 4) throw java.io.IOException("Disconnected")
                     emit(GenerationEvent.ToolCalls(listOf(GeneratedToolCall("answer", "output_everything_here",
                         """{"content":"Arrived."}"""))))
                 } else emit(GenerationEvent.TextDelta("Ordinary reply"))
@@ -247,6 +256,20 @@ class SPresetToolReplyTest {
                 assertEquals("Ordinary reply", idle().messages.last().message.content)
                 assertEquals(2, plans.size)
                 assertTrue(plans.last().messages.any { it.content == "Arrived." && it.injection == null })
+                setPanel(true)
+                session.updateInput("Stop")
+                session.send()
+                withContext(Dispatchers.Default) { withTimeout(20_000) { waitingForStop.await() } }
+                session.cancel()
+                val stopped = idle().messages.last()
+                assertEquals(ChatMessageStatus.CANCELLED, stopped.status)
+                assertEquals("Arriv", stopped.message.content)
+                session.updateInput("Disconnect")
+                session.send()
+                val interrupted = idle().messages.last()
+                assertEquals(ChatMessageStatus.PARTIAL, interrupted.status)
+                assertEquals("Arriv", interrupted.message.content)
+                assertEquals("Arriv", repo.get(chat.id)!!.turns.last().selected.message.content)
             } finally { session.close().join() }
         }
     }

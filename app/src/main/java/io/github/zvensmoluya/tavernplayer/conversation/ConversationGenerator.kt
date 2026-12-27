@@ -90,6 +90,7 @@ sealed interface GenerationEvent {
     data class TextDelta(val text: String, val replace: Boolean = false) : GenerationEvent
     /** Only complete provider calls, never a request to execute code. */
     data class ToolCalls(val calls: List<GeneratedToolCall>) : GenerationEvent
+    data class ToolArgumentDelta(val delta: String) : GenerationEvent
     data object ReasoningStarted : GenerationEvent
     data class ReasoningDelta(val text: String) : GenerationEvent
     data class ReasoningSignature(val signature: String) : GenerationEvent
@@ -135,6 +136,8 @@ class ModelGatewayConversationGenerator(
             }
             (prepared is PreparedGenerationRequest.Responses || prepared is PreparedGenerationRequest.Chat) &&
                 prepared.preview.structuredMessages.isEmpty() && prepared.preview.tools.isEmpty() &&
+                // The compiler's estimate predates panel text insertion. Count the mapped payload below.
+                !FloorInterceptor.insertedText(plan) &&
                 host.equals("api.openai.com", ignoreCase = true) -> plan.tokenAccounting?.let {
                 ProviderTokenValidation(it.inputTokens, it.quality, it.tokenizer)
             }
@@ -157,18 +160,22 @@ class ModelGatewayConversationGenerator(
             connection = connection,
             onRouteChanged = { summary -> emit(GenerationEvent.Diagnostic(summary)) },
         ) { target ->
-            dispatch(prepared, target) { event -> emit(event) }
+            dispatch(prepared, target, FloorInterceptor.applied(plan)) { event -> emit(event) }
         }
     }
 
     private suspend fun dispatch(
         prepared: PreparedGenerationRequest,
         target: ConnectionTarget,
+        previewFloorOutput: Boolean,
         emit: suspend (GenerationEvent) -> Unit,
     ) {
         when (prepared) {
-            is PreparedGenerationRequest.Responses -> gateway.responses.stream(target, prepared.request).collect { event ->
+            is PreparedGenerationRequest.Responses -> gateway.responses.stream(target, prepared.request,
+                previewFunction = if (previewFloorOutput) FloorInterceptor.WRITE else null,
+            ).collect { event ->
                 when (event) {
+                    is ResponsesEvent.ToolArgumentDelta -> emit(GenerationEvent.ToolArgumentDelta(event.delta))
                     is ResponsesEvent.ToolCalls -> emit(GenerationEvent.ToolCalls(event.calls))
                     is ResponsesEvent.TextDelta -> emit(GenerationEvent.TextDelta(event.text))
                     is ResponsesEvent.ReasoningDelta -> emit(GenerationEvent.ReasoningDelta(event.text))

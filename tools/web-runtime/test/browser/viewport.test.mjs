@@ -79,6 +79,17 @@ test('the embedded output panel synchronizes settings when toggled', async t => 
     await page.locator('#scripts button').click();
     const token = [...frames].find(([, config]) => config.kind === 'script')[0];
     const frame = page.frame({ url: origin + '/frame/' + token });
+    await frame.evaluate(() => {
+      const api = window.__unicodeFloorInterceptor__;
+      api.saveSystemPromptSlot(1, 'Custom intro');
+      api.setSystemPromptSlot(1);
+      api.setTextLibraryPromptEnabled(true);
+    });
+    for (let n = 0; n < 150 && !panel.updates.at(-1)?.settings.textLibraryPromptEnabled; n++) await page.waitForTimeout(40);
+    const textOnly = panel.updates.at(-1);
+    assert.equal(textOnly.settings.toolTransport, false);
+    assert.equal(textOnly.settings.textLibraryPromptEnabled, true);
+    assert.equal(JSON.parse(textOnly.library).systemPromptSlots[0], 'Custom intro');
     await frame.locator('.ufi-switch').first().click();
     await waitForSetting(true);
     assert.equal(panel.updates.at(-1).presetId, 'p');

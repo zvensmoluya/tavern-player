@@ -41,6 +41,7 @@ internal class ToolCallStream<E : Any>(private val batch: (List<GeneratedToolCal
     private var aborted = false
     private var chars = 0
     val pending get() = calls.isNotEmpty()
+    val singleFunctionName get() = calls.values.singleOrNull()?.name
     var stopReason: String? = null
     var replay: ToolReplay? = null
 

@@ -19,7 +19,8 @@ function watchFloorPanel(target, host, session, actor) {
   function sync() {
     const settings = window.__unicodeFloorInterceptor__?.getStatus?.()?.settings;
     if (!settings) return;
-    const library = settings.toolTransport ? localStorage.getItem('unicode-floor-interceptor:text-library:v3') : null;
+    const library = settings.textLibraryPromptEnabled || settings.textLibraryUserInputEnabled
+      ? localStorage.getItem('unicode-floor-interceptor:text-library:v3') : null;
     const args = { presetId, sha256: source.sha256, settings, library };
     const key = JSON.stringify(args);
     if (key === previous) return;

@@ -59,6 +59,31 @@ class GeneratedToolCallTest {
             assertEquals(GeneratedToolCall("a", "roll", """{"n":1}"""),
                 events.filterIsInstance<ResponsesEvent.ToolCalls>().single().calls.single())
             assertEquals("completed", (events.last() as ResponsesEvent.Finished).status)
+            assertTrue(events.none { it is ResponsesEvent.ToolArgumentDelta })
+        }
+    }
+
+    @Test fun responsesPreviewIsOptInAndNeverMixesParallelCalls() = runBlocking {
+        HttpsTestServer().use { test ->
+            test.enqueueSse("""
+                data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"item","call_id":"a","name":"write","arguments":""}}
+
+                data: {"type":"response.function_call_arguments.delta","item_id":"item","delta":"first"}
+
+                data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"second"}
+
+                data: {"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","id":"other","call_id":"b","name":"read","arguments":""}}
+
+                data: {"type":"response.function_call_arguments.delta","item_id":"other","delta":"secret"}
+
+                data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}
+            """)
+            val events = test.gateway().responses.stream(test.target(ModelProtocol.OPENAI_RESPONSES, "/v1/responses"),
+                ResponsesRequest("test", listOf(ResponsesInputMessage(ResponsesRole.USER, "hi"))),
+                previewFunction = "write").toList()
+            assertEquals(listOf("first", "second"), events.filterIsInstance<ResponsesEvent.ToolArgumentDelta>().map { it.delta })
+            assertTrue(events.none { it is ResponsesEvent.ToolCalls })
+            assertEquals("max_output_tokens", (events.last() as ResponsesEvent.Finished).reason)
         }
     }
 

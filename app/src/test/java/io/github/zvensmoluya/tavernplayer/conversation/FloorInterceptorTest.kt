@@ -9,6 +9,7 @@ import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.*
 import java.io.File
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
@@ -79,6 +80,36 @@ class FloorInterceptorTest {
         assertFalse(FloorInterceptor.applied(busy))
     }
 
+    @Test fun textOnlyPreservesRequestControlsAndRejectsUnsafeChanges() {
+        val args = buildJsonObject {
+            putJsonObject("settings") { put("toolTransport", false); put("textLibraryPromptEnabled", true) }
+        }
+        fun prepare(edit: String): GenerationPlan = runBlocking {
+            val fixture = """
+                window.__unicodeFloorInterceptor__ = {
+                    getStatus: () => ({ settings: {toolTransport: false} }),
+                    tools: ['read_everything_here', 'output_everything_here'],
+                    prepareRequest(raw) {
+                        const request = JSON.parse(raw);
+                        $edit
+                        return {request};
+                    }
+                };
+            """.trimIndent()
+            FloorInterceptor.capture(script(fixture), args)!!.prepare(plan, connection.protocol, "test", "openai")
+        }
+        val result = prepare("request.messages[0].content = 'Intro ' + request.messages[0].content; request.max_output_tokens = 1;")
+        assertTrue(FloorInterceptor.insertedText(result))
+        assertFalse(FloorInterceptor.applied(result))
+        assertEquals("Intro Instructions", result.messages.first().content)
+        assertEquals(plan.messages.last(), result.messages.last())
+        assertEquals(plan.maxOutputTokens, result.maxOutputTokens)
+        for (edit in listOf("request.tools = [];", "request.messages.pop();",
+            "request.messages[0].role = 'user';", "request.messages[1].content = 'changed';")) {
+            assertThrows(IllegalArgumentException::class.java) { prepare(edit) }
+        }
+    }
+
     @Test fun invalidPairAndMissingRequiredContentFailClosed() {
         for (broken in listOf(floorScriptFixture.replace("tool_call_id:'c'", "tool_call_id:'wrong'"),
             floorScriptFixture.replace("JSON.parse(raw).messages", "JSON.parse(raw).messages.slice(0,1)"))) {
@@ -93,10 +124,35 @@ class FloorInterceptorTest {
         suspend fun reply(name: String, reason: String) = flowOf(
             GenerationEvent.ToolCalls(listOf(GeneratedToolCall("r", name, """{"content":"Story"}"""))),
             GenerationEvent.Finished(reason),
-        ).preprocessSPresetOutput(FloorInterceptor.output).toList().filterIsInstance<GenerationEvent.TextDelta>()
+        ).restoreFloorOutput().toList().filterIsInstance<GenerationEvent.TextDelta>()
         assertEquals("Story", reply("output_everything_here", "completed").single().text)
         assertTrue(reply("read_everything_here", "completed").isEmpty())
         assertTrue(reply("output_everything_here", "max_output_tokens").isEmpty())
+    }
+
+    @Test fun decodesSplitEscapesAndSurrogatesAndReconcilesFullSnapshot() = runBlocking {
+        val args = """ { "content" : "First\n\"quoted\"\\\t\u4e2d\ud83d\ude80" }"""
+        val content = "First\n\"quoted\"\\\t中🚀"
+        val deltas = args.map { GenerationEvent.ToolArgumentDelta(it.toString()) }
+        suspend fun render(final: String) = (deltas + listOf(
+            GenerationEvent.ToolCalls(listOf(GeneratedToolCall("r", FloorInterceptor.WRITE, final))),
+            GenerationEvent.Finished("completed"),
+        )).asFlow().restoreFloorOutput().toList().filterIsInstance<GenerationEvent.TextDelta>()
+        val unchanged = render(args)
+        assertEquals(content, unchanged.joinToString("") { it.text })
+        assertEquals("🚀", unchanged.last().text)
+        assertTrue(unchanged.none { it.replace })
+        assertEquals(GenerationEvent.TextDelta("!"), render(args.replace("80\"", "80!\"")).last())
+        assertEquals(GenerationEvent.TextDelta("Fixed", replace = true), render("""{"content":"Fixed"}""").last())
+    }
+
+    @Test fun interruptedToolStreamKeepsOnlyDecodedContent() = runBlocking {
+        suspend fun cut(fragment: String) = flowOf(
+            GenerationEvent.ToolArgumentDelta(fragment), GenerationEvent.Finished("max_output_tokens"),
+        ).restoreFloorOutput().toList()
+        assertEquals(listOf(GenerationEvent.TextDelta("Part"), GenerationEvent.Finished("max_output_tokens")),
+            cut("""{"content":"Part\uD83D\uDE"""))
+        assertTrue(cut("""{"other":"secret","content":"ignored""").none { it is GenerationEvent.TextDelta })
     }
 
     @Test fun originalProgramBuildsResponsesRequest() = runBlocking {
@@ -129,6 +185,35 @@ class FloorInterceptorTest {
         val actual = adapter.prepare(compiled, connection.protocol, connection.selectedModel, "openrouter")
         assertTrue(FloorInterceptor.applied(actual))
         assertTrue(GenerationRequestMapper.map(connection, actual).conservativeInputTokens() > 0)
+        val textOnly = FloorInterceptor.capture(script, buildJsonObject {
+            putJsonObject("settings") {
+                put("toolTransport", false)
+                put("textLibraryPromptEnabled", true)
+                put("textLibraryUserInputEnabled", true)
+            }
+            put("library", """{"systemPromptSlots":["Intro"],"systemPromptSlot":1,"userInputSlots":["Action"],"userInputSlot":1}""")
+        })!!
+        val enabled = preset.copy(regexScripts = preset.regexScripts.mapIndexed { i, rule ->
+            if (i == 5) rule.copy(disabled = false) else rule
+        })
+        val withMarker = (PromptCompiler().compile(input.copy(preset = enabled)) as CompilationResult.Success).plan
+        assertTrue(withMarker.messages.any { "{{LATEST_USER_INPUT}}" in it.content })
+        val inserted = textOnly.prepare(withMarker, connection.protocol, connection.selectedModel, "openrouter")
+        assertFalse(FloorInterceptor.applied(inserted))
+        assertTrue(FloorInterceptor.insertedText(inserted))
+        assertTrue(inserted.tools.isEmpty())
+        assertTrue(inserted.messages.any { it.content.startsWith("Intro\n\n") })
+        assertTrue(inserted.messages.any { "Action" in it.content && "read" in it.content })
+        assertTrue(inserted.messages.none { "{{LATEST_USER_INPUT}}" in it.content })
+        assertEquals(withMarker.messages.map { it.role }, inserted.messages.map { it.role })
+        val userOnly = FloorInterceptor.capture(script, buildJsonObject {
+            putJsonObject("settings") { put("toolTransport", false); put("textLibraryUserInputEnabled", true) }
+            put("library", """{"userInputSlots":["Selected"],"userInputSlot":1}""")
+        })!!
+        assertSame(plan, userOnly.prepare(plan, connection.protocol, "test", "openrouter"))
+        val custom = userOnly.prepare(withMarker, connection.protocol, "test", "openrouter")
+        assertTrue(custom.messages.any { "Selected" in it.content })
+        assertFalse(FloorInterceptor.applied(custom))
     }
 
     private fun checkRequest(mapped: GenerationPlan) {

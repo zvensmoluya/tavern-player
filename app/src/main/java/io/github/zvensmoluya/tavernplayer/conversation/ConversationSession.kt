@@ -1302,7 +1302,7 @@ class ConversationSession(
                 throw cancelled
             } catch (_: Exception) {
                 val failure = CompilationDiagnostic(DiagnosticSeverity.ERROR, "FLOOR_INTERCEPTOR_FAILED",
-                    "预设面板无法重组本轮请求，未发送。可关闭面板中的反截断后重试")
+                    "预设面板无法处理本轮请求，未发送。可关闭面板中的反截断和文本插入后重试")
                 showCompilationFailure(compiled.diagnostics + failure, compiled.trace, appendAssistantTurn)
                 return
             }
@@ -1524,10 +1524,9 @@ class ConversationSession(
                 _uiState.update { it.copy(toolProgress = if (call.followUpStarted)
                     "$label · 正在续写（第 2 次请求）" else "$label · 正在核对续写预算") }
             }
-            reply.preprocessSPresetOutput(
-                if (FloorInterceptor.applied(finalPlan)) FloorInterceptor.output else preset.sPreset.outputPreprocessing,
-                connection.spresetSource(), connection.selectedModel,
-            ).collect { event ->
+            val output = if (FloorInterceptor.applied(finalPlan)) reply.restoreFloorOutput()
+                else reply.preprocessSPresetOutput(preset.sPreset.outputPreprocessing, connection.spresetSource(), connection.selectedModel)
+            output.collect { event ->
                 if (event is GenerationEvent.ToolCalls) throw GatewayException.Protocol("收到未启用转正文的工具调用，未执行")
                 if (event is GenerationEvent.RequestPrepared) mappedRequest = event.preview
                 else if (event !is GenerationEvent.Diagnostic && mappedRequest != null) saveRequest()
@@ -1589,7 +1588,8 @@ class ConversationSession(
         commitPreparedRuntime()
         when (event) {
             is GenerationEvent.RequestPrepared -> updateTrace { copy(providerPreview = event.preview) }
-            is GenerationEvent.ToolCalls -> error("Unconsumed tool calls cannot enter conversation history")
+            is GenerationEvent.ToolCalls, is GenerationEvent.ToolArgumentDelta ->
+                error("Unconsumed tool calls cannot enter conversation history")
             is GenerationEvent.TextDelta -> {
                 if (event.replace) assistantBuffer.setLength(0)
                 assistantBuffer.append(event.text)

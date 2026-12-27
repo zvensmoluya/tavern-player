@@ -140,6 +140,7 @@ internal object ProbeRequestMapper {
 }
 
 private fun ResponsesEvent.toProbeEvent(): ProbeEvent = when (this) {
+    is ResponsesEvent.ToolArgumentDelta -> ProbeEvent.Diagnostic("工具参数片段")
     is ResponsesEvent.ToolCalls -> ProbeEvent.Diagnostic("收到工具调用，连接测试不会执行工具")
     is ResponsesEvent.TextDelta -> ProbeEvent.Text(text)
     is ResponsesEvent.ReasoningDelta -> ProbeEvent.Reasoning(text)
