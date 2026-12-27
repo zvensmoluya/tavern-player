@@ -175,6 +175,7 @@ class ConversationSession(
     private var sessionPreset = presetRepository?.library?.value?.let { SessionPreset(it.activePreset, it.browserView) }
         ?: SessionPreset(presetSource.activePreset.value, null)
     private val currentPreset get() = sessionPreset.asset
+    private var floorInterceptor: FloorInterceptor? = null
     private var presetRefresh: Job? = null
     private val presetRefreshMutex = Mutex()
     @Volatile private var displayRevision = 0L
@@ -268,6 +269,9 @@ class ConversationSession(
             changes.collect { (active, library) ->
                 val previous = sessionPreset
                 if (active !== previous.asset || library !== previous.library) sessionPreset = SessionPreset(active, library)
+                if (previous.asset.id != active.id || floorInterceptor?.matches(sessionPreset.floorScript) == false) {
+                    floorInterceptor = null
+                }
                 val refresh = initial || sessionPreset.changesDisplay(previous)
                 initial = false
                 _uiState.update {
@@ -294,6 +298,7 @@ class ConversationSession(
                 epoch++
                 savedEraSelection.value = null
                 record = opened.record
+                floorInterceptor = null
                 persistedRecord = opened.record
                 displayCache.clear(); displayReasoningCache.clear()
                 storageFailure = null
@@ -493,6 +498,11 @@ class ConversationSession(
         return true
     }
 
+    private fun captureInterceptor(preset: PresetAsset) = floorInterceptor?.takeIf {
+        currentPreset.id == preset.id && currentPreset.contentSha256 == preset.contentSha256 &&
+            it.matches(sessionPreset.floorScript) && !preset.sPreset.outputPreprocessing.enabled
+    }
+
     fun send() {
         val state = _uiState.value
         val connection = state.selectedConnection
@@ -503,6 +513,7 @@ class ConversationSession(
         }
         val inputText = state.input
         val capturedPreset = presetSource.captureActive()
+        val interceptor = captureInterceptor(capturedPreset)
         launchChatOperation {
             val generationId = idGenerator()
             record = mvuRuntime.initialize(record, capturedPreset, compiler)
@@ -560,7 +571,7 @@ class ConversationSession(
                 .withDraft("", guidance = "")
             syncRecord(message = null, retryAvailable = false)
             withContext(NonCancellable) { persistNow() }
-            generate(connection, generationId, appendAssistantTurn = true, preset = capturedPreset)
+            generate(connection, generationId, appendAssistantTurn = true, preset = capturedPreset, interceptor = interceptor)
         }
     }
 
@@ -569,8 +580,9 @@ class ConversationSession(
         val connection = state.selectedConnection ?: return
         if (!state.retryAvailable || record.turns.lastOrNull()?.role != MessageRole.USER || waitForEra(action = ::retry)) return
         val capturedPreset = presetSource.captureActive()
+        val interceptor = captureInterceptor(capturedPreset)
         launchChatOperation {
-            generate(connection, idGenerator(), appendAssistantTurn = true, preset = capturedPreset)
+            generate(connection, idGenerator(), appendAssistantTurn = true, preset = capturedPreset, interceptor = interceptor)
         }
     }
 
@@ -595,8 +607,9 @@ class ConversationSession(
         if (turns.lastOrNull()?.role != MessageRole.ASSISTANT ||
             turns.getOrNull(turns.lastIndex - 1)?.role != MessageRole.USER || waitForEra(action = afterEra)) return
         val capturedPreset = presetSource.captureActive()
+        val interceptor = captureInterceptor(capturedPreset)
         launchChatOperation {
-            generate(connection, idGenerator(), appendAssistantTurn = false, preset = capturedPreset, rewrite = rewrite)
+            generate(connection, idGenerator(), appendAssistantTurn = false, preset = capturedPreset, interceptor = interceptor, rewrite = rewrite)
         }
     }
 
@@ -632,6 +645,7 @@ class ConversationSession(
                 ?: turns.last().selected.message.content
             record = conversationRepository?.fork(parent, child, index, replacement != null, excerpt) ?: child
             if (generationJob != null) replies.movedToBranch(childId)
+            floorInterceptor = null
             persistedRecord = record
             epoch++
             savedEraSelection.value = null
@@ -650,6 +664,7 @@ class ConversationSession(
         val selected = turn.selected
         if (selected.status == PersistedMessageStatus.STREAMING || turn.role == MessageRole.SYSTEM) return
         val capturedPreset = presetSource.captureActive()
+        val interceptor = captureInterceptor(capturedPreset)
         val connection = state.selectedConnection
         val shouldGenerate = mode != MessageEditMode.TEXT_ONLY && turn.role == MessageRole.USER && connection != null
         launchChatOperation(generates = shouldGenerate) {
@@ -820,7 +835,7 @@ class ConversationSession(
             }
             refreshDisplayCache()
             if (shouldGenerate) {
-                generate(checkNotNull(connection), idGenerator(), appendAssistantTurn = true, preset = capturedPreset)
+                generate(checkNotNull(connection), idGenerator(), appendAssistantTurn = true, preset = capturedPreset, interceptor = interceptor)
             }
         }
     }
@@ -852,6 +867,17 @@ class ConversationSession(
     }
 
     suspend fun invokeBrowser(actor: BrowserActor, revision: String, method: String, args: JsonObject): JsonObject {
+        if (method == "floor.settings") {
+            // Local panel state only. No prompt or model data is returned to the frame.
+            val script = sessionPreset.floorScript
+            if (script != null && _uiState.value.readOnlyReason == null &&
+                actor.scriptId == script.id && revision.startsWith(record.id + ":") &&
+                args["sha256"] == JsonPrimitive(script.sha256) &&
+                args["presetId"] == JsonPrimitive(currentPreset.id)) {
+                floorInterceptor = FloorInterceptor.capture(script, args)
+            }
+            return buildJsonObject { put("value", JsonNull) }
+        }
         _uiState.value.readOnlyReason?.let { error(it) }
         // The bridge can queue behind a preset.write. Reject a request made during
         // that save even if the lock would only become available after a failure.
@@ -1183,11 +1209,12 @@ class ConversationSession(
         generationId: String,
         appendAssistantTurn: Boolean,
         preset: PresetAsset,
+        interceptor: FloorInterceptor?,
         rewrite: RewriteRequest? = null,
     ) {
         val tools = QuickJsSPresetTools(loadToolHost)
         try {
-            generateReply(connection, generationId, appendAssistantTurn, preset, tools, rewrite)
+            generateReply(connection, generationId, appendAssistantTurn, preset, tools, rewrite, interceptor)
         } finally {
             tools.close()
         }
@@ -1200,6 +1227,7 @@ class ConversationSession(
         preset: PresetAsset,
         tools: QuickJsSPresetTools,
         rewrite: RewriteRequest?,
+        interceptor: FloorInterceptor?,
     ) {
         currentCoroutineContext().ensureActive()
         val globalBooks = globalWorldBooks()
@@ -1265,7 +1293,19 @@ class ConversationSession(
                 )
                 return
             }
-            val candidate = (compilation as CompilationResult.Success).plan
+            val compiled = (compilation as CompilationResult.Success).plan
+            val candidate = if (interceptor == null) compiled else try {
+                withContext(projectionDispatcher) {
+                    interceptor.prepare(compiled, connection.protocol, connection.selectedModel, connection.spresetSource())
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                val failure = CompilationDiagnostic(DiagnosticSeverity.ERROR, "FLOOR_INTERCEPTOR_FAILED",
+                    "预设面板无法重组本轮请求，未发送。可关闭面板中的反截断后重试")
+                showCompilationFailure(compiled.diagnostics + failure, compiled.trace, appendAssistantTurn)
+                return
+            }
             val validation = try {
                 withContext(projectionDispatcher) { generator.validateTokens(connection, candidate) }
             } catch (cancelled: CancellationException) {
@@ -1485,7 +1525,8 @@ class ConversationSession(
                     "$label · 正在续写（第 2 次请求）" else "$label · 正在核对续写预算") }
             }
             reply.preprocessSPresetOutput(
-                preset.sPreset.outputPreprocessing, connection.spresetSource(), connection.selectedModel,
+                if (FloorInterceptor.applied(finalPlan)) FloorInterceptor.output else preset.sPreset.outputPreprocessing,
+                connection.spresetSource(), connection.selectedModel,
             ).collect { event ->
                 if (event is GenerationEvent.ToolCalls) throw GatewayException.Protocol("收到未启用转正文的工具调用，未执行")
                 if (event is GenerationEvent.RequestPrepared) mappedRequest = event.preview
@@ -2184,6 +2225,7 @@ private class SessionPreset(val asset: PresetAsset, val library: JsonObject?) {
     private val program = runCatching { BrowserProgramReader.preset(asset.source) }
         .getOrElse { BrowserProgram(diagnostics = listOf("当前预设的脚本格式无法装载")) }
     private val encodedProgram = Json.encodeToJsonElement(BrowserProgram.serializer(), program)
+    val floorScript = FloorInterceptor.detect(program)
     // Reasoning goes through storage rules before display rules in projectReasoningText.
     private val displayRules = asset.regexScripts.filter {
         !it.disabled && (it.markdownOnly || (!it.promptOnly && RegexPlacement.REASONING in it.placements))
@@ -2198,6 +2240,7 @@ private class SessionPreset(val asset: PresetAsset, val library: JsonObject?) {
         put("presetId", asset.id)
         put("presetHash", asset.contentSha256)
         put("presetProgram", encodedProgram)
+        put("floorScriptId", floorScript?.id)
         val era = listOfNotNull(character.browserProgram, program).firstNotNullOfOrNull { source ->
             source.sources.firstOrNull { it.enabled && it.id !in source.blockedSourceIds &&
                 it.sha256 == "a0768dd0c855dac07cc6e2da51abfdff733d8e2745dcec2f37ef392035b438ed" }

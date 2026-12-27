@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
+import { localSample } from './local-sample.mjs';
 
 const root = 'https://player.invalid', origin = 'https://card.test', epoch = 'viewport';
 const card = body => 'Narrative\n\n```html\n' + body + '\n```';
@@ -9,17 +10,21 @@ const message = (display, index) => ({ id: 'm' + index, turnId: 't' + index, var
   role: 'assistant', status: 'COMPLETE', message: display, display, data: {}, extra: {}, swipes: [display], swipes_data: [{}], swipes_info: [{}], swipe_id: 0, is_hidden: false, reasoning: [] });
 
 // Host stand-in: the shell only reaches native through PlayerBridge, answered here by a binding.
-async function open(browser, viewport, displays, presetScripts = [], entryFlags = {}) {
+async function open(browser, viewport, displays, presetScripts = [], entryFlags = {}, panel) {
   const page = await browser.newPage({ viewport });
   const frames = new Map(); let serial = 0;
   let snapshot = { conversationId: 'c', revision: 'r0', chatVariables: {}, scriptVariables: {}, draft: '', mvu: null, worldbooks: [],
     program: { sources: [] }, presetProgram: { sources: presetScripts }, presetHash: 'preset',
+    ...(panel && { floorScriptId: panel.id, presetId: 'p' }),
     messages: displays.map((item, i) => typeof item === 'string' ? message(item, i) : item) };
   const flags = { busy: false, running: false, ...entryFlags };
   await page.exposeBinding('_testPost', async (_, raw) => {
     const req = JSON.parse(raw); let result = null;
     if (req.method === 'ready') await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags });
     else if (req.method === 'ui.previous') result = true;
+    else if (panel && req.method === 'host.floor.settings') {
+      panel.updates.push(req.args); result = { value: null };
+    }
     else if (req.method === 'frame.create') {
       const token = String(++serial);
       const message = snapshot.messages.find(value => value.id === req.args.messageId);
@@ -33,6 +38,7 @@ async function open(browser, viewport, displays, presetScripts = [], entryFlags 
   await page.addInitScript(() => { if (location.origin === 'https://player.invalid') window.PlayerBridge = { postMessage: raw => window._testPost(raw) }; });
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
+    if (panel && ![root, origin].includes(url.origin)) return route.abort();
     let body, type;
     if (url.pathname.startsWith('/frame/')) {
       body = (await readFile('build/app-assets/web/parent.html', 'utf8')).replace('__PLAYER_CONFIGURATION__', () => JSON.stringify(frames.get(url.pathname.split('/').at(-1))).replaceAll('<', '\\u003c'));
@@ -54,6 +60,33 @@ async function open(browser, viewport, displays, presetScripts = [], entryFlags 
     await page.evaluate(data => Player.receive(data), { type: 'snapshot', epoch, snapshot, flags });
   } };
 }
+
+test('the embedded output panel synchronizes settings when toggled', async t => {
+  const sample = await localSample('efbf48b25b2f11a872f0f1254c57e2c1681428b98cc593b9afb30dc0c4888e45');
+  if (!sample) return t.skip('Local preset unavailable');
+  const { content, button } = sample.extensions.tavern_helper.scripts[0];
+  const source = { id: 'preset:other', sha256: 'edited', enabled: true, content: '// Edited\n' + content, buttons: button.buttons };
+  const panel = { id: source.id, updates: [] };
+  const browser = await chromium.launch({ channel: 'msedge', headless: true, chromiumSandbox: true });
+  try {
+    const { page, frames } = await open(browser, { width: 390, height: 740 }, ['Hello'], [source], {}, panel);
+    page.setDefaultTimeout(5000);
+    async function waitForSetting(enabled) {
+      for (let n = 0; n < 150 && panel.updates.at(-1)?.settings.toolTransport !== enabled; n++) await page.waitForTimeout(40);
+      assert.equal(panel.updates.at(-1)?.settings.toolTransport, enabled);
+    }
+    await waitForSetting(false);
+    await page.locator('#scripts button').click();
+    const token = [...frames].find(([, config]) => config.kind === 'script')[0];
+    const frame = page.frame({ url: origin + '/frame/' + token });
+    await frame.locator('.ufi-switch').first().click();
+    await waitForSetting(true);
+    assert.equal(panel.updates.at(-1).presetId, 'p');
+    assert.equal(panel.updates.at(-1).sha256, 'edited');
+    await frame.locator('.ufi-switch').first().click();
+    await waitForSetting(false);
+  } finally { await browser.close(); }
+});
 
 async function authorFrame(page, selector) {
   for (let i = 0; i < 200; i++) {

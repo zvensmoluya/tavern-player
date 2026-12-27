@@ -19,6 +19,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -191,10 +194,68 @@ class SPresetToolReplyTest {
         }
     }
 
-    private fun connections(): ConnectionRepository {
+    @Test fun embeddedPanelSelectsResponsesOutputForOneTurnAndRestoresNormalHistory() = runTest {
+        val root = temp.newFolder()
+        val presets = PresetRepository(root, ioDispatcher = main.dispatcher)
+        val source = FloorInterceptorTest.floorScriptFixture
+        val bytes = """
+            {
+              "prompts":[{"identifier":"chatHistory","marker":true}],
+              "prompt_order":[{"character_id":100001,"order":[{"identifier":"chatHistory","enabled":true}]}],
+              "extensions":{"tavern_helper":{"scripts":[{"id":"alternate","enabled":true,"content":${JsonPrimitive(source)}}]}}
+            }
+        """.trimIndent().encodeToByteArray()
+        val preset = (presets.importPreset(bytes, "fixture.json") as PresetLibraryImportResult.Saved).preset
+        val plans = mutableListOf<GenerationPlan>()
+        val model = object : ConversationGenerator {
+            override fun stream(connection: StoredConnection, plan: GenerationPlan) = flow {
+                plans += plan
+                emit(GenerationEvent.RequestPrepared(GenerationRequestMapper.map(connection, plan).preview))
+                if (plan.tools.isNotEmpty()) {
+                    emit(GenerationEvent.ToolCalls(listOf(GeneratedToolCall("answer", "output_everything_here",
+                        """{"content":"Arrived."}"""))))
+                } else emit(GenerationEvent.TextDelta("Ordinary reply"))
+                emit(GenerationEvent.Finished("completed"))
+            }
+        }
+        repository(root).use { repo ->
+            val chat = repo.create(DemoConversationContent.character, DemoConversationContent.persona, preset)
+            val session = ConversationSession(connections(ModelProtocol.OPENAI_RESPONSES), PromptCompiler(), model,
+                repo, presets, projectionDispatcher = main.dispatcher)
+            suspend fun idle() = withContext(Dispatchers.Default) { withTimeout(20_000) { session.uiState.first { !it.busy } } }
+            try {
+                session.loadConversation(chat.id)
+                val snapshot = idle().browserSnapshot
+                val actor = BrowserActor("frame", scriptId = (snapshot.getValue("floorScriptId") as JsonPrimitive).content)
+                suspend fun setPanel(enabled: Boolean, presetId: String = preset.id) {
+                    session.invokeBrowser(actor, (snapshot.getValue("revision") as JsonPrimitive).content, "floor.settings",
+                        buildJsonObject {
+                            put("sha256", io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader.sha256(source))
+                            put("presetId", presetId)
+                            putJsonObject("settings") { put("toolTransport", enabled) }
+                        })
+                }
+                setPanel(true)
+                setPanel(false, "stale")
+                session.updateInput("Take the train")
+                session.send()
+                assertEquals("Arrived.", idle().messages.last().message.content)
+                assertTrue(FloorInterceptor.applied(plans.single()))
+                setPanel(false)
+                session.updateInput("Continue")
+                session.send()
+                assertEquals("Ordinary reply", idle().messages.last().message.content)
+                assertEquals(2, plans.size)
+                assertTrue(plans.last().messages.any { it.content == "Arrived." && it.injection == null })
+            } finally { session.close().join() }
+        }
+    }
+
+    private fun connections(protocol: ModelProtocol = ModelProtocol.OPENAI_CHAT_COMPLETIONS): ConnectionRepository {
         val connection = StoredConnection(
-            id = "test", name = "Test", templateId = "test", protocol = ModelProtocol.OPENAI_CHAT_COMPLETIONS,
-            apiAddress = "https://example.com/v1", streamEndpoint = "https://example.com/v1/chat/completions",
+            id = "test", name = "Test", templateId = "test", protocol = protocol,
+            apiAddress = "https://example.com/v1", streamEndpoint = if (protocol == ModelProtocol.OPENAI_RESPONSES)
+                "https://example.com/v1/responses" else "https://example.com/v1/chat/completions",
             catalogEndpoint = null, authScheme = AuthScheme.NONE, credentialRef = null, approvedOrigins = emptySet(),
             selectedModel = "model", modelCache = ModelCache(),
         )

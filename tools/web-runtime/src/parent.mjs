@@ -7,6 +7,33 @@ import { patchChildren } from './dom-patch.mjs';
 import { displayedMessage } from './displayed-message.mjs';
 import { isResizeObserverNotification, MAX_FRAME_HEIGHT, observeFrameSize } from './resize-observer.mjs';
 
+// The helper owns the panel in this parent and saves its text slots in localStorage.
+// Send only its configuration. Generation itself never crosses the WebView boundary.
+function watchFloorPanel(target, host, session, actor) {
+  const state = session.state;
+  if (!actor.scriptId || actor.scriptId !== state.floorScriptId) return;
+  const source = state.presetProgram?.sources?.find(item => item.id === actor.scriptId);
+  if (!source) return;
+  const presetId = state.presetId;
+  let previous;
+  function sync() {
+    const settings = window.__unicodeFloorInterceptor__?.getStatus?.()?.settings;
+    if (!settings) return;
+    const library = settings.toolTransport ? localStorage.getItem('unicode-floor-interceptor:text-library:v3') : null;
+    const args = { presetId, sha256: source.sha256, settings, library };
+    const key = JSON.stringify(args);
+    if (key === previous) return;
+    previous = key;
+    host.enqueue('floor.settings', args).catch(() => {});
+  }
+  // The module schedules initialization on its first timer. Storage events go to
+  // other same-origin documents, including the helper's child frame.
+  target.addEventListener('load', () => setTimeout(sync, 0), { once: true });
+  target.addEventListener('storage', event => {
+    if (event.key?.startsWith('unicode-floor-interceptor:')) sync();
+  });
+}
+
 function main() {
   const config = JSON.parse(document.getElementById('configuration').textContent);
   const page = document.getElementById('page');
@@ -84,6 +111,7 @@ function main() {
 
   globalThis.PlayerFrame = {
     install(target) {
+      if (config.kind === 'script') watchFloorPanel(target, host, session, config.actor);
       if (config.kind !== 'static') {
         Object.assign(target, host.api);
         target.TavernHelper = host.api;

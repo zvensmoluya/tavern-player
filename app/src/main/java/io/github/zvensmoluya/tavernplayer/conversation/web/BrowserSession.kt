@@ -90,7 +90,7 @@ class BrowserSession(
     private val inFlight = mutableSetOf<String>()
     private val frameOperations = mutableMapOf<String, MutableSet<Job>>()
     private data class Frame(val actor: BrowserActor, val html: String, val kind: String, val snapshot: JsonObject?,
-                             val viewportHeight: Int, val presetId: JsonElement?)
+                             val viewportHeight: Int, val presetId: JsonElement?, val sourceHash: JsonElement?)
 
     @SuppressLint("SetJavaScriptEnabled")
     fun start() {
@@ -330,6 +330,12 @@ class BrowserSession(
                     val frame = frames[request["actorToken"]?.jsonPrimitive?.content] ?: error("作者页面已销毁")
                     require(frame.kind == "page" || frame.kind == "script") { "该网页实例没有业务操作权限" }
                     val actor = frame.actor
+                    if (method == "host.floor.settings") {
+                        require(frame.kind == "script" && actor.scriptId?.startsWith("preset:") == true &&
+                            frame.presetId == args["presetId"] && frame.sourceHash == args["sha256"]) {
+                            "预设面板已失效"
+                        }
+                    }
                     if (method == "host.preset.write" && actor.scriptId?.startsWith("preset:") == true) {
                         require(frame.presetId == args["activeId"]) { "脚本所属预设已切换" }
                     }
@@ -376,7 +382,7 @@ class BrowserSession(
         val html = source?.get("content")?.jsonPrimitive?.content ?: args["html"]?.jsonPrimitive?.content ?: error("缺少网页内容")
         require(html.length <= 2 * 1024 * 1024) { "网页超过 2 MiB" }
         frames[token] = Frame(actor, html, kind!!, if (kind == "session") snapshot() else null,
-            args["viewportHeight"]?.jsonPrimitive?.intOrNull?.coerceIn(100, 5000) ?: 800, loadedPresetId)
+            args["viewportHeight"]?.jsonPrimitive?.intOrNull?.coerceIn(100, 5000) ?: 800, loadedPresetId, source?.get("sha256"))
         return buildJsonObject { put("token", token); put("url", "$authorOrigin/frame/$token") }
     }
 
