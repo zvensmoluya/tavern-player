@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -19,6 +20,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
+import io.github.zvensmoluya.tavernplayer.content.PresetReasoningEffort
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import io.github.zvensmoluya.tavernplayer.content.remove
@@ -364,6 +366,38 @@ class PresetScreenTest {
 
         compose.onNodeWithTag("cancelPresetEdit").performClick()
         assertTrue(cancelled)
+    }
+
+    @Test
+    fun `thinking is visible from quick settings and display stays independent of request effort`() {
+        val original = editablePreset()
+        var draft by mutableStateOf(original)
+        compose.setContent {
+            TavernPlayerTheme {
+                PresetScreen(
+                    state = PresetUiState(draft = draft, dirty = draft != original),
+                    actions = PresetScreenActions(updateDraft = { draft = it(draft) }),
+                )
+            }
+        }
+
+        compose.onNodeWithText("思考强度 · 跟随模型").assertIsDisplayed()
+        compose.onNodeWithTag("openRequestParameters").performClick()
+        compose.onNodeWithText("跟随模型").performClick()
+        compose.onNodeWithText("关闭思考").performClick()
+        assertEquals(PresetReasoningEffort.NONE, draft.generationSettings.effectiveReasoningEffort)
+        compose.onNodeWithText("返回预设页后点「保存」生效").assertIsDisplayed()
+        compose.onNodeWithContentDescription("显示思考过程").performClick()
+        assertFalse(draft.controlSettings.showThoughts)
+        assertEquals(PresetReasoningEffort.NONE, draft.generationSettings.effectiveReasoningEffort)
+        compose.onNodeWithText("关闭思考").performClick()
+        compose.onNodeWithText("跟随模型").performClick()
+        assertEquals(PresetReasoningEffort.AUTO, draft.generationSettings.effectiveReasoningEffort)
+        compose.onNodeWithText("跟随模型").performClick()
+        compose.onNodeWithText("低").performClick()
+        compose.onNodeWithText("返回").performClick()
+        compose.onNodeWithText("思考强度 · 低").assertIsDisplayed()
+        compose.onNodeWithTag("savePreset").assertIsEnabled()
     }
 
     @Test

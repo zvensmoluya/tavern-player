@@ -28,6 +28,7 @@ enum class PresetNamesBehavior(val wireValue: Int) {
 @Serializable
 enum class PresetReasoningEffort(val wireValue: String) {
     AUTO("auto"),
+    NONE("none"),
     MIN("min"),
     LOW("low"),
     MEDIUM("medium"),
@@ -119,6 +120,9 @@ data class PresetGenerationSettings(
     val disabledParameters: Set<PresetGenerationParameter> = emptySet(),
 ) {
     fun isEnabled(parameter: PresetGenerationParameter): Boolean = parameter !in disabledParameters
+
+    val effectiveReasoningEffort: PresetReasoningEffort
+        get() = if (isEnabled(PresetGenerationParameter.REASONING_EFFORT)) reasoningEffort else PresetReasoningEffort.AUTO
 
     fun withEnabled(parameter: PresetGenerationParameter, enabled: Boolean): PresetGenerationSettings = copy(
         disabledParameters = if (enabled) disabledParameters - parameter else disabledParameters + parameter,

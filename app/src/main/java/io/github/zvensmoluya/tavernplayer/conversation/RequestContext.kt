@@ -28,7 +28,8 @@ internal fun ProviderRequestPreview.captureStructure(): List<ContextPassage> = b
         val id = message.origin.sourceIds.joinToString()
         if (data.reasoning.isNotEmpty() || data.signature.isNotEmpty()) {
             val signed = if (data.signature.isNotEmpty()) " · 含签名" else ""
-            add(ContextPassage("预设推理 · $id$signed", data.reasoning))
+            val title = if (message.isClientContextCall) "上下文封装说明" else "预设推理 · $id$signed"
+            add(ContextPassage(title, data.reasoning))
         }
         for (call in data.toolCalls) {
             val signed = if (call.signature.isNotEmpty()) " · 含签名" else ""

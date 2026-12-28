@@ -45,6 +45,8 @@ internal fun Flow<GenerationEvent>.restoreToolReply(function: String): Flow<Gene
                 when {
                     !toolEnd && replyIssue(event.reason) != null -> emit(event)
                     !text.isNullOrEmpty() -> {
+                        val delivery = if (preview.isEmpty()) "结束时提取完整正文" else "已从参数增量预览正文"
+                        emit(GenerationEvent.Diagnostic("封装输出 · $delivery"))
                         // A provider may correct its argument prefix in the final snapshot.
                         if (text.startsWith(preview)) appendStory(text.substring(preview.length))
                         else {
@@ -57,7 +59,10 @@ internal fun Flow<GenerationEvent>.restoreToolReply(function: String): Flow<Gene
                         emit(GenerationEvent.Diagnostic("输出工具未返回完整正文，已保留收到的文字"))
                         emit(GenerationEvent.Finished("tool_calls"))
                     }
-                    else -> emit(event)
+                    else -> {
+                        if (plain.isNotEmpty()) emit(GenerationEvent.Diagnostic("模型直接返回正文，未使用封装输出"))
+                        emit(event)
+                    }
                 }
             }
             else -> emit(event)

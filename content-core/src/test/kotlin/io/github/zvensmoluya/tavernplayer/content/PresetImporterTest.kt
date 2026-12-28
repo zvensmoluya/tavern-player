@@ -64,6 +64,30 @@ class PresetImporterTest {
     }
 
     @Test
+    fun explicitReasoningOffSurvivesRoundTripAndRemainsIndependentOfDisplay() {
+        val source = """
+            {
+              "prompts":[{"identifier":"main","content":"safe","role":"system"}],
+              "prompt_order":[{"character_id":100001,"order":[{"identifier":"main","enabled":true}]}],
+              "reasoning_effort":"none","show_thoughts":true
+            }
+        """.trimIndent().encodeToByteArray()
+        val imported = importer.import(source) as PresetImportResult.Ready
+        assertFalse(imported.diagnostics.any { it.code == "UNSUPPORTED_REASONING_EFFORT" })
+        val preset = imported.preset
+        assertTrue(preset.controlSettings.showThoughts)
+        assertEquals(PresetReasoningEffort.NONE, preset.generationSettings.effectiveReasoningEffort)
+        val exported = Json.parseToJsonElement(PresetExporter.export(preset).decodeToString()).jsonObject
+        assertEquals("none", exported.getValue("reasoning_effort").jsonPrimitive.content)
+
+        val settings = preset.generationSettings.withEnabled(PresetGenerationParameter.REASONING_EFFORT, false)
+        assertEquals(PresetReasoningEffort.NONE, settings.reasoningEffort)
+        assertEquals(PresetReasoningEffort.AUTO, settings.effectiveReasoningEffort)
+        val disabled = PresetExporter.export(preset.copy(generationSettings = settings))
+        assertFalse("reasoning_effort" in Json.parseToJsonElement(disabled.decodeToString()).jsonObject)
+    }
+
+    @Test
     fun fallsBackToLegacyGlobalOrderBucket() {
         val result = importer.import(
             """

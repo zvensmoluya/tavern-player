@@ -440,8 +440,7 @@ internal object GenerationRequestMapper {
         if (plan.messages.any { !it.authorName.isNullOrBlank() }) {
             report.omitted("names_behavior", "Responses 文本消息未发送 author name")
         }
-        val reasoning = settings.enabledValue(PresetGenerationParameter.REASONING_EFFORT, settings.reasoningEffort)
-            ?.takeUnless { it == PresetReasoningEffort.AUTO }
+        val reasoning = report.requestedEffort(settings, supportsNone = true)
             ?.let { effort ->
                 report.applied("reasoning_effort")
                 ResponsesReasoning(effort = effort.openAiWireValue())
@@ -535,8 +534,7 @@ internal object GenerationRequestMapper {
         if (plan.assistantPrefill.isNotBlank()) {
             report.omitted("assistant_prefill", "Chat Completions 无法准确表达 assistant prefill")
         }
-        val reasoning = settings.enabledValue(PresetGenerationParameter.REASONING_EFFORT, settings.reasoningEffort)
-            ?.takeUnless { it == PresetReasoningEffort.AUTO }
+        val reasoning = report.requestedEffort(settings)
             ?.let { effort ->
                 report.applied("reasoning_effort")
                 effort.openAiWireValue()
@@ -656,18 +654,15 @@ internal object GenerationRequestMapper {
 
         var thinking: AnthropicThinking? = null
         var outputConfig: AnthropicOutputConfig? = null
-        if (
-            settings.isEnabled(PresetGenerationParameter.REASONING_EFFORT) &&
-            settings.reasoningEffort != PresetReasoningEffort.AUTO
-        ) {
+        report.requestedEffort(settings)?.let { effort ->
             when {
                 capabilities.adaptiveThinking -> {
                     thinking = AnthropicThinking(AnthropicThinkingType.ADAPTIVE)
-                    outputConfig = AnthropicOutputConfig(settings.reasoningEffort.anthropicEffort())
+                    outputConfig = AnthropicOutputConfig(effort.anthropicEffort())
                     report.applied("reasoning_effort")
                 }
                 capabilities.manualThinking -> {
-                    val budget = settings.reasoningEffort.anthropicThinkingBudget(plan.maxOutputTokens)
+                    val budget = effort.anthropicThinkingBudget(plan.maxOutputTokens)
                     if (budget == null) {
                         if (plan.nativeToolsEnabled && plan.messages.lastOrNull()?.toolReplay?.any {
                                 (it as? JsonObject)?.get("type")?.jsonPrimitive?.content in setOf("thinking", "redacted_thinking")
@@ -795,9 +790,7 @@ internal object GenerationRequestMapper {
         if (plan.messages.any { !it.authorName.isNullOrBlank() }) {
             report.omitted("names_behavior", "Interactions 无 author name 字段")
         }
-        val thinkingLevel = settings.enabledValue(PresetGenerationParameter.REASONING_EFFORT, settings.reasoningEffort)
-            ?.takeUnless { it == PresetReasoningEffort.AUTO }
-            ?.let { effort ->
+        val thinkingLevel = report.requestedEffort(settings)?.let { effort ->
             val supported = connection.selectedModel.geminiThinkingLevels()
             if (supported.isEmpty()) {
                 report.omitted("reasoning_effort", "模型 thinking level 能力未知")
@@ -892,9 +885,7 @@ internal object GenerationRequestMapper {
         if (plan.messages.any { !it.authorName.isNullOrBlank() }) {
             report.omitted("names_behavior", "GenerateContent 无 author name 字段")
         }
-        val thinking = settings.enabledValue(PresetGenerationParameter.REASONING_EFFORT, settings.reasoningEffort)
-            ?.takeUnless { it == PresetReasoningEffort.AUTO }
-            ?.let { effort ->
+        val thinking = report.requestedEffort(settings)?.let { effort ->
             when (connection.selectedModel.geminiThinkingMode()) {
                 GeminiThinkingMode.LEVEL -> {
                     report.applied("reasoning_effort")
@@ -1038,6 +1029,8 @@ private fun PresetMappingReport.projectStructures(connection: StoredConnection, 
     val chat = protocol == ModelProtocol.OPENAI_CHAT_COMPLETIONS
     val source = connection.spresetSource()
     val router = chat && source == "openrouter"
+    val describeClientContext = protocol == ModelProtocol.OPENAI_RESPONSES && source == "deepseek" &&
+        plan.replyTextFunction != null && plan.generationSettings.effectiveReasoningEffort != PresetReasoningEffort.NONE
     val claude = protocol == ModelProtocol.ANTHROPIC_MESSAGES
     val generate = protocol == ModelProtocol.GEMINI_GENERATE_CONTENT
     val interactions = protocol == ModelProtocol.GEMINI_INTERACTIONS
@@ -1089,7 +1082,11 @@ private fun PresetMappingReport.projectStructures(connection: StoredConnection, 
             item.copy(name = names.getValue(item.toolCallId), isError = item.isError && (claude || generate || interactions))
         }
         applied("message_injections")
-        message.copy(role = MessageRole.ASSISTANT, injection = SPresetMessageInjection(reasoning, signature, calls, results))
+        // DeepSeek requires non-empty reasoning_text alongside a tool history in thinking mode.
+        // This synthetic read has no provider-issued call ID or previous model reasoning to replay.
+        val contextNote = describeClientContext && message.isClientContextCall
+        message.copy(role = MessageRole.ASSISTANT, injection = SPresetMessageInjection(
+            if (contextNote) "Context supplied by the client." else reasoning, signature, calls, results))
     }
     if (plan.tools.isNotEmpty()) applied("tools")
     val choice = plan.toolChoice?.takeIf { value ->
@@ -1107,6 +1104,16 @@ private class PresetMappingReport {
 
     fun applied(control: String) {
         applied += control
+    }
+
+    fun requestedEffort(settings: PresetGenerationSettings, supportsNone: Boolean = false): PresetReasoningEffort? {
+        val effort = settings.effectiveReasoningEffort
+        if (effort == PresetReasoningEffort.AUTO) return null
+        if (effort == PresetReasoningEffort.NONE && !supportsNone) {
+            omitted("reasoning_effort", "仅 Responses 连接可请求关闭思考，本轮跟随模型默认设置")
+            return null
+        }
+        return effort
     }
 
     fun stops(values: List<String>, limit: Int = Int.MAX_VALUE): List<String> {
@@ -1184,14 +1191,8 @@ private fun Double?.validMinimum(
     }
 }
 
-private fun PresetReasoningEffort.openAiWireValue(): String = when (this) {
-    PresetReasoningEffort.AUTO -> "medium"
-    PresetReasoningEffort.MIN -> "minimal"
-    PresetReasoningEffort.LOW -> "low"
-    PresetReasoningEffort.MEDIUM -> "medium"
-    PresetReasoningEffort.HIGH -> "high"
-    PresetReasoningEffort.MAX -> "max"
-}
+private fun PresetReasoningEffort.openAiWireValue(): String =
+    if (this == PresetReasoningEffort.MIN) "minimal" else wireValue
 
 private data class AnthropicModelCapabilities(
     val samplers: Boolean,
@@ -1221,7 +1222,8 @@ private fun String.anthropicCapabilities(): AnthropicModelCapabilities {
 }
 
 private fun PresetReasoningEffort.anthropicEffort(): String = when (this) {
-    PresetReasoningEffort.AUTO, PresetReasoningEffort.MEDIUM -> "medium"
+    PresetReasoningEffort.AUTO, PresetReasoningEffort.NONE -> error("Expected an explicit thinking level")
+    PresetReasoningEffort.MEDIUM -> "medium"
     PresetReasoningEffort.MIN, PresetReasoningEffort.LOW -> "low"
     PresetReasoningEffort.HIGH -> "high"
     PresetReasoningEffort.MAX -> "max"
@@ -1230,7 +1232,7 @@ private fun PresetReasoningEffort.anthropicEffort(): String = when (this) {
 private fun PresetReasoningEffort.anthropicThinkingBudget(maxOutputTokens: Int): Int? {
     if (maxOutputTokens <= 1_024) return null
     val fraction = when (this) {
-        PresetReasoningEffort.AUTO -> return null
+        PresetReasoningEffort.AUTO, PresetReasoningEffort.NONE -> return null
         PresetReasoningEffort.MIN, PresetReasoningEffort.LOW -> 0.25
         PresetReasoningEffort.MEDIUM -> 0.5
         PresetReasoningEffort.HIGH -> 0.7
@@ -1262,7 +1264,8 @@ private fun PresetReasoningEffort.geminiThinkingLevel(
     report: PresetMappingReport,
 ): String {
     val desired = when (this) {
-        PresetReasoningEffort.AUTO, PresetReasoningEffort.MEDIUM -> "medium"
+        PresetReasoningEffort.AUTO, PresetReasoningEffort.NONE -> error("Expected an explicit thinking level")
+        PresetReasoningEffort.MEDIUM -> "medium"
         PresetReasoningEffort.MIN -> "minimal"
         PresetReasoningEffort.LOW -> "low"
         PresetReasoningEffort.HIGH, PresetReasoningEffort.MAX -> "high"
@@ -1279,7 +1282,7 @@ private fun PresetReasoningEffort.geminiThinkingLevel(
 }
 
 private fun PresetReasoningEffort.geminiThinkingBudget(): Int = when (this) {
-    PresetReasoningEffort.AUTO -> 0
+    PresetReasoningEffort.AUTO, PresetReasoningEffort.NONE -> 0
     PresetReasoningEffort.MIN -> 512
     PresetReasoningEffort.LOW -> 1_024
     PresetReasoningEffort.MEDIUM -> 4_096

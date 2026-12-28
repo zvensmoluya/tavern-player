@@ -162,7 +162,7 @@ private fun PresetAsset.browserSettings() = buildJsonObject {
         put("top_k", topK ?: 0)
         put("top_a", topA ?: 0.0)
         put("seed", seed ?: -1)
-        put("reasoning_effort", reasoningEffort.wireValue)
+        put("reasoning_effort", effectiveReasoningEffort.wireValue)
     }
     put("squash_system_messages", controlSettings.squashSystemMessages)
     put("character_name_prefix", controlSettings.namesBehavior.name.lowercase())

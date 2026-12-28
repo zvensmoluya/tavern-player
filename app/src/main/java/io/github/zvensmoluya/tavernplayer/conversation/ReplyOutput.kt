@@ -70,6 +70,10 @@ private fun wrapContext(messages: List<PreparedMessage>): List<PreparedMessage> 
     )
 }
 
+internal val PreparedMessage.isClientContextCall: Boolean
+    get() = (origin.stage == OUTPUT_STAGE || origin.stage == FloorInterceptor.STAGE) &&
+        injection?.toolCalls?.size == 1
+
 /** Keep the actual tool payload searchable in the normal context reader, without parsing model output. */
 internal fun PreparedMessage.readContextPassages(): List<ContextPassage> {
     if (origin.stage != OUTPUT_STAGE) return emptyList()

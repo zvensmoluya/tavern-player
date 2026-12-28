@@ -1451,7 +1451,7 @@ class ConversationSession(
             val success = cancelled == null && issue == null
             val changes = tools.proposal?.takeIf { success }
             reprojectAssistantOutput(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId,
-                changes?.runtimeState)
+                changes?.runtimeState, incomplete = !success)
             val silent = success && tools.stealthCompleted && record.findVariant(variant.id)?.message?.content.isNullOrBlank()
             if (silent) {
                 // No assistant text or tool invocation belongs in the transcript. Attach
@@ -1665,7 +1665,8 @@ class ConversationSession(
                     val waitMillis = ((50_000_000L - (System.nanoTime() - lastPreviewAt)) / 1_000_000).coerceAtLeast(0)
                     if (waitMillis > 0) delay(waitMillis)
                     val through = active.seq
-                    reprojectAssistantOutput(variantId, generationId, connection, preset, evaluationInstant, evaluationZoneId)
+                    reprojectAssistantOutput(variantId, generationId, connection, preset, evaluationInstant, evaluationZoneId,
+                        incomplete = true)
                     active.projectedThrough = through
                     lastPreviewAt = System.nanoTime()
                 }
@@ -1704,6 +1705,7 @@ class ConversationSession(
         evaluationInstant: Instant,
         evaluationZoneId: ZoneId,
         toolRuntime: ConversationRuntimeState? = null,
+        incomplete: Boolean = false,
     ) {
         val source = rawAssistant
         val blocks = rawReasoning.map { ReasoningBlock(it.text.toString(), it.signature) }
@@ -1725,6 +1727,7 @@ class ConversationSession(
                 modelId = connection.selectedModel,
                 evaluationInstant = evaluationInstant,
                 evaluationZoneId = evaluationZoneId,
+                incomplete = incomplete,
             )
         }
         val projectedRuntime = projection.runtimeState
@@ -1981,6 +1984,7 @@ class ConversationSession(
                     sourceText = message.sourceText,
                     openingSourceIndex = snapshot.turns[index].selected.openingSourceIndex,
                     messageVariables = messageVariables,
+                    incomplete = snapshot.turns[index].selected.status != PersistedMessageStatus.COMPLETE,
                 ) as TextExpansionResult.Success
                 val reasoning = message.reasoning.map { block ->
                     ensureActive()

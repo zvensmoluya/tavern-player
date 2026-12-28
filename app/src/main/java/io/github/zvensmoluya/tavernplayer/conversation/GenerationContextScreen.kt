@@ -264,7 +264,7 @@ private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
     structure.forEach { contextPassage(it) }
     if (trace.streamDiagnostics.isNotEmpty()) {
         item("stream-diagnostics") {
-            TraceBlock("Stream diagnostics", trace.streamDiagnostics.joinToString("\n"))
+            TraceBlock("流式诊断", trace.streamDiagnostics.joinToString("\n"))
         }
     }
     trace.usage?.let { usage ->

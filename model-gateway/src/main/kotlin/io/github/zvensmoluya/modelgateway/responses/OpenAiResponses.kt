@@ -199,6 +199,15 @@ fun ResponsesRequest.toJson(providerTag: String? = null): JsonObject = buildJson
     put("stream", true)
     put("input", buildJsonArray {
         input.forEach { message ->
+            message.structure?.reasoning?.takeIf { it.isNotEmpty() }?.let { text ->
+                addJsonObject {
+                    put("type", "reasoning")
+                    put("content", buildJsonArray {
+                        addJsonObject { put("type", "reasoning_text"); put("text", text) }
+                    })
+                    put("summary", buildJsonArray {})
+                }
+            }
             message.structure?.replay?.forEach { entry ->
                 val item = entry as? JsonObject ?: return@forEach
                 if (item.string("type") == "reasoning") addJsonObject {

@@ -24,6 +24,43 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GenerationRequestMapperTest {
+    @Test fun `DeepSeek describes only the synthetic context call while thinking can be active`() {
+        val connection = connection(ModelProtocol.OPENAI_RESPONSES, "deepseek-flash").copy(
+            streamEndpoint = "https://api.deepseek.com/responses", replyOutputMode = ReplyOutputMode.READ_WRITE)
+        val base = plan()
+        fun request(target: StoredConnection = connection, settings: PresetGenerationSettings = base.generationSettings,
+            transform: (GenerationPlan) -> GenerationPlan = { it }): PreparedGenerationRequest.Responses {
+            val plan = base.copy(generationSettings = settings).withReplyOutput(target, false)
+            return GenerationRequestMapper.map(target, transform(plan)) as PreparedGenerationRequest.Responses
+        }
+        val disabled = base.generationSettings.copy(reasoningEffort = PresetReasoningEffort.NONE)
+        val inherited = disabled.copy(disabledParameters = setOf(PresetGenerationParameter.REASONING_EFFORT))
+        for (settings in listOf(base.generationSettings, inherited,
+            base.generationSettings.copy(reasoningEffort = PresetReasoningEffort.LOW))) {
+            val mapped = request(settings = settings)
+            val rows = mapped.request.toJson().getValue("input").jsonArray.map { it.jsonObject }
+            assertEquals(listOf(null, "reasoning", "function_call", "function_call_output"),
+                rows.map { it["type"]?.jsonPrimitive?.content })
+            val note = rows[1].getValue("content").jsonArray.single().jsonObject
+            assertEquals(JsonPrimitive("reasoning_text"), note["type"])
+            assertEquals(JsonPrimitive("Context supplied by the client."), note["text"])
+            assertEquals(rows[2]["call_id"], rows[3]["call_id"])
+            assertEquals(note.getValue("text").jsonPrimitive.content,
+                mapped.preview.captureStructure().single { it.title == "上下文封装说明" }.text)
+        }
+        assertNull(request().request.reasoning)
+        assertEquals("none", request(settings = disabled).request.reasoning?.effort)
+        val example = request { plan ->
+            plan.copy(messages = plan.messages.map { it.copy(origin = PromptOrigin("example", emptyList())) })
+        }
+        for (mapped in listOf(request(settings = disabled), example,
+            request(connection.copy(replyOutputMode = ReplyOutputMode.TOOL)),
+            request(connection.copy(streamEndpoint = "https://api.deepseek.com.example.org/responses")))) {
+            val input = mapped.request.toJson().getValue("input").jsonArray
+            assertTrue(input.none { it.jsonObject["type"] == JsonPrimitive("reasoning") })
+        }
+    }
+
     @Test fun `Responses reply modes preserve controls and wrap context only for read write`() {
         val base = plan()
         val connection = connection(ModelProtocol.OPENAI_RESPONSES)
@@ -323,6 +360,39 @@ class GenerationRequestMapperTest {
         assertEquals("low", responses.request.text?.verbosity)
         assertTrue(responses.preview.appliedPresetControls.contains("reasoning_effort"))
         assertTrue(responses.preview.appliedPresetControls.contains("verbosity"))
+    }
+
+    @Test
+    fun `explicit off sends none only on Responses while disabled or auto sends no reasoning field`() {
+        val base = plan()
+        val off = base.generationSettings.copy(reasoningEffort = PresetReasoningEffort.NONE)
+        fun body(settings: PresetGenerationSettings): JsonObject {
+            val request = GenerationRequestMapper.map(connection(ModelProtocol.OPENAI_RESPONSES),
+                base.copy(generationSettings = settings)) as PreparedGenerationRequest.Responses
+            return request.request.toJson()
+        }
+        assertEquals("none", body(off).getValue("reasoning").jsonObject.getValue("effort").jsonPrimitive.content)
+        assertFalse("reasoning" in body(base.generationSettings))
+        assertFalse("reasoning" in body(off.withEnabled(PresetGenerationParameter.REASONING_EFFORT, false)))
+
+        val tuned = base.copy(generationSettings = off)
+        val chat = GenerationRequestMapper.map(connection(ModelProtocol.OPENAI_CHAT_COMPLETIONS), tuned)
+            as PreparedGenerationRequest.Chat
+        val claude = GenerationRequestMapper.map(connection(ModelProtocol.ANTHROPIC_MESSAGES, "claude-opus-4-7"), tuned)
+            as PreparedGenerationRequest.Anthropic
+        val interactions = GenerationRequestMapper.map(connection(ModelProtocol.GEMINI_INTERACTIONS), tuned)
+            as PreparedGenerationRequest.Interactions
+        val gemini = GenerationRequestMapper.map(connection(ModelProtocol.GEMINI_GENERATE_CONTENT), tuned)
+            as PreparedGenerationRequest.GenerateContent
+        assertNull(chat.request.reasoningEffort)
+        assertNull(claude.request.thinking)
+        assertNull(claude.request.outputConfig)
+        assertNull(interactions.request.thinkingLevel)
+        assertNull(gemini.request.thinking)
+        listOf(chat, claude, interactions, gemini).forEach { prepared ->
+            assertFalse("reasoning_effort" in prepared.preview.appliedPresetControls)
+            assertTrue(prepared.preview.omittedPresetControls.any { it.control == "reasoning_effort" })
+        }
     }
 
     @Test

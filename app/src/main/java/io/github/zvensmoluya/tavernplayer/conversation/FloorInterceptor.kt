@@ -14,7 +14,7 @@ internal class FloorInterceptor private constructor(
     companion object {
         private const val READ = "read_everything_here"
         const val WRITE = "output_everything_here"
-        private const val STAGE = "floor-interceptor"
+        const val STAGE = "floor-interceptor"
 
         private val markers = listOf("__unicodeFloorInterceptor__", "prepareRequest", "getStatus", "toolTransport", READ, WRITE)
 

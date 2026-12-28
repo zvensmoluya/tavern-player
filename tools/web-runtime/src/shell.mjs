@@ -379,7 +379,13 @@ async function buildSegment(row, message, part, kind, previous) {
   frame.element.classList.add('frame-pending'); frame.element.inert = true; frame.revealed = false;
   if (height) frame.element.style.height = height + 'px';
   const segment = { kind, key: segmentKey(kind, part.text, message.variantId), node, frame, retiring, variantId: message.variantId };
-  frame.onLoaded = () => revealSegment(row, segment);
+  frame.onLoaded = version => {
+    // A busy stream can advance between every static patch and its acknowledgement.
+    // Reveal the first sanitized patch for this frame while later patches catch up.
+    if (kind !== 'static' || version === frame.staticVersion || row.message.status === 'STREAMING') {
+      revealSegment(row, segment);
+    }
+  };
   if (kind === 'static') updateStatic(frame, html);
   row.frames.push(frame); node.append(frame.element);
   return segment;
@@ -638,7 +644,7 @@ window.addEventListener('message', async event => {
     // 建帧到加载完成之间可能已经发生过视口变化（键盘、旋转、分屏），补发一次当前可见高度。
     if (frame.kind !== 'script') post(frame, { type: 'viewport', height: window.innerHeight });
   } else if (data.type === 'static-applied') {
-    if (frame.kind === 'static' && data.version === frame.staticVersion) frame.onLoaded?.();
+    if (frame.kind === 'static') frame.onLoaded?.(data.version);
   } else if (data.type === 'notice') {
     if (data.level === 'buttons') {
       const item = [...scriptFrames.values()].find(item => item.frame === frame); if (item && Array.isArray(data.message)) scriptButtons(item, data.message);

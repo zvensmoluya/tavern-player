@@ -304,6 +304,18 @@ class PresetRepositoryTest {
         assertTrue(conflict is PresetNameConflictException)
     }
 
+    @Test fun `browser sees the effective reasoning setting when returning to model default`() {
+        val off = BuiltInPresets.default.applyBrowserPatch(buildJsonObject {
+            putJsonObject("settings") { put("reasoning_effort", "none") }
+        })
+        val follow = off.copy(generationSettings =
+            off.generationSettings.withEnabled(PresetGenerationParameter.REASONING_EFFORT, false))
+        fun effort(item: JsonObject) = item.getValue("preset").jsonObject.getValue("settings")
+            .jsonObject.getValue("reasoning_effort").jsonPrimitive.content
+        assertEquals("none", effort(off.browserItem()))
+        assertEquals("auto", effort(follow.browserItem()))
+    }
+
     @Test fun `browser preset changes persist without rewriting unrelated fields or the reset point`() = runTest {
         val root = temporary.newFolder("helper")
         val dispatcher = StandardTestDispatcher(testScheduler)

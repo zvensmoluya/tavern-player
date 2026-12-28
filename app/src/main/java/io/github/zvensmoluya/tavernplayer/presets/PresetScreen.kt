@@ -68,6 +68,7 @@ import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationSettings
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationTrigger
 import io.github.zvensmoluya.tavernplayer.content.PresetPromptDefinition
+import io.github.zvensmoluya.tavernplayer.content.PresetReasoningEffort
 import io.github.zvensmoluya.tavernplayer.content.PresetRemovalPlan
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
@@ -387,6 +388,7 @@ private fun PresetEditor(
         }
         page == PresetEditorPage.REQUEST_PARAMETERS -> GenerationParameterPage(
             preset = preset,
+            dirty = state.dirty,
             editable = editable,
             actions = actions,
             onBack = { page = PresetEditorPage.MAIN },
@@ -537,9 +539,7 @@ private fun PresetMainEditor(
     val unusedPromptCount = preset.prompts.count { definition ->
         definition.canRemove && preset.promptOrder.none { it.identifier == definition.identifier }
     }
-    val enabledRequestParameters = PresetGenerationParameter.entries.count(
-        preset.generationSettings::isEnabled,
-    )
+    val effort = preset.generationSettings.effectiveReasoningEffort
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -585,11 +585,13 @@ private fun PresetMainEditor(
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("快速设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text(
-                            "点开关启用或停用，点名称查看详情。",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth().testTag("openRequestParameters"),
+                            onClick = onOpenParameters,
+                        ) {
+                            Text("请求参数", Modifier.weight(1f))
+                            Text("思考强度 · ${effort.label}")
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("批量调整", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                             TextButton(
@@ -652,22 +654,12 @@ private fun PresetMainEditor(
                     onOpenDetails = { onOpenRegex(regex.id) },
                 )
             }
-            item("secondary-settings") {
-                EditorSection("较少使用") {
+            item("actions") {
+                EditorSection("预设操作") {
                     OutlinedButton(
-                        modifier = Modifier.fillMaxWidth().testTag("openRequestParameters"),
-                        onClick = onOpenParameters,
-                    ) {
-                        Text("请求参数 · $enabledRequestParameters 项开启")
-                    }
-                    TextButton(
                         modifier = Modifier.fillMaxWidth().testTag("openPresetAdvanced"),
                         onClick = onOpenAdvanced,
                     ) { Text("名称、格式与结构") }
-                }
-            }
-            item("actions") {
-                EditorSection("预设操作") {
                     OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !state.busy, onClick = onSaveAs) {
                         Text("另存为新预设")
                     }
@@ -946,10 +938,50 @@ private fun String.sourceBlocks(): List<String> = buildList {
     if (start < this@sourceBlocks.length) add(substring(start))
 }
 
+private val PresetReasoningEffort.label: String
+    get() = when (this) {
+        PresetReasoningEffort.AUTO -> "跟随模型"
+        PresetReasoningEffort.NONE -> "关闭思考"
+        PresetReasoningEffort.MIN -> "最低"
+        PresetReasoningEffort.LOW -> "低"
+        PresetReasoningEffort.MEDIUM -> "中"
+        PresetReasoningEffort.HIGH -> "高"
+        PresetReasoningEffort.MAX -> "最高"
+    }
+
+@Composable
+private fun ThinkingControls(preset: PresetAsset, editable: Boolean, actions: PresetScreenActions) {
+    val effort = preset.generationSettings.effectiveReasoningEffort
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            EnumCycler("思考强度", effort, editable, labelFor = { it.label }) { value ->
+                actions.updateDraft { draft ->
+                    draft.withGeneration {
+                        val parameter = PresetGenerationParameter.REASONING_EFFORT
+                        if (value == PresetReasoningEffort.AUTO) withEnabled(parameter, false)
+                        else withEnabled(parameter, true).copy(reasoningEffort = value)
+                    }
+                }
+            }
+            StatusText(when (effort) {
+                PresetReasoningEffort.AUTO -> "不发送思考强度，模型仍可能默认开启思考。"
+                PresetReasoningEffort.NONE -> "仅部分 Responses 模型支持，若报错可改回「跟随模型」。其他连接跟随模型默认设置。"
+                else -> "具体强度由模型决定。思考越多，通常等待越久。"
+            })
+            HorizontalDivider()
+            BooleanControl("显示思考过程", preset.controlSettings.showThoughts, editable) { value ->
+                actions.updateDraft { it.copy(controlSettings = it.controlSettings.copy(showThoughts = value)) }
+            }
+            StatusText("只影响聊天中是否展示模型返回的思考内容。")
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GenerationParameterPage(
     preset: PresetAsset,
+    dirty: Boolean,
     editable: Boolean,
     actions: PresetScreenActions,
     onBack: () -> Unit,
@@ -958,7 +990,12 @@ private fun GenerationParameterPage(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("请求参数") },
+                title = {
+                    Column {
+                        Text("请求参数")
+                        if (dirty) Text("返回预设页后点「保存」生效", style = MaterialTheme.typography.labelSmall)
+                    }
+                },
                 navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
             )
         },
@@ -968,16 +1005,8 @@ private fun GenerationParameterPage(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item("title") {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("请求参数", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(
-                        "开启表示允许 Preset 向兼容 Provider 携带该字段；不支持的模型会在请求边界安全省略。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            item("reasoning") { ThinkingControls(preset, editable, actions) }
+            item("title") { StatusText("下方参数关闭后会保留设置值，发送请求时省略。") }
             item("output") {
                 GenerationParameterControl(
                     parameter = PresetGenerationParameter.OUTPUT_LIMIT,
@@ -1115,20 +1144,6 @@ private fun GenerationParameterPage(
                 ) {
                     NullableIntField("值", settings.seed, editable) { value ->
                         actions.updateDraft { it.withGeneration { copy(seed = value) } }
-                    }
-                }
-            }
-            item("reasoning") {
-                GenerationParameterControl(
-                    PresetGenerationParameter.REASONING_EFFORT,
-                    "Reasoning effort",
-                    settings.reasoningEffort.wireValue,
-                    settings,
-                    editable,
-                    actions,
-                ) {
-                    EnumCycler("值", settings.reasoningEffort, editable) { value ->
-                        actions.updateDraft { it.withGeneration { copy(reasoningEffort = value) } }
                     }
                 }
             }
@@ -1319,9 +1334,6 @@ private fun ControlEditor(preset: PresetAsset, editable: Boolean, actions: Prese
         BooleanControl("合并连续 system 消息", controls.squashSystemMessages, editable) { value ->
             actions.updateDraft { it.copy(controlSettings = it.controlSettings.copy(squashSystemMessages = value)) }
         }
-        BooleanControl("显示 reasoning", controls.showThoughts, editable) { value ->
-            actions.updateDraft { it.copy(controlSettings = it.controlSettings.copy(showThoughts = value)) }
-        }
     }
 }
 
@@ -1390,6 +1402,7 @@ private inline fun <reified T : Enum<T>> EnumCycler(
     label: String,
     value: T,
     enabled: Boolean,
+    crossinline labelFor: (T) -> String = { it.name.lowercase() },
     crossinline onChange: (T) -> Unit,
 ) {
     val values = enumValues<T>()
@@ -1398,12 +1411,12 @@ private inline fun <reified T : Enum<T>> EnumCycler(
         Text(label, Modifier.weight(1f))
         Box {
             OutlinedButton(enabled = enabled, onClick = { expanded = true }) {
-                Text(value.name.lowercase())
+                Text(labelFor(value))
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 values.forEach { option ->
                     DropdownMenuItem(
-                        text = { Text(option.name.lowercase()) },
+                        text = { Text(labelFor(option)) },
                         onClick = {
                             expanded = false
                             onChange(option)
@@ -1419,7 +1432,12 @@ private inline fun <reified T : Enum<T>> EnumCycler(
 private fun BooleanControl(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        Switch(checked = checked, enabled = enabled, onCheckedChange = onChange)
+        Switch(
+            modifier = Modifier.semantics { contentDescription = label },
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onChange,
+        )
     }
 }
 

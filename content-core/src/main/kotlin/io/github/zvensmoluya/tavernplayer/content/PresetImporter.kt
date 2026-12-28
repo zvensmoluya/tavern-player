@@ -677,6 +677,7 @@ private fun JsonObject.reasoningEffort(
         ?: return PresetReasoningEffort.AUTO
     return when (value) {
         "auto" -> PresetReasoningEffort.AUTO
+        "none" -> PresetReasoningEffort.NONE
         "min", "minimal" -> PresetReasoningEffort.MIN
         "low" -> PresetReasoningEffort.LOW
         "medium", "med" -> PresetReasoningEffort.MEDIUM

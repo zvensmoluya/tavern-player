@@ -526,6 +526,32 @@ class PromptCompilerTest {
     }
 
     @Test
+    fun `incomplete replies keep the page text slot and other display rules until completion`() {
+        val input = baseInput()
+        val page = "```html\n<!-- reader -->\n<html><body><article>\n$1\n</article><script>boot()</script></body></html>\n```"
+        val wrapper = RegexDefinition(
+            id = "story", name = "story", placements = setOf(RegexPlacement.AI_OUTPUT),
+            findRegex = "<story>([\\s\\S]*)</story>", replaceString = page, markdownOnly = true,
+        )
+        val hide = wrapper.copy(id = "hide", findRegex = "<hidden>.*?</hidden>", replaceString = "")
+        val raw = "<story>First<hidden>private</hidden> second</story>"
+        fun project(incomplete: Boolean, template: String = page) = compiler.projectAssistantOutput(
+            raw, emptyList(), input.character, input.persona,
+            input.preset.copy(regexScripts = listOf(wrapper.copy(replaceString = template), hide)),
+            ConversationRuntimeState(), input.history, "chat", "attempt", "custom", incomplete = incomplete,
+        )
+        val preview = project(true)
+        assertEquals("First second", preview.displayText.trim())
+        assertEquals(raw, preview.storageText)
+        assertEquals(page.replace("$1", "First second"), project(false).displayText)
+        for (slot in listOf("<script>$1</script>", "<div data-story=\"$1\"></div>", "<p>$1</p><p>$1</p>", "Menu",
+            "<div hidden>$1</div>", "<!-- <p>$1</p> -->", "<span style='display: none'>$1</span>")) {
+            val ambiguous = page.replace("$1", slot)
+            assertEquals(project(false, ambiguous), project(true, ambiguous))
+        }
+    }
+
+    @Test
     fun `native form suppresses claimed character markup regex and removes its marker`() {
         val input = baseInput()
         val marker = "<NavPage/>\n<CharCreationForm/>"

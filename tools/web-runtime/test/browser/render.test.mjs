@@ -548,6 +548,33 @@ test('HTML stays buffered until complete and the placeholder survives slow page 
   } finally { release(); await browser.close(); }
 });
 
+test('a streaming static segment becomes readable even when each acknowledgement lags behind', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const preview = text => message(text, 0, { status: 'STREAMING' });
+    const { page, set, created } = await open(browser, { width: 420, height: 700 }, [preview('Before')]);
+    await page.waitForSelector('article');
+    await page.evaluate(() => {
+      window.delayed = [];
+      window.addEventListener('message', function hold(event) {
+        if (event.data?.type !== 'static-applied') return;
+        event.stopImmediatePropagation();
+        window.delayed.push(event);
+        if (window.delayed.length === 2) window.removeEventListener('message', hold, true);
+      }, true);
+    });
+    await set([preview('<div id="story">First</div>')]);
+    await page.waitForFunction(() => window.delayed.length === 1);
+    await set([preview('<div id="story">First, second</div>')]);
+    await page.waitForFunction(() => window.delayed.length === 2);
+    await page.evaluate(() => window.dispatchEvent(window.delayed[0]));
+    await page.waitForSelector('article iframe:not(.frame-pending)', { timeout: 3000 });
+    const frame = await authorFrame(page, '#story');
+    assert.equal(await frame.locator('#story').innerText(), 'First, second');
+    assert.equal(pages(created), 0);
+  } finally { await browser.close(); }
+});
+
 test('text remains visible during promotion and a slow static frame receives the latest preview', async () => {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   let release; const gate = new Promise(resolve => { release = resolve; });

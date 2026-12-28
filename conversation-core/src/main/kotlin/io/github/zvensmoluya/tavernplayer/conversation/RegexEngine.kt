@@ -18,6 +18,9 @@ enum class RegexProjection {
     STORAGE,
     PROMPT,
     DISPLAY,
+    DISPLAY_PREVIEW;
+
+    val isDisplay get() = this == DISPLAY || this == DISPLAY_PREVIEW
 }
 
 data class RegexApplicationResult(
@@ -155,22 +158,28 @@ class CharacterRegexEngine(
         }
         if (compiled == null) return RuleResult(input, diagnostics, false)
         val matcher = compiled.pattern.matcher(InterruptibleCharSequence(input))
+        if (!matcher.find()) return RuleResult(input, diagnostics, true)
+        // A global rule can reuse the same large page template for every paragraph.
+        val original = MATCH_MACRO.replace(rule.replaceString) { "\$0" }
+        val template = if (projection == RegexProjection.DISPLAY_PREVIEW) {
+            previewPageTemplate(original, CAPTURE_REFERENCE)
+        } else original
         val output = StringBuffer(input.length)
-        while (matcher.find()) {
-            val replacement = buildReplacement(rule, compiled, matcher, context, transaction, diagnostics, projection)
+        do {
+            val replacement = buildReplacement(rule, template, compiled, matcher, context, transaction, diagnostics, projection)
             matcher.appendReplacement(output, Matcher.quoteReplacement(replacement))
             if (output.length > MAX_INPUT_CHARS) {
                 diagnostics += warning("REGEX_OUTPUT_LIMIT", "Regex“${rule.name}”输出超过 1 MiB，已跳过该规则", rule.id)
                 return RuleResult(input, diagnostics, false)
             }
-            if (!compiled.global) break
-        }
+        } while (compiled.global && matcher.find())
         matcher.appendTail(output)
         return RuleResult(output.toString(), diagnostics, true)
     }
 
     private fun buildReplacement(
         rule: RegexDefinition,
+        template: String,
         compiled: CompiledRegex,
         matcher: Matcher,
         context: MacroContext,
@@ -178,7 +187,6 @@ class CharacterRegexEngine(
         diagnostics: MutableList<CompilationDiagnostic>,
         projection: RegexProjection,
     ): String {
-        val template = MATCH_MACRO.replace(rule.replaceString) { "\$0" }
         val withGroups = CAPTURE_REFERENCE.replace(template) { reference ->
             val value = try {
                 val number = reference.groupValues[1]
@@ -203,7 +211,7 @@ class CharacterRegexEngine(
         }
         val expanded = macroEngine.evaluate(withGroups, context, transaction)
         diagnostics += expanded.diagnostics
-        val replacement = if (projection == RegexProjection.DISPLAY) {
+        val replacement = if (projection.isDisplay) {
             protectDisplayPageFence(template, expanded.text)
         } else expanded.text
         return compiled.preservedPrefix(matcher) + replacement
@@ -287,7 +295,7 @@ class CharacterRegexEngine(
             if (maximum != null && maximum >= 0 && depth > maximum) return false
         }
         return when (projection) {
-            RegexProjection.DISPLAY -> markdownOnly
+            RegexProjection.DISPLAY, RegexProjection.DISPLAY_PREVIEW -> markdownOnly
             RegexProjection.PROMPT -> promptOnly
             RegexProjection.STORAGE -> !markdownOnly && !promptOnly
         }

@@ -73,6 +73,13 @@ class FloorInterceptorTest {
     @Test fun mapsOnlyResponsesAndNeverCompetesWithExistingTools() = runBlocking {
         val adapter = FloorInterceptor.capture(script(), settings())!!
         checkRequest(adapter.prepare(plan, connection.protocol, "test", "openai"))
+        val target = connection.copy(streamEndpoint = "https://api.deepseek.com/responses")
+        val panel = adapter.prepare(plan, target.protocol, "test", "deepseek")
+        val mapped = GenerationRequestMapper.map(target, panel) as PreparedGenerationRequest.Responses
+        val inputs = mapped.request.toJson().getValue("input").jsonArray.takeLast(3)
+        assertEquals(listOf("reasoning", "function_call", "function_call_output"),
+            inputs.map { it.jsonObject.getValue("type").jsonPrimitive.content })
+        assertEquals(JsonPrimitive("read_everything_here"), inputs[1].jsonObject["name"])
         val chat = adapter.prepare(plan, ModelProtocol.OPENAI_CHAT_COMPLETIONS, "test", "openai")
         assertFalse(FloorInterceptor.applied(chat))
         val busy = adapter.prepare(plan.copy(nativeToolsEnabled = true), connection.protocol, "test", "openai")
@@ -146,6 +153,20 @@ class FloorInterceptorTest {
         assertEquals(GenerationEvent.TextDelta("Fixed", replace = true), render("""{"content":"Fixed"}""").last())
     }
 
+    @Test fun reportsHowTheReplyArrivedWithoutChangingItsText() = runBlocking {
+        val call = GenerationEvent.ToolCalls(listOf(GeneratedToolCall("id", FloorInterceptor.WRITE, """{"content":"Story"}""")))
+        suspend fun checkDelivery(expected: String, vararg input: GenerationEvent) {
+            val events = (input.toList() + GenerationEvent.Finished("completed")).asFlow()
+                .restoreToolReply(FloorInterceptor.WRITE).toList()
+            assertEquals("Story", events.filterIsInstance<GenerationEvent.TextDelta>().joinToString("") { it.text })
+            assertTrue(expected in events.filterIsInstance<GenerationEvent.Diagnostic>().single().summary)
+            assertEquals(GenerationEvent.Finished("completed"), events.last())
+        }
+        checkDelivery("直接返回", GenerationEvent.TextDelta("Story"))
+        checkDelivery("结束时提取", call)
+        checkDelivery("参数增量", GenerationEvent.ToolArgumentDelta("""{"content":"Sto"""), call)
+    }
+
     @Test fun interruptedToolStreamKeepsOnlyDecodedContent() = runBlocking {
         suspend fun cut(fragment: String) = flowOf(
             GenerationEvent.ToolArgumentDelta(fragment), GenerationEvent.Finished("max_output_tokens"),
@@ -155,13 +176,43 @@ class FloorInterceptorTest {
         assertTrue(cut("""{"other":"secret","content":"ignored""").none { it is GenerationEvent.TextDelta })
     }
 
-    @Test fun originalProgramBuildsResponsesRequest() = runBlocking {
+    private fun originalPreset(): PresetAsset {
         val file = File("../source").listFiles().orEmpty().firstOrNull {
             it.extension == "json" && it.length() < 32 * 1024 * 1024 &&
                 BrowserProgramReader.sha256(it.readText()) == "efbf48b25b2f11a872f0f1254c57e2c1681428b98cc593b9afb30dc0c4888e45"
         }
         assumeNotNull(file)
-        val preset = (PresetImporter().import(file!!.readBytes()) as PresetImportResult.Ready).preset
+        return (PresetImporter().import(file!!.readBytes()) as PresetImportResult.Ready).preset
+    }
+
+    @Test fun originalPresetKeepsStreamingProseUntilInteractivePagesCanLoad() {
+        val preset = originalPreset()
+        val compiler = PromptCompiler()
+        val character = CharacterAsset("card", "A").snapshot()
+        val persona = Persona("player", "U")
+        val runtime = ConversationRuntimeState()
+        fun project(text: String, incomplete: Boolean) = compiler.projectAssistantOutput(
+            text, emptyList(), character, persona, preset, runtime, emptyList(),
+            "chat", "generation", "model", incomplete = incomplete,
+        )
+        var text = "<draft>Plan</draft>\n<scene_time>2026-09-17T20:17|星期四|夜|雾</scene_time>\n<now_plot>First"
+        for (tail in listOf("", "</now_plot>", "\n<now_plot>Second", "</now_plot>", "\n<action>Wait</action>")) {
+            text += tail
+            val result = project(text, true)
+            assertEquals(text, result.storageText)
+            assertTrue("First" in result.displayText)
+            assertEquals("Second" in text, "Second" in result.displayText)
+            assertFalse("```" in result.displayText)
+        }
+        val reopened = compiler.projectDisplayText(text, MessageRole.ASSISTANT, character, persona, preset, runtime,
+            emptyList(), "chat", "generation", "model", incomplete = true) as TextExpansionResult.Success
+        assertTrue("First" in reopened.text && "Second" in reopened.text && "```" !in reopened.text)
+        val final = project(text, false)
+        assertTrue("<body" in final.displayText && "First" in final.displayText && "Second" in final.displayText)
+    }
+
+    @Test fun originalProgramBuildsResponsesRequest() = runBlocking {
+        val preset = originalPreset()
         val script = checkNotNull(FloorInterceptor.detect(BrowserProgramReader.preset(preset.source)))
         val adapter = checkNotNull(FloorInterceptor.capture(script, settings()))
         val mapped = adapter.prepare(plan, connection.protocol, connection.selectedModel, "openrouter")

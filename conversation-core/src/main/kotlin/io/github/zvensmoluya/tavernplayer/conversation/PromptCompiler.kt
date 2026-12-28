@@ -150,10 +150,10 @@ class PromptCompiler(
         /** 与 [projectDisplayText] 相同：候选变量只参与本楼层的展示推导。 */
         messageVariables: JsonObject? = null,
     ): TextExpansionResult {
-        if (projection == RegexProjection.DISPLAY && !preset.controlSettings.showThoughts) {
+        if (projection.isDisplay && !preset.controlSettings.showThoughts) {
             return TextExpansionResult.Success("", runtimeState)
         }
-        val source = if (projection == RegexProjection.DISPLAY) {
+        val source = if (projection.isDisplay) {
             projectConversationText(
                 text = text,
                 placement = RegexPlacement.REASONING,
@@ -209,6 +209,7 @@ class PromptCompiler(
         depth: Int = 0,
         evaluationInstant: Instant = Instant.now(),
         evaluationZoneId: ZoneId = ZoneId.systemDefault(),
+        incomplete: Boolean = false,
     ): AssistantOutputProjection {
         val baseContext = MacroContext(
             character = character,
@@ -271,7 +272,7 @@ class PromptCompiler(
         val displayText = applyProjection(
             storageText,
             RegexPlacement.AI_OUTPUT,
-            RegexProjection.DISPLAY,
+            if (incomplete) RegexProjection.DISPLAY_PREVIEW else RegexProjection.DISPLAY,
             character,
             preset,
             baseContext,
@@ -311,10 +312,11 @@ class PromptCompiler(
          * null 表示没有候选变量来源，消息变量宏继续沿用运行状态的旧路径。
          */
         messageVariables: JsonObject? = null,
+        incomplete: Boolean = false,
     ): TextExpansionResult = projectConversationText(
         text = text,
         placement = if (role == MessageRole.USER) RegexPlacement.USER_INPUT else RegexPlacement.AI_OUTPUT,
-        projection = RegexProjection.DISPLAY,
+        projection = if (incomplete) RegexProjection.DISPLAY_PREVIEW else RegexProjection.DISPLAY,
         character = if (role == MessageRole.ASSISTANT) character.copy(
             regexScripts = NativeDisplayRules.forMessage(character, sourceText, openingSourceIndex),
         ) else character,
@@ -1057,7 +1059,7 @@ class PromptCompiler(
         diagnostics: MutableList<CompilationDiagnostic>,
     ): String {
         val textContext = context.copy(inputText = text)
-        val nativeFormMarkers = if (placement == RegexPlacement.AI_OUTPUT && projection == RegexProjection.DISPLAY) {
+        val nativeFormMarkers = if (placement == RegexPlacement.AI_OUTPUT && projection.isDisplay) {
             character.nativeAdaptation?.forms.orEmpty()
                 .filter { form -> form.matchesMessage(text) }
                 .map { it.marker }
