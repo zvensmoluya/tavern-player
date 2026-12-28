@@ -86,13 +86,13 @@ sealed interface PresetLibraryImportResult {
 
 sealed class PresetRepositoryException(message: String) : IllegalArgumentException(message)
 
-class PresetNotFoundException(id: String) : PresetRepositoryException("Preset 不存在：$id")
+class PresetNotFoundException(id: String) : PresetRepositoryException("预设不存在：$id")
 
-class BuiltInPresetMutationException : PresetRepositoryException("内置默认 Preset 不能删除")
+class BuiltInPresetMutationException : PresetRepositoryException("内置预设不能删除")
 
-class PresetNameConflictException(name: String) : PresetRepositoryException("Preset 名称已存在：$name")
+class PresetNameConflictException(name: String) : PresetRepositoryException("预设名称已存在：$name")
 
-class InvalidPresetNameException : PresetRepositoryException("Preset 名称不能为空")
+class InvalidPresetNameException : PresetRepositoryException("预设名称不能为空")
 
 /**
  * The manifest holds the complete assets and the active ID at the last content change.
@@ -204,9 +204,21 @@ class PresetRepository private constructor(
         }
     }
 
-    suspend fun save(preset: PresetAsset): PresetAsset = write(preset.id == library.value.activePresetId) {
+    suspend fun save(preset: PresetAsset): PresetAsset = updatePreset(preset.id) { preset }
+
+    suspend fun rename(presetId: String, name: String): PresetAsset =
+        updatePreset(presetId) { it.copy(name = name) }
+
+    internal suspend fun restorePreset(presetId: String): PresetAsset =
+        updatePreset(presetId) { initialVersion(it) }
+
+    private suspend fun updatePreset(
+        presetId: String,
+        edit: (PresetAsset) -> PresetAsset,
+    ): PresetAsset = write(presetId == library.value.activePresetId) {
         mutex.withLock {
-            val existing = findRequired(preset.id)
+            val existing = findRequired(presetId)
+            val preset = edit(existing)
             require(existing.contentSha256 == preset.contentSha256) { "预设已被修改，请重新打开或另存为" }
             val name = preset.name.trim().takeIf(String::isNotEmpty) ?: throw InvalidPresetNameException()
             if (hasNameConflict(name, excludingId = preset.id)) throw PresetNameConflictException(name)
@@ -224,9 +236,6 @@ class PresetRepository private constructor(
             saved.snapshot()
         }
     }
-
-    suspend fun rename(presetId: String, name: String): PresetAsset =
-        save(findRequiredSnapshot(presetId).copy(name = name))
 
     suspend fun saveAs(preset: PresetAsset, requestedName: String): PresetAsset = write {
         mutex.withLock {
@@ -262,12 +271,13 @@ class PresetRepository private constructor(
         return copied.snapshot()
     }
 
-    fun initialVersion(presetId: String): PresetAsset {
-        val existing = findRequiredSnapshot(presetId)
+    fun initialVersion(presetId: String): PresetAsset = initialVersion(findRequired(presetId))
+
+    private fun initialVersion(existing: PresetAsset): PresetAsset {
         val initial = existing.initialState ?: PresetInitialState(existing.source)
         val restored = when (val result = importer.import(initial.source, "${existing.name}.json", existing.sourceSha256)) {
             is PresetImportResult.Ready -> result.preset
-            is PresetImportResult.Rejected -> error(result.diagnostics.firstOrNull()?.message ?: "无法恢复 Preset 初始设置")
+            is PresetImportResult.Rejected -> error(result.diagnostics.firstOrNull()?.message ?: "无法恢复预设的初始设置")
         }
         return restored.copy(
             id = existing.id,

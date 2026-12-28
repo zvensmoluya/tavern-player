@@ -3,7 +3,6 @@ package io.github.zvensmoluya.tavernplayer.presets
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import io.github.zvensmoluya.tavernplayer.content.CompatibilityDiagnostic
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetPromptDefinition
@@ -31,7 +30,6 @@ data class PresetUiState(
     val busy: Boolean = false,
     val pendingActivationId: String? = null,
     val activationError: String? = null,
-    val importDiagnostics: List<CompatibilityDiagnostic> = emptyList(),
     val message: String? = null,
     val removalUndo: PresetRemovalUndo? = null,
 ) {
@@ -46,7 +44,6 @@ class PresetViewModel(
         PresetUiState(presets = initial.presets, activePresetId = initial.activePresetId)
     })
     val uiState: StateFlow<PresetUiState> = _uiState.asStateFlow()
-    private var editAfterActivation = false
 
     init {
         viewModelScope.launch {
@@ -63,6 +60,7 @@ class PresetViewModel(
                         activePresetId = library.activePresetId,
                         selectedPresetId = selected,
                         draft = refreshedDraft,
+                        dirty = current.dirty && refreshedDraft != null,
                         removalUndo = current.removalUndo.takeIf { refreshedDraft === current.draft },
                     )
                 }
@@ -70,20 +68,29 @@ class PresetViewModel(
         }
     }
 
-    fun openEditor(presetId: String) = requestActivation(presetId, edit = true)
-
-    fun activate(presetId: String) = requestActivation(presetId, edit = false)
-
-    fun clearActivationError() {
-        _uiState.update { it.copy(activationError = null) }
+    fun openEditor(presetId: String) {
+        _uiState.update { state ->
+            if (state.busy || state.dirty) return@update state
+            val draft = repository.get(presetId) ?: return@update state.copy(message = "预设不存在")
+            state.copy(selectedPresetId = draft.id, draft = draft, message = null, removalUndo = null)
+        }
     }
 
-    private fun requestActivation(presetId: String, edit: Boolean) {
+    fun clearMessage() {
+        _uiState.update { it.copy(message = null, activationError = null) }
+    }
+
+    fun clearActivationError() {
+        _uiState.update { state ->
+            state.copy(activationError = null, message = state.message.takeUnless { it == state.activationError })
+        }
+    }
+
+    fun activate(presetId: String) {
         val state = _uiState.value
         val switching = state.pendingActivationId != null
-        if (!switching && (state.busy || !edit && presetId == repository.library.value.activePresetId)) return
+        if (!switching && (state.busy || presetId == repository.library.value.activePresetId)) return
 
-        editAfterActivation = edit
         _uiState.update { it.copy(busy = true, pendingActivationId = presetId, activationError = null, message = null) }
         if (switching) return
 
@@ -97,27 +104,20 @@ class PresetViewModel(
     private suspend fun applyPendingActivation() {
         while (true) {
             val target = _uiState.value.pendingActivationId ?: return
-            val result = runCatching { repository.activate(target) }
-            val error = result.exceptionOrNull()
+            val error = runCatching { repository.activate(target) }.exceptionOrNull()
             if (error is CancellationException) throw error
             if (_uiState.value.pendingActivationId != target) continue
             _uiState.update { current ->
                 val ready = current.copy(busy = false, pendingActivationId = null)
-                if (error != null) {
-                    val message = "切换预设失败，${error.displayMessage()}"
-                    ready.copy(message = message, activationError = message.takeUnless { editAfterActivation })
-                } else {
-                    val active = result.getOrThrow()
-                    if (editAfterActivation) ready.copy(selectedPresetId = active.id, draft = active, dirty = false, removalUndo = null)
-                    else ready.copy(message = "已切换到 ${active.name}")
-                }
+                if (error == null) return@update ready
+                val message = "切换预设失败，${error.displayMessage()}"
+                ready.copy(message = message, activationError = message)
             }
             return
         }
     }
 
     fun cancelEditor() {
-        editAfterActivation = false
         _uiState.update { it.copy(selectedPresetId = null, draft = null, dirty = false, message = null, removalUndo = null) }
     }
 
@@ -225,49 +225,49 @@ class PresetViewModel(
 
     private fun save(closeEditor: Boolean) {
         val draft = _uiState.value.draft ?: return
-        if (_uiState.value.busy) return
-        _uiState.update { it.copy(busy = true, message = null) }
-        viewModelScope.launch {
-            runCatching { repository.save(draft) }
-                .onSuccess { saved ->
-                    _uiState.update {
-                        it.copy(
-                            selectedPresetId = saved.id.takeUnless { closeEditor },
-                            draft = saved.takeUnless { closeEditor },
-                            removalUndo = null,
-                            dirty = false,
-                            busy = false,
-                            message = "已保存 ${saved.name}",
-                        )
-                    }
-                }
-                .onFailure { error -> _uiState.update { it.copy(busy = false, message = error.displayMessage()) } }
-        }
+        writePreset("已保存", keepEditor = !closeEditor) { repository.save(draft) }
     }
 
     fun saveAs(name: String) {
         val draft = _uiState.value.draft ?: return
-        createCopy("已另存并切换到") { repository.saveAs(draft, name) }
+        writePreset("已另存并启用", keepEditor = true) { repository.saveAs(draft, name) }
+    }
+
+    fun saveAs(preset: PresetAsset, name: String) {
+        writePreset("已另存并启用") { repository.saveAs(preset, name) }
     }
 
     fun copyForPlaymate(preset: PresetAsset) {
-        createCopy("玩伴已使用副本") { repository.copyForPlaymate(preset) }
+        writePreset("已复制并启用") { repository.copyForPlaymate(preset) }
     }
 
-    private fun createCopy(message: String, create: suspend () -> PresetAsset) {
+    fun rename(presetId: String, name: String) {
+        writePreset("已重命名为") { repository.rename(presetId, name) }
+    }
+
+    fun restorePreset(presetId: String) {
+        writePreset("已恢复初始设置") { repository.restorePreset(presetId) }
+    }
+
+    fun delete(presetId: String) {
+        writePreset("已删除") { repository.delete(presetId) }
+    }
+
+    private fun writePreset(message: String, keepEditor: Boolean = false, write: suspend () -> PresetAsset) {
         if (_uiState.value.busy) return
         _uiState.update { it.copy(busy = true, message = null) }
         viewModelScope.launch {
-            runCatching { create() }
-                .onSuccess { copied ->
-                    _uiState.update {
-                        it.copy(
-                            selectedPresetId = copied.id,
-                            draft = copied,
+            runCatching { write() }
+                .onSuccess { saved ->
+                    _uiState.update { state ->
+                        val draft = saved.takeIf { keepEditor && state.draft != null }
+                        state.copy(
+                            selectedPresetId = draft?.id,
+                            draft = draft,
                             removalUndo = null,
                             dirty = false,
                             busy = false,
-                            message = "$message ${copied.name}",
+                            message = "$message ${saved.name}",
                         )
                     }
                 }
@@ -284,55 +284,27 @@ class PresetViewModel(
             .onFailure { error -> _uiState.update { it.copy(message = error.displayMessage()) } }
     }
 
-    fun delete(presetId: String) {
+    internal fun importPreset(load: suspend () -> Pair<ByteArray, String>) {
         if (_uiState.value.busy) return
         _uiState.update { it.copy(busy = true, message = null) }
         viewModelScope.launch {
-            runCatching { repository.delete(presetId) }
-                .onSuccess { deleted ->
-                    _uiState.update {
-                        it.copy(
-                            selectedPresetId = null,
-                            draft = null,
-                            removalUndo = null,
-                            dirty = false,
-                            busy = false,
-                            message = "已删除 ${deleted.name}",
-                        )
+            val message = try {
+                val (bytes, fileName) = load()
+                when (val result = repository.importPreset(bytes, fileName)) {
+                    is PresetLibraryImportResult.Rejected -> result.diagnostics.firstOrNull()?.message ?: "无法导入预设"
+                    is PresetLibraryImportResult.Saved -> if (result.duplicate) {
+                        "预设已存在，已启用 ${result.preset.name}"
+                    } else {
+                        "已导入并启用 ${result.preset.name}"
                     }
                 }
-                .onFailure { error -> _uiState.update { it.copy(busy = false, message = error.displayMessage()) } }
-        }
-    }
-
-    fun importPreset(bytes: ByteArray, fileName: String) {
-        if (_uiState.value.busy) return
-        _uiState.update { it.copy(busy = true, message = null, importDiagnostics = emptyList()) }
-        viewModelScope.launch {
-            runCatching { repository.importPreset(bytes, fileName) }
-                .onSuccess { result ->
-                    when (result) {
-                        is PresetLibraryImportResult.Rejected -> _uiState.update {
-                            it.copy(
-                                busy = false,
-                                importDiagnostics = result.diagnostics,
-                                message = result.diagnostics.firstOrNull()?.message ?: "Preset 无法导入",
-                            )
-                        }
-                        is PresetLibraryImportResult.Saved -> _uiState.update {
-                            it.copy(
-                                busy = false,
-                                selectedPresetId = result.preset.id,
-                                draft = result.preset,
-                                removalUndo = null,
-                                dirty = false,
-                                importDiagnostics = result.diagnostics,
-                                message = if (result.duplicate) "这个 Preset 已经导入" else "已导入 ${result.preset.name}",
-                            )
-                        }
-                    }
-                }
-                .onFailure { error -> _uiState.update { it.copy(busy = false, message = error.displayMessage()) } }
+            } catch (cancelled: CancellationException) {
+                _uiState.update { it.copy(busy = false) }
+                throw cancelled
+            } catch (error: Throwable) {
+                error.displayMessage()
+            }
+            _uiState.update { it.copy(busy = false, message = message) }
         }
     }
 

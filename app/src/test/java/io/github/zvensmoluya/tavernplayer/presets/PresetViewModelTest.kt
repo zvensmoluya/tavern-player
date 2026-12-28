@@ -5,12 +5,15 @@ import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetPromptDefinition
 import io.github.zvensmoluya.tavernplayer.content.planRemoval
 import io.github.zvensmoluya.tavernplayer.conversation.MainDispatcherRule
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -125,12 +128,13 @@ class PresetViewModelTest {
         assertEquals(second.id, PresetRepository(root).captureActive().id)
         assertEquals(second.id, viewModel.uiState.value.activePresetId)
         assertNull(viewModel.uiState.value.pendingActivationId)
+        assertNull(viewModel.uiState.value.message)
         assertNull(viewModel.uiState.value.draft)
         assertFalse(viewModel.uiState.value.busy)
     }
 
     @Test
-    fun `failed switch can be retried and a pending editor opens only the final selection`() = runTest {
+    fun `failed switch can be retried independently of editing`() = runTest {
         val repository = PresetRepository(temporary.newFolder("switch-error"), ioDispatcher = StandardTestDispatcher(testScheduler))
         val copy = repository.saveAs(BuiltInPresets.default, "Copy")
         val viewModel = PresetViewModel(repository)
@@ -144,18 +148,99 @@ class PresetViewModelTest {
         viewModel.clearActivationError()
         assertNull(viewModel.uiState.value.activationError)
 
-        viewModel.openEditor(BuiltInPresets.DEFAULT_ID)
+        viewModel.activate(BuiltInPresets.DEFAULT_ID)
         viewModel.openEditor(copy.id)
-        testScheduler.advanceUntilIdle()
-        assertEquals(copy.id, viewModel.uiState.value.draft?.id)
-        assertEquals(copy.id, repository.captureActive().id)
-
-        viewModel.cancelEditor()
-        viewModel.openEditor(BuiltInPresets.DEFAULT_ID)
-        viewModel.cancelEditor()
         testScheduler.advanceUntilIdle()
         assertNull(viewModel.uiState.value.draft)
         assertEquals(BuiltInPresets.DEFAULT_ID, repository.captureActive().id)
+    }
+
+    @Test
+    fun `editing renaming and restoring an inactive preset leave the selection unchanged`() = runTest {
+        val root = temporary.newFolder("inactive")
+        val repo = PresetRepository(root, ioDispatcher = mainDispatcher.dispatcher)
+        val other = repo.saveAs(BuiltInPresets.default, "Other")
+        val active = repo.activate(BuiltInPresets.DEFAULT_ID)
+        val vm = PresetViewModel(repo)
+        val version = repo.library.value.version
+
+        vm.openEditor(other.id)
+        assertEquals(other, vm.uiState.value.draft)
+        assertEquals(active, vm.uiState.value.activePreset)
+        vm.cancelEditor()
+        assertEquals(version, repo.library.value.version)
+
+        vm.openEditor(other.id)
+        vm.updateDraft { it.copy(generationSettings = it.generationSettings.copy(maxOutputTokens = 3333)) }
+        vm.saveAndClose()
+        assertNull(vm.uiState.value.draft)
+        assertEquals(3333, repo.get(other.id)?.generationSettings?.maxOutputTokens)
+        assertEquals(active, repo.captureActive())
+        vm.rename(other.id, active.name)
+        assertTrue(vm.uiState.value.message!!.contains("名称已存在"))
+        assertEquals(other.name, repo.get(other.id)?.name)
+        vm.rename(other.id, "Renamed")
+        vm.restorePreset(other.id)
+        assertNull(vm.uiState.value.draft)
+        val reopened = PresetRepository(root)
+        assertEquals(active.id, reopened.captureActive().id)
+        assertEquals("Renamed", reopened.get(other.id)?.name)
+        assertEquals(other.generationSettings, reopened.get(other.id)?.generationSettings)
+
+        vm.saveAs(requireNotNull(repo.get(other.id)), "New")
+        assertEquals("New", vm.uiState.value.activePreset?.name)
+        assertNull(vm.uiState.value.draft)
+    }
+
+    @Test
+    fun `import waits for the source then enables new and duplicate presets in the list`() = runTest {
+        val repo = PresetRepository(temporary.newFolder("import"), ioDispatcher = mainDispatcher.dispatcher)
+        val vm = PresetViewModel(repo)
+        val bytes = """{"main_prompt":"Sample"}""".encodeToByteArray()
+        val source = CompletableDeferred<Pair<ByteArray, String>>()
+        vm.importPreset { source.await() }
+        assertTrue(vm.uiState.value.busy)
+        vm.openEditor(BuiltInPresets.DEFAULT_ID)
+        vm.importPreset { error("Already importing") }
+        assertTrue(vm.uiState.value.busy)
+        source.complete(bytes to "Sample.json")
+        testScheduler.advanceUntilIdle()
+
+        val imported = repo.captureActive()
+        assertEquals("Sample", imported.name)
+        assertEquals("已导入并启用 Sample", vm.uiState.value.message)
+        assertFalse(vm.uiState.value.busy)
+        assertNull(vm.uiState.value.draft)
+        vm.clearMessage()
+        assertNull(vm.uiState.value.message)
+        vm.activate(BuiltInPresets.DEFAULT_ID)
+        vm.importPreset { bytes to "Duplicate.json" }
+        assertEquals(imported.id, vm.uiState.value.activePresetId)
+        assertEquals(2, vm.uiState.value.presets.size)
+        assertEquals("预设已存在，已启用 Sample", vm.uiState.value.message)
+        assertNull(vm.uiState.value.draft)
+        vm.importPreset { error("无法读取文件") }
+        assertEquals("无法读取文件", vm.uiState.value.message)
+        assertFalse(vm.uiState.value.busy)
+        vm.importPreset { throw CancellationException() }
+        assertFalse(vm.uiState.value.busy)
+        assertNull(vm.uiState.value.message)
+        assertEquals(imported.id, vm.uiState.value.activePresetId)
+    }
+
+    @Test
+    fun `playmate copy enables an independent preset without opening the editor`() = runTest {
+        val root = temporary.newFolder("playmate-copy")
+        val main = PresetRepository(root, ioDispatcher = mainDispatcher.dispatcher)
+        val original = main.saveAs(BuiltInPresets.default, "Source")
+        val vm = PresetViewModel(PresetRepository.playmate(root, mainDispatcher.dispatcher))
+        vm.copyForPlaymate(original)
+        assertNull(vm.uiState.value.draft)
+        assertEquals("已复制并启用 Source", vm.uiState.value.message)
+        val copy = PresetRepository.playmate(root).captureActive()
+        assertEquals(copy.id, vm.uiState.value.activePresetId)
+        assertNotEquals(original.id, copy.id)
+        assertEquals(original.id, PresetRepository(root).captureActive().id)
     }
 
     @Test

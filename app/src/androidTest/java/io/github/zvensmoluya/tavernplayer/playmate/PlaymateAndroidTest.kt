@@ -43,14 +43,14 @@ class PlaymateAndroidTest {
         compose.onNodeWithText("保存").performClick()
         compose.onNodeWithText("最近 12 楼").assertExists()
         compose.onNodeWithText("玩伴预设").performScrollTo().performClick()
+        compose.onNodeWithTag("addPreset").performClick()
         compose.onNodeWithTag("copyFromMainPreset").performClick()
         compose.onNodeWithTag("copy-preset-${original.id}").performClick()
-        compose.waitUntil(8_000) { compose.onAllNodesWithTag("cancelPresetEdit").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("cancelPresetEdit").performClick()
-        compose.onNodeWithText("返回").performClick()
+        compose.waitUntil(8_000) { !model.presets.library.value.activePreset.builtIn }
+        compose.onNodeWithContentDescription("返回").performClick()
         compose.onNodeWithTag("playmateEnable").assertIsOn()
         assertEquals(original, main.captureActive())
-        assertNotEquals(original.id, model.presets.captureActive().id)
+        assertFalse(model.presets.captureActive().builtIn)
         assertEquals(PlaymateSettings(enabled = true, recent = 12), runBlocking { PlaymateStore(folder).settings() })
     }
 

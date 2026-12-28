@@ -37,7 +37,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
@@ -84,7 +83,6 @@ import io.github.zvensmoluya.tavernplayer.worldbooks.GlobalWorldBook
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.connections.modelDisplayName
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
-import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.presets.PresetViewModel
 import io.github.zvensmoluya.tavernplayer.presets.PresetUiState
 
@@ -761,33 +759,26 @@ internal fun PresetPicker(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("选择预设", style = MaterialTheme.typography.titleLarge)
-            LazyColumn(
-                modifier = Modifier.weight(1f, fill = false).testTag("presetChoices"),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(presets, key = PresetAsset::id) { preset ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth().testTag("quick-preset-${preset.id}"),
-                        enabled = enabled,
-                        onClick = { onSelect(preset.id) },
+            val choices = remember(presets, selectedId) { presets.sortedByDescending { it.id == selectedId } }
+            LazyColumn(Modifier.weight(1f, fill = false).testTag("presetChoices")) {
+                items(choices, key = PresetAsset::id) { preset ->
+                    val selected = preset.id == selectedId
+                    Row(
+                        Modifier.fillMaxWidth().testTag("quick-preset-${preset.id}")
+                            .selectable(selected, enabled = enabled, role = Role.RadioButton) { onSelect(preset.id) }
+                            .heightIn(min = 48.dp).padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Column(Modifier.padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(preset.name, Modifier.weight(1f),
-                                    fontWeight = if (preset.id == selectedId) FontWeight.Bold else FontWeight.Normal)
-                                if (preset.id == pendingId) Text("切换中", style = MaterialTheme.typography.labelMedium)
-                                else if (preset.id == selectedId) PlayerIcon(PlayerSymbol.CHECK, "当前预设", Modifier.size(18.dp))
-                            }
-                            Text(
-                                "${preset.prompts.count { !it.marker }} 个快速项 · ${preset.regexScripts.size} Regex · " +
-                                    if (preset.generationSettings.isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)) {
-                                        "回复 ${preset.generationSettings.maxOutputTokens}"
-                                    } else {
-                                        "回复上限关闭"
-                                    },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Text(
+                            preset.name, Modifier.weight(1f),
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (preset.id == pendingId) {
+                            Text("切换中", style = MaterialTheme.typography.labelMedium)
+                        } else if (selected) {
+                            PlayerIcon(PlayerSymbol.CHECK, "当前预设", Modifier.size(18.dp))
                         }
                     }
                 }

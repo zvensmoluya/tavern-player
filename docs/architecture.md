@@ -33,10 +33,10 @@ app ───────────────> model-gateway
 
 ## Tavern Shelf 接收
 
-`app` 中的 `ShelfTransferClient` 消费 Tavern Shelf Transfer Protocol v1。角色库首页通过系统二维码扫描器取得短期 URL；Android 17 在首次连接前请求本地网络权限。客户端读取 manifest 和原始 source，限制为现有 32 MiB 导入上限，并核对字节数与 SHA-256 后按 `kind` 路由到现有仓库：
+`app` 中的 `ShelfTransferClient` 消费 Tavern Shelf Transfer Protocol v1。角色库和两处预设管理页共用扫码入口取得短期 URL；Android 17 在首次连接前请求本地网络权限。客户端读取 manifest 和原始 source，限制为现有 32 MiB 导入上限，并核对字节数与 SHA-256 后按 `kind` 路由到现有仓库：
 
 - `character` 进入 `CharacterRepository`；
-- `preset` 进入 `PresetRepository`，沿用现有 Preset 格式检测、规范化和完整来源保留；
+- `preset` 从角色库进入主笔预设库。预设管理页只接收此类型，在下载原件前检查 `kind`，由当前页面的 `PresetViewModel` 导入对应的 `PresetRepository` 并启用；
 - `worldbook` 进入 `WorldBookRepository`，校验独立 ST World Info / Character Book JSON 并默认停用。
 
 二维码 URL 只用于当前接收，不进入持久化状态。Shelf 使用局域网明文 HTTP，因此 Android 应用显式允许 cleartext；该能力只由 Shelf 接收入口触发。
@@ -256,7 +256,7 @@ OpenRouter 连接详情的「服务商」按当前模型获取官方端点目录
 
 模型连接按模型 ID 保存可选的 context / output token 上限覆盖。覆盖值逐字段优先于 Provider 模型目录，只进入运行时能力解析，不反向修改 Preset；切换模型会切换到对应模型自己的覆盖记录。
 
-界面以「对话｜角色｜模型｜我的」四个主区域组织。冷启动进入全局对话列表，每个 Conversation 独立展示并直接续聊；角色页 → 角色详情仍提供新建和已有对话入口。「我的」提供单一默认身份编辑器、Preset 中心和全局世界书入口；Chat 仍可进入 Preset 中心，并保留运行中禁用的快捷切换 bottom sheet。Preset 中心通过 Storage Access Framework 导入 / 导出；选择列表项会先激活再编辑。详情默认只展示实际 order 中的普通 Prompt 与 Regex 快速开关，Prompt 开关只改 `enabled`，不会改变成员关系或相对顺序；单项内容、兼容字段、结构设置和请求参数使用独立全屏次级页面。全部修改显式保存，带未保存修改返回时提供保存、放弃和继续编辑。导入和浏览不要求模型配置，首次发送时才引导配置。普通续聊定位到末尾。新回复和切换的候选按实测高度跟随，首行到达可视区顶部后停止滚动。生成结束沿用当前阅读位置。只有 reasoning 尚无正文的流会显示轻量“正在思考…”状态。消息的铅笔按钮直接打开编辑框。点“另开分支”沿用框内的文字，保留原文时从该楼层的现有检查点继续，改写后从该楼层重新投影。“保存文字”在正文有修改时可用。「原地重来」在当前对话恢复编辑处的剧情状态，使用改后的消息继续。若将丢弃后文或当前楼层的其他候选，先显示数量供确认。开场和备用开场是 opening swipe；regenerate 为最后一个 assistant turn 增加候选，切换已缓存候选不会重新求值 Macro。
+界面以「对话｜角色｜模型｜我的」四个主区域组织。冷启动进入全局对话列表，每个 Conversation 独立展示并直接续聊；角色页 → 角色详情仍提供新建和已有对话入口。「我的」提供单一默认身份编辑器、Preset 中心和全局世界书入口；Chat 仍可进入 Preset 中心，并保留运行中禁用的快捷切换 bottom sheet。预设管理页通过 Storage Access Framework 导入和导出文件，也可扫码接收。`openEditor` 按 ID 读取草稿，`activate` 独立切换。主笔和玩伴各自保存选择。详情默认只展示实际 order 中的普通 Prompt 与 Regex 快速开关，Prompt 开关只改 `enabled`，不会改变成员关系或相对顺序；单项内容、兼容字段、结构设置和请求参数使用独立全屏次级页面。全部修改显式保存，带未保存修改返回时提供保存、放弃和继续编辑。导入和浏览不要求模型配置，首次发送时才引导配置。普通续聊定位到末尾。新回复和切换的候选按实测高度跟随，首行到达可视区顶部后停止滚动。生成结束沿用当前阅读位置。只有 reasoning 尚无正文的流会显示轻量“正在思考…”状态。消息的铅笔按钮直接打开编辑框。点“另开分支”沿用框内的文字，保留原文时从该楼层的现有检查点继续，改写后从该楼层重新投影。“保存文字”在正文有修改时可用。「原地重来」在当前对话恢复编辑处的剧情状态，使用改后的消息继续。若将丢弃后文或当前楼层的其他候选，先显示数量供确认。开场和备用开场是 opening swipe；regenerate 为最后一个 assistant turn 增加候选，切换已缓存候选不会重新求值 Macro。
 
 网页模式在破坏性清理前取得 DISPLAY 投影，交给单 WebView 的可信消息外壳；普通 HTML 清理后展示，格式化后识别出的页面代码块按顺序进入不同源的作者兼容区。消息编辑在网页模式使用原生弹窗，沿用文字保存/截断重启两种业务入口。
 

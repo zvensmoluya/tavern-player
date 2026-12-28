@@ -34,20 +34,29 @@ fun interface ShelfTransferReceiver {
     suspend fun receive(transferUrl: String): ShelfTransfer
 }
 
-class ShelfTransferClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build(),
-) : ShelfTransferReceiver {
+private val shelfHttpClient by lazy {
+    OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build()
+}
+
+class ShelfTransferClient(private val httpClient: OkHttpClient = shelfHttpClient) : ShelfTransferReceiver {
     private val json = Json { ignoreUnknownKeys = true }
 
-    override suspend fun receive(transferUrl: String): ShelfTransfer = withContext(Dispatchers.IO) {
+    override suspend fun receive(transferUrl: String): ShelfTransfer = receive(transferUrl, presetOnly = false)
+
+    internal suspend fun receivePreset(transferUrl: String): Pair<ByteArray, String> {
+        val transfer = receive(transferUrl, presetOnly = true)
+        return transfer.sourceBytes to transfer.manifest.filename
+    }
+
+    private suspend fun receive(transferUrl: String, presetOnly: Boolean): ShelfTransfer = withContext(Dispatchers.IO) {
         val manifestBytes = get(transferUrl.trim(), MAX_MANIFEST_BYTES, "无法读取 Shelf 传输信息")
         val manifest = runCatching {
             json.decodeFromString<ShelfTransferManifest>(manifestBytes.decodeToString())
         }.getOrElse { throw ShelfTransferException("Shelf 传输信息格式无效", it) }
         validate(manifest, transferUrl.trim())
+        if (presetOnly && manifest.kind != "preset") {
+            throw ShelfTransferException("请扫描 Tavern Shelf 中的预设二维码")
+        }
 
         val source = get(manifest.sourceUrl, MAX_SOURCE_BYTES, "无法下载 Shelf 资源")
         if (source.size.toLong() != manifest.size) {

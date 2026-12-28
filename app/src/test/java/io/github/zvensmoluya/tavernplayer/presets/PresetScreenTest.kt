@@ -18,6 +18,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
+import io.github.zvensmoluya.tavernplayer.content.CompatibilityDiagnostic
+import io.github.zvensmoluya.tavernplayer.content.CompatibilitySeverity
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetReasoningEffort
@@ -61,13 +63,16 @@ class PresetScreenTest {
             }
         }
         compose.onNodeWithText("玩伴预设").assertIsDisplayed()
+        compose.onNodeWithTag("copyFromMainPreset").assertDoesNotExist()
+        compose.onNodeWithTag("addPreset").performClick()
         compose.onNodeWithTag("copyFromMainPreset").performClick()
         compose.onNodeWithTag("copy-preset-${original.id}").performClick()
+        compose.onNodeWithText("调整").performClick()
         compose.onNodeWithTag("prompt-enabled-main").performClick()
         compose.onNodeWithTag("cancelPresetEdit").performClick()
         compose.onNodeWithText("保存并返回").performClick()
         compose.onNodeWithText("玩伴预设").assertIsDisplayed()
-        compose.onNodeWithText("返回").performClick()
+        compose.onNodeWithContentDescription("返回").performClick()
         assertTrue(closed)
         assertEquals(original, main.captureActive())
         assertFalse(playmate.captureActive().promptOrder.single { it.identifier == "main" }.enabled)
@@ -227,31 +232,117 @@ class PresetScreenTest {
     }
 
     @Test
-    fun `center shows active metadata and opens an asset`() {
+    fun `center pins active asset and separates search edit and activation`() {
         val custom = editablePreset()
+        val others = List(20) { custom.copy(id = "other-$it", name = "Other $it") }
         var opened: String? = null
+        var activated: String? = null
         compose.setContent {
             TavernPlayerTheme {
                 PresetScreen(
                     state = PresetUiState(
-                        presets = listOf(BuiltInPresets.default, custom),
+                        presets = listOf(BuiltInPresets.default) + others + custom,
                         activePresetId = custom.id,
                     ),
-                    actions = PresetScreenActions(openEditor = { opened = it }),
+                    actions = PresetScreenActions(openEditor = { opened = it }, activate = { activated = it }),
                 )
             }
         }
 
         compose.onNodeWithTag("preset-custom").assertIsDisplayed().performClick()
-        compose.onNodeWithText("使用中").assertIsDisplayed()
-        compose.onNodeWithText("4 个快速项 · 1 Regex · 回复 32768").assertIsDisplayed()
+        compose.onNodeWithText("正在使用").assertIsDisplayed()
+        compose.onNodeWithText("个快速项", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("安全映射", substring = true).assertDoesNotExist()
         assertEquals("custom", opened)
+        compose.onNodeWithTag("presetList").performScrollToKey("other-19")
+        compose.onNodeWithTag("preset-custom").assertIsDisplayed()
+        compose.onNodeWithContentDescription("搜索预设").performClick()
+        compose.onNodeWithTag("presetSearch").performTextReplacement("other 19")
+        compose.onNodeWithTag("preset-other-18").assertDoesNotExist()
+        compose.onNodeWithTag("preset-other-19").performClick()
+        assertEquals("other-19", opened)
+        assertEquals(null, activated)
+        compose.onNodeWithTag("activate-other-19").performClick()
+        assertEquals("other-19", activated)
     }
 
     @Test
-    fun `center shows the pending activation but accepts another selection`() {
+    fun `inactive editor explains import issues only on request and confirms saving without switching`() {
+        val warning = CompatibilityDiagnostic(CompatibilitySeverity.WARNING, "SAMPLE", "重复的提示词已跳过")
+        val custom = editablePreset().copy(diagnostics = listOf(warning))
+        var state by mutableStateOf(PresetUiState(listOf(BuiltInPresets.default, custom), BuiltInPresets.DEFAULT_ID))
+        compose.setContent {
+            TavernPlayerTheme {
+                PresetScreen(state, PresetScreenActions(
+                    openEditor = { state = state.copy(selectedPresetId = it, draft = custom, dirty = true) },
+                ))
+            }
+        }
+
+        compose.onNodeWithText("安全降级", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("导入说明").assertDoesNotExist()
+        compose.onNodeWithTag("preset-custom").performClick()
+        compose.onNodeWithText("未启用 · 未保存").assertIsDisplayed()
+        compose.onNodeWithText(warning.message).assertDoesNotExist()
+        compose.onNodeWithText("导入说明").performClick()
+        compose.onNodeWithText(warning.message).assertIsDisplayed()
+        compose.onNodeWithText("关闭").performClick()
+        compose.onNodeWithTag("cancelPresetEdit").performClick()
+        compose.onNodeWithText("保存不会切换正在使用的预设。").assertIsDisplayed()
+    }
+
+    @Test
+    fun `add menu offers file and shelf and only playmate can copy`() {
+        var imported = false
+        var scanned = false
+        compose.setContent {
+            TavernPlayerTheme {
+                PresetScreen(PresetUiState(), PresetScreenActions(
+                    importFile = { imported = true },
+                    scanShelf = { scanned = true },
+                ))
+            }
+        }
+        compose.onNodeWithTag("addPreset").performClick()
+        compose.onNodeWithTag("copyFromMainPreset").assertDoesNotExist()
+        compose.onNodeWithTag("importPreset").performClick()
+        assertTrue(imported)
+        compose.onNodeWithTag("addPreset").performClick()
+        compose.onNodeWithText("扫描 Tavern Shelf").performClick()
+        assertTrue(scanned)
+    }
+
+    @Test
+    fun `row menu targets the inactive preset and protects the built in one`() {
         val custom = editablePreset()
-        var opened: String? = null
+        var renamed: Pair<String, String>? = null
+        var deleted: String? = null
+        compose.setContent {
+            TavernPlayerTheme {
+                PresetScreen(
+                    PresetUiState(listOf(BuiltInPresets.default, custom), BuiltInPresets.DEFAULT_ID),
+                    PresetScreenActions(rename = { id, name -> renamed = id to name }, delete = { deleted = it }),
+                )
+            }
+        }
+        compose.onNodeWithTag("more-custom").performClick()
+        compose.onNodeWithText("重命名").performClick()
+        compose.onNodeWithTag("saveAsPresetName").performTextReplacement("Edited")
+        compose.onNodeWithText("保存").performClick()
+        assertEquals("custom" to "Edited", renamed)
+        compose.onNodeWithTag("more-custom").performClick()
+        compose.onNodeWithText("删除").performClick()
+        compose.onNodeWithText("删除后无法撤销。").assertIsDisplayed()
+        compose.onNodeWithTag("confirmDeletePreset").performClick()
+        assertEquals(custom.id, deleted)
+        compose.onNodeWithTag("more-${BuiltInPresets.DEFAULT_ID}").performClick()
+        compose.onNodeWithText("删除").assertDoesNotExist()
+    }
+
+    @Test
+    fun `center shows pending activation and accepts another selection without editing`() {
+        val custom = editablePreset()
+        var activated: String? = null
         compose.setContent {
             TavernPlayerTheme {
                 PresetScreen(
@@ -261,14 +352,15 @@ class PresetScreenTest {
                         busy = true,
                         pendingActivationId = BuiltInPresets.DEFAULT_ID,
                     ),
-                    actions = PresetScreenActions(openEditor = { opened = it }),
+                    actions = PresetScreenActions(activate = { activated = it }),
                 )
             }
         }
         compose.onNodeWithText("切换中…").assertIsDisplayed()
-        compose.onNodeWithTag("importPreset").assertIsNotEnabled()
-        compose.onNodeWithTag("preset-custom").assertIsEnabled().performClick()
-        assertEquals(custom.id, opened)
+        compose.onNodeWithTag("addPreset").assertIsNotEnabled()
+        compose.onNodeWithTag("preset-custom").assertIsNotEnabled()
+        compose.onNodeWithTag("activate-custom").assertIsEnabled().performClick()
+        assertEquals(custom.id, activated)
     }
 
     @Test
@@ -386,7 +478,7 @@ class PresetScreenTest {
         compose.onNodeWithText("跟随模型").performClick()
         compose.onNodeWithText("关闭思考").performClick()
         assertEquals(PresetReasoningEffort.NONE, draft.generationSettings.effectiveReasoningEffort)
-        compose.onNodeWithText("返回预设页后点「保存」生效").assertIsDisplayed()
+        compose.onNodeWithText("返回预设页后点「保存」").assertIsDisplayed()
         compose.onNodeWithContentDescription("显示思考过程").performClick()
         assertFalse(draft.controlSettings.showThoughts)
         assertEquals(PresetReasoningEffort.NONE, draft.generationSettings.effectiveReasoningEffort)
@@ -496,7 +588,7 @@ class PresetScreenTest {
         }
 
         compose.onNodeWithTag("cancelPresetEdit").performClick()
-        compose.onNodeWithText("保存对 Preset 的修改？").assertIsDisplayed()
+        compose.onNodeWithText("保存对预设的修改？").assertIsDisplayed()
         compose.onNodeWithText("继续编辑").performClick()
         assertFalse(cancelled)
 

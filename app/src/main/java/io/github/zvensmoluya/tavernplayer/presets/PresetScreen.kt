@@ -82,6 +82,12 @@ import kotlinx.coroutines.withContext
 data class PresetScreenActions(
     val back: () -> Unit = {},
     val importFile: () -> Unit = {},
+    val scanShelf: () -> Unit = {},
+    val clearMessage: () -> Unit = {},
+    val activate: (String) -> Unit = {},
+    val rename: (String, String) -> Unit = { _, _ -> },
+    val saveCopy: (PresetAsset, String) -> Unit = { _, _ -> },
+    val restorePreset: (String) -> Unit = {},
     val openEditor: (String) -> Unit = {},
     val cancelEditor: () -> Unit = {},
     val updateDraft: ((PresetAsset) -> PresetAsset) -> Unit = {},
@@ -94,7 +100,7 @@ data class PresetScreenActions(
     val saveAs: (String) -> Unit = {},
     val restoreInitial: () -> Unit = {},
     val delete: (String) -> Unit = {},
-    val exportCurrent: () -> Unit = {},
+    val export: (PresetAsset) -> Unit = {},
     val copyForPlaymate: (PresetAsset) -> Unit = {},
     val applyRemoval: (PresetAsset, PresetRemovalPlan) -> Unit = { _, _ -> },
     val undoRemoval: () -> Unit = {},
@@ -145,15 +151,13 @@ fun PresetRoute(
             }
         }
     }
+    val scanShelf = rememberPresetShelfImport(viewModel)
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            scope.launch {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        readPresetBytes(context, uri) to queryFileName(context, uri)
-                    }
-                }.onSuccess { (bytes, name) -> viewModel.importPreset(bytes, name) }
-                    .onFailure { viewModel.reportMessage(it.displayMessage()) }
+            viewModel.importPreset {
+                withContext(Dispatchers.IO) {
+                    readPresetBytes(context, uri) to queryFileName(context, uri)
+                }
             }
         }
     }
@@ -164,6 +168,12 @@ fun PresetRoute(
         actions = PresetScreenActions(
             back = onBack,
             importFile = { importLauncher.launch(arrayOf("application/json", "text/json", "text/plain")) },
+            scanShelf = scanShelf,
+            clearMessage = viewModel::clearMessage,
+            activate = viewModel::activate,
+            rename = viewModel::rename,
+            saveCopy = viewModel::saveAs,
+            restorePreset = viewModel::restorePreset,
             openEditor = viewModel::openEditor,
             cancelEditor = viewModel::cancelEditor,
             updateDraft = viewModel::updateDraft,
@@ -179,11 +189,9 @@ fun PresetRoute(
             undoRemoval = viewModel::undoRemoval,
             restoreInitial = viewModel::restoreInitial,
             delete = viewModel::delete,
-            exportCurrent = {
-                state.draft?.let { preset ->
-                    pendingExport = preset
-                    exportLauncher.launch("${preset.name.safeFileName()}.json")
-                }
+            export = { preset ->
+                pendingExport = preset
+                exportLauncher.launch("${preset.name.safeFileName()}.json")
             },
         ),
     )
@@ -205,138 +213,6 @@ fun PresetScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PresetCenter(state: PresetUiState, actions: PresetScreenActions, copySources: List<PresetAsset>?) {
-    var copying by rememberSaveable { mutableStateOf(false) }
-    if (copying && copySources != null) {
-        AlertDialog(
-            onDismissRequest = { copying = false },
-            title = { Text("从主笔预设复制") },
-            text = {
-                LazyColumn {
-                    item { StatusText("点选后，玩伴会使用独立副本。主笔的选择和原预设都保持不变。") }
-                    items(copySources, key = PresetAsset::id) { source ->
-                        TextButton(
-                            modifier = Modifier.fillMaxWidth().testTag("copy-preset-${source.id}"),
-                            onClick = {
-                                copying = false
-                                actions.copyForPlaymate(source)
-                            },
-                        ) {
-                            Text(source.name, modifier = Modifier.weight(1f))
-                            Text("复制")
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { copying = false }) { Text("取消") } },
-        )
-    }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(if (copySources != null) "玩伴预设" else "预设") },
-                navigationIcon = { TextButton(onClick = actions.back) { Text("返回") } },
-                actions = {
-                    TextButton(
-                        modifier = Modifier.testTag("importPreset"),
-                        enabled = !state.busy,
-                        onClick = actions.importFile,
-                    ) { Text("导入") }
-                },
-            )
-        },
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).testTag("presetList"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (copySources != null) {
-                item("copy") {
-                    OutlinedButton(
-                        modifier = Modifier.fillMaxWidth().testTag("copyFromMainPreset"),
-                        enabled = !state.busy && copySources.isNotEmpty(),
-                        onClick = { copying = true },
-                    ) { Text("从主笔预设复制") }
-                }
-            }
-            state.message?.let { message -> item("message") { StatusText(message) } }
-            if (state.importDiagnostics.isNotEmpty()) {
-                item("diagnostics") {
-                    StatusText("导入诊断：${state.importDiagnostics.joinToString { it.code }}")
-                }
-            }
-            items(state.presets, key = PresetAsset::id) { preset ->
-                PresetCard(
-                    preset = preset,
-                    active = preset.id == state.activePresetId,
-                    switching = preset.id == state.pendingActivationId,
-                    enabled = !state.busy || state.pendingActivationId != null,
-                    actions = actions,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PresetCard(
-    preset: PresetAsset,
-    active: Boolean,
-    switching: Boolean,
-    enabled: Boolean,
-    actions: PresetScreenActions,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth().testTag("preset-${preset.id}"),
-        enabled = enabled,
-        onClick = { actions.openEditor(preset.id) },
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    preset.name,
-                    modifier = Modifier.weight(1f),
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    when {
-                        switching -> "切换中…"
-                        active -> "使用中"
-                        preset.builtIn -> "内置"
-                        else -> ""
-                    },
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-            Text(
-                "${preset.quickPromptDefinitions().size} 个快速项 · ${preset.regexScripts.size} Regex · " +
-                    preset.generationSettings.outputLimitSummary(),
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-                preset.compatibilitySummary(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                if (active) "点击继续调整" else "点击切换并调整",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 private fun PresetEditor(
     state: PresetUiState,
     preset: PresetAsset,
@@ -351,10 +227,8 @@ private fun PresetEditor(
     var promptDetailId by rememberSaveable { mutableStateOf<String?>(null) }
     var regexDetailId by rememberSaveable { mutableStateOf<String?>(null) }
     var leaveConfirmation by remember(preset.id) { mutableStateOf(false) }
-    var deleteConfirmation by remember(preset.id) { mutableStateOf(false) }
-    var restoreConfirmation by remember(preset.id) { mutableStateOf(false) }
-    var saveAsVisible by remember(preset.id) { mutableStateOf(false) }
-    var saveAsName by remember(preset.id) { mutableStateOf("${preset.name} 分支") }
+    var dialog by rememberSaveable { mutableStateOf<PresetDialog?>(null) }
+    val active = state.activePresetId == preset.id
     val editable = !state.busy
 
     fun backFromEditor() {
@@ -420,20 +294,19 @@ private fun PresetEditor(
             onOpenAdvanced = { page = PresetEditorPage.ADVANCED },
             onOpenBatch = { page = PresetEditorPage.BATCH },
             onOpenRegexBatch = { page = PresetEditorPage.REGEX_BATCH },
-            onSaveAs = {
-                saveAsName = "${preset.name} 分支"
-                saveAsVisible = true
-            },
-            onRestore = { restoreConfirmation = true },
-            onDelete = { deleteConfirmation = true },
+            onSaveAs = { dialog = PresetDialog.SAVE_AS },
+            onRestore = { dialog = PresetDialog.RESTORE },
+            onDelete = { dialog = PresetDialog.DELETE },
         )
     }
 
     if (leaveConfirmation) {
         AlertDialog(
             onDismissRequest = { leaveConfirmation = false },
-            title = { Text("保存对 Preset 的修改？") },
-            text = { Text("保存后，之后的生成会使用这些设置。") },
+            title = { Text("保存对预设的修改？") },
+            text = {
+                Text(if (active) "保存后，之后的生成会使用这些设置。" else "保存不会切换正在使用的预设。")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     leaveConfirmation = false
@@ -448,61 +321,8 @@ private fun PresetEditor(
             },
         )
     }
-    if (saveAsVisible) {
-        AlertDialog(
-            onDismissRequest = { saveAsVisible = false },
-            title = { Text("另存为新预设") },
-            text = {
-                OutlinedTextField(
-                    value = saveAsName,
-                    onValueChange = { saveAsName = it },
-                    label = { Text("新名称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("saveAsPresetName"),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = saveAsName.isNotBlank(),
-                    onClick = {
-                        saveAsVisible = false
-                        actions.saveAs(saveAsName)
-                    },
-                ) { Text("创建并使用") }
-            },
-            dismissButton = { TextButton(onClick = { saveAsVisible = false }) { Text("取消") } },
-        )
-    }
-    if (restoreConfirmation) {
-        AlertDialog(
-            onDismissRequest = { restoreConfirmation = false },
-            title = { Text("恢复初始设置？") },
-            text = { Text("整个草稿会恢复到导入、内置或创建副本时的状态，包括当时的提示词和文本处理规则。保存后生效。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    restoreConfirmation = false
-                    actions.restoreInitial()
-                }) { Text("恢复") }
-            },
-            dismissButton = { TextButton(onClick = { restoreConfirmation = false }) { Text("取消") } },
-        )
-    }
-    if (deleteConfirmation) {
-        AlertDialog(
-            onDismissRequest = { deleteConfirmation = false },
-            title = { Text("删除 ${preset.name}？") },
-            text = { Text("删除后会立即切换到内置默认，这项操作无法撤销。") },
-            confirmButton = {
-                TextButton(
-                    modifier = Modifier.testTag("confirmDeletePreset"),
-                    onClick = {
-                        deleteConfirmation = false
-                        actions.delete(preset.id)
-                    },
-                ) { Text("删除") }
-            },
-            dismissButton = { TextButton(onClick = { deleteConfirmation = false }) { Text("保留") } },
-        )
+    dialog?.let {
+        PresetActionDialog(it, preset, active, editing = true, actions = actions) { dialog = null }
     }
 }
 
@@ -548,7 +368,8 @@ private fun PresetMainEditor(
                     Column {
                         Text(preset.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            if (state.dirty) "使用中 · 未保存" else "使用中 · 已保存",
+                            (if (state.activePresetId == preset.id) "使用中" else "未启用") +
+                                (if (state.dirty) " · 未保存" else " · 已保存"),
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
@@ -584,7 +405,10 @@ private fun PresetMainEditor(
             item("identity") {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("快速设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("快速设置", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            if (preset.diagnostics.isNotEmpty()) ImportNotes(preset)
+                        }
                         OutlinedButton(
                             modifier = Modifier.fillMaxWidth().testTag("openRequestParameters"),
                             onClick = onOpenParameters,
@@ -666,7 +490,7 @@ private fun PresetMainEditor(
                     OutlinedButton(
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !state.busy,
-                        onClick = actions.exportCurrent,
+                        onClick = { actions.export(preset) },
                     ) { Text("导出当前 JSON") }
                     TextButton(modifier = Modifier.fillMaxWidth(), enabled = !state.busy, onClick = onRestore) {
                         Text("恢复初始设置")
@@ -993,7 +817,7 @@ private fun GenerationParameterPage(
                 title = {
                     Column {
                         Text("请求参数")
-                        if (dirty) Text("返回预设页后点「保存」生效", style = MaterialTheme.typography.labelSmall)
+                        if (dirty) Text("返回预设页后点「保存」", style = MaterialTheme.typography.labelSmall)
                     }
                 },
                 navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
@@ -1459,33 +1283,21 @@ private fun String.quickSummary(): String = replace(Regex("\\s+"), " ")
     .take(120)
     .ifBlank { "没有额外内容" }
 
-private fun PresetGenerationSettings.outputLimitSummary(): String =
-    if (isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)) "回复 $maxOutputTokens" else "回复上限关闭"
-
-private fun PresetAsset.compatibilitySummary(): String {
-    val unsupported = diagnostics.filter { it.code == "UNSUPPORTED_SPRESET_FEATURE" }
-    if (unsupported.isNotEmpty()) return unsupported.joinToString("。") { it.message }
-    val retainedOnly = buildList {
-        if (
-            generationSettings.isEnabled(PresetGenerationParameter.TOP_A) &&
-            generationSettings.topA != null && generationSettings.topA != 0.0
-        ) add("top_a")
-        if (
-            generationSettings.isEnabled(PresetGenerationParameter.MIN_P) &&
-            generationSettings.minP != null && generationSettings.minP != 0.0
-        ) add("min_p")
-        if (
-            generationSettings.isEnabled(PresetGenerationParameter.REPETITION_PENALTY) &&
-            generationSettings.repetitionPenalty != null && generationSettings.repetitionPenalty != 1.0
-        ) {
-            add("repetition penalty")
-        }
-        if (controlSettings.assistantPrefill.isNotBlank()) add("prefill 按协议降级")
-    }
-    return when {
-        retainedOnly.isNotEmpty() -> "运行兼容：${retainedOnly.joinToString()} 将保留、导出或按能力省略"
-        diagnostics.isNotEmpty() -> "${diagnostics.size} 条兼容提示；请求按模型能力安全降级"
-        else -> "五种协议按模型能力安全映射"
+@Composable
+private fun ImportNotes(preset: PresetAsset) {
+    var visible by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { visible = true }) { Text("导入说明") }
+    if (visible) {
+        AlertDialog(
+            onDismissRequest = { visible = false },
+            title = { Text("导入说明") },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(preset.diagnostics) { Text(it.message) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { visible = false }) { Text("关闭") } },
+        )
     }
 }
 

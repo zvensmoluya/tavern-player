@@ -1,11 +1,8 @@
 package io.github.zvensmoluya.tavernplayer.characters
 
-import android.Manifest
 import io.github.zvensmoluya.tavernplayer.ui.CharacterPortrait
 import android.content.Context
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,11 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -51,9 +44,7 @@ import io.github.zvensmoluya.tavernplayer.content.CompatibilityDiagnostic
 import io.github.zvensmoluya.tavernplayer.content.CompatibilitySeverity
 import io.github.zvensmoluya.tavernplayer.conversation.storage.ConversationSummary
 import io.github.zvensmoluya.tavernplayer.conversation.SafeMarkdownText
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import io.github.zvensmoluya.tavernplayer.transfer.rememberShelfScanner
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.ZoneId
@@ -70,27 +61,7 @@ fun CharacterLibraryRoute(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pendingShelfUrl by remember { mutableStateOf<String?>(null) }
-    val localNetworkPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val url = pendingShelfUrl
-        pendingShelfUrl = null
-        if (granted && url != null) {
-            viewModel.importFromShelf(url)
-        } else if (!granted) {
-            viewModel.reportMessage("需要本地网络权限才能连接 Tavern Shelf")
-        }
-    }
-    fun receiveShelfUrl(url: String) {
-        if (
-            Build.VERSION.SDK_INT >= 37 &&
-            context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
-        ) {
-            pendingShelfUrl = url
-            localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        } else {
-            viewModel.importFromShelf(url)
-        }
-    }
+    val scanShelf = rememberShelfScanner(viewModel::reportMessage, viewModel::importFromShelf)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
@@ -109,19 +80,7 @@ fun CharacterLibraryRoute(
         onImport = {
             launcher.launch(arrayOf("image/png", "application/json", "text/json", "application/octet-stream"))
         },
-        onImportFromShelf = {
-            runCatching {
-                val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
-                GmsBarcodeScanning.getClient(context, options).startScan()
-                .addOnSuccessListener { barcode ->
-                    barcode.rawValue?.takeIf(String::isNotBlank)?.let(::receiveShelfUrl)
-                        ?: viewModel.reportMessage("二维码中没有可用的 Shelf 地址")
-                }
-                .addOnFailureListener { error ->
-                    viewModel.reportMessage(error.message ?: "无法启动二维码扫描")
-                }
-            }.onFailure { error -> viewModel.reportMessage(error.message ?: "无法启动二维码扫描") }
-        },
+        onImportFromShelf = scanShelf,
         onSelectCharacter = onSelectCharacter,
         onLayoutChange = viewModel::setLayout,
     )
