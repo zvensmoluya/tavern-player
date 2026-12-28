@@ -72,6 +72,7 @@ data class ProviderRequestPreview(
     val structuredMessages: List<PreparedMessage> = emptyList(),
     val tools: List<PresetToolDefinition> = emptyList(),
     val toolChoice: String? = null,
+    val reasoning: ReasoningRequest? = null,
 )
 
 data class PresetControlOmission(
@@ -501,7 +502,8 @@ internal object GenerationRequestMapper {
                 topP = topP,
                 store = false,
             ),
-            preview = preview(connection, plan, system = instructions, messages.map { it.role.wire to it.text }, report = report)
+            preview = preview(connection, plan, system = instructions, messages.map { it.role.wire to it.text },
+                reasoning = report.reasoning("reasoning.effort" to reasoning?.effort), report = report)
                 .copy(orderedSources = if (playerOwnedContract != null) playerOwnedInstructions + transportMessages else null),
         )
     }
@@ -587,7 +589,8 @@ internal object GenerationRequestMapper {
                 seed = seed,
                 store = false,
             ),
-            preview = preview(connection, plan, system = null, messages.map { it.role.wire to it.content }, report = report),
+            preview = preview(connection, plan, system = null, messages.map { it.role.wire to it.content },
+                reasoning = report.reasoning("reasoning_effort" to reasoning), report = report),
         )
     }
 
@@ -746,6 +749,11 @@ internal object GenerationRequestMapper {
                 prefillApplied = prefill != null,
                 requestOutputLimit = plan.maxOutputTokens,
                 toolChoice = choice,
+                reasoning = report.reasoning(
+                    "thinking.type" to thinking?.type?.wire,
+                    "thinking.budget_tokens" to thinking?.budgetTokens?.toString(),
+                    "output_config.effort" to outputConfig?.effort,
+                ),
                 report = report,
             ),
         )
@@ -851,6 +859,7 @@ internal object GenerationRequestMapper {
                         is GeminiInteractionInputStep.Thought -> "thought" to step.summary.orEmpty()
                     }
                 },
+                reasoning = report.reasoning("generation_config.thinking_level" to thinkingLevel),
                 report = report,
             ),
         )
@@ -957,6 +966,11 @@ internal object GenerationRequestMapper {
             ),
             preview = ProviderRequestPreview(
                 protocol = connection.protocol,
+                reasoning = report.reasoning(
+                    "generationConfig.thinkingConfig.thinkingLevel" to thinking?.thinkingLevel,
+                    "generationConfig.thinkingConfig.thinkingBudget" to thinking?.thinkingBudget?.toString(),
+                    "generationConfig.thinkingConfig.includeThoughts" to thinking?.includeThoughts?.toString(),
+                ),
                 structuredMessages = plan.structurePreview(),
                 tools = plan.tools,
                 toolChoice = plan.toolChoice,
@@ -982,6 +996,7 @@ internal object GenerationRequestMapper {
         plan: GenerationPlan,
         system: String?,
         messages: List<Pair<String, String>>,
+        reasoning: ReasoningRequest,
         prefillApplied: Boolean = false,
         toolChoice: String? = plan.toolChoice,
         requestOutputLimit: Int? = plan.maxOutputTokens.takeIf {
@@ -990,6 +1005,7 @@ internal object GenerationRequestMapper {
         report: PresetMappingReport,
     ) = ProviderRequestPreview(
         protocol = connection.protocol,
+        reasoning = reasoning,
         structuredMessages = plan.structurePreview(),
         tools = plan.tools,
         toolChoice = toolChoice,
@@ -1101,6 +1117,11 @@ private fun PresetMappingReport.projectStructures(connection: StoredConnection, 
 private class PresetMappingReport {
     private val applied = linkedSetOf<String>()
     private val omitted = linkedMapOf<Pair<String, String>, PresetControlOmission>()
+
+    fun reasoning(vararg fields: Pair<String, String?>) = ReasoningRequest(
+        parameters = buildMap { for ((key, value) in fields) if (value != null) put(key, value) },
+        note = omitted.values.firstOrNull { it.control.substringBefore('=') == "reasoning_effort" }?.reason,
+    )
 
     fun applied(control: String) {
         applied += control

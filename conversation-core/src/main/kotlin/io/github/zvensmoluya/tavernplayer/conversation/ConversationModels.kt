@@ -8,6 +8,7 @@ import io.github.zvensmoluya.tavernplayer.content.PresetGenerationSettings
 import io.github.zvensmoluya.tavernplayer.content.PresetInjectionPosition
 import io.github.zvensmoluya.tavernplayer.content.PresetPromptDefinition
 import io.github.zvensmoluya.tavernplayer.content.PresetPromptOrderEntry
+import io.github.zvensmoluya.tavernplayer.content.PresetReasoningEffort
 import io.github.zvensmoluya.tavernplayer.content.PresetToolDefinition
 import io.github.zvensmoluya.tavernplayer.content.SPresetMessageInjection
 import java.time.Instant
@@ -331,6 +332,16 @@ data class GenerationPlan(
     @Transient val nativeToolsEnabled: Boolean = false,
     /** A display-only Responses function selected locally for this request. Never execute it. */
     @Transient val replyTextFunction: String? = null,
+    /** Before any final-request script. Absent in older plans. */
+    val presetReasoningEffort: PresetReasoningEffort? = null,
+    val sentReasoning: ReasoningRequest? = null,
+)
+
+/** Only public control fields, never thought text or signatures. Empty means no effort was sent. */
+@Serializable
+data class ReasoningRequest(
+    val parameters: Map<String, String>,
+    val note: String? = null,
 )
 
 @Serializable
@@ -346,6 +357,7 @@ data class NativeToolCallRecord(
     val followUpMaxOutputTokens: Int? = null,
     val displayName: String = "",
     val formattedMessage: String = "",
+    val followUpReasoning: ReasoningRequest? = null,
 )
 
 @Serializable

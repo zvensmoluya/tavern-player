@@ -8,6 +8,7 @@ import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationSettings
 import io.github.zvensmoluya.tavernplayer.content.PresetImportResult
 import io.github.zvensmoluya.tavernplayer.content.PresetImporter
+import io.github.zvensmoluya.tavernplayer.content.PresetReasoningEffort
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
@@ -77,7 +78,7 @@ class QuickJsSPresetFinalRequestTest {
                "ChatSquash":{"squashed_post_script_enable":true,"squashed_post_script":"m => { m[0].content += '!'; }"},
                "ForcedPostProcessing":{"enabled":true,"mode":"merge"},
                "FinalRequestProcessing":{"enabled":true,"script":${JsonPrimitive(script)}}}},
-             "temperature":1.0,"openai_max_tokens":512,
+             "temperature":1.0,"openai_max_tokens":512,"reasoning_effort":"high",
              "new_chat_prompt":"","prompts":[{"identifier":"chatHistory","marker":true}],
              "prompt_order":[{"character_id":100001,"order":[{"identifier":"chatHistory"}]}]}
         """
@@ -96,12 +97,14 @@ class QuickJsSPresetFinalRequestTest {
             ({request:r}) => {
                 if (r.messages[0].content !== 'hello!' || r.custom_prompt_post_processing !== 'merge') throw Error();
                 r.messages.push({role:'user',content:'next'});
-                r.temperature = 0.3; r.max_tokens = 100; r.stop = ['done'];
+                r.temperature = 0.3; r.max_tokens = 100; r.stop = ['done']; r.reasoning_effort = 'low';
             }
         """)
         assertTrue(result.toString(), result is CompilationResult.Success)
         val plan = (result as CompilationResult.Success).plan
         assertEquals("hello!\n\nnext", plan.messages.single().content)
+        assertEquals(PresetReasoningEffort.HIGH, plan.presetReasoningEffort)
+        assertEquals(PresetReasoningEffort.LOW, plan.generationSettings.effectiveReasoningEffort)
         val connection = StoredConnection(
             id = "id", name = "name", templateId = "test", protocol = ModelProtocol.OPENAI_CHAT_COMPLETIONS,
             apiAddress = "https://example.com", streamEndpoint = "https://example.com/stream", catalogEndpoint = null,
@@ -110,6 +113,7 @@ class QuickJsSPresetFinalRequestTest {
         )
         val mapped = GenerationRequestMapper.map(connection, plan) as PreparedGenerationRequest.Chat
         assertEquals("hello!\n\nnext", mapped.preview.messages.single().content)
+        assertEquals(mapOf("reasoning_effort" to "low"), mapped.preview.reasoning?.parameters)
         assertEquals(0.3, mapped.request.temperature)
         assertEquals(100, mapped.request.maxCompletionTokens)
         assertEquals(listOf("done"), mapped.request.stopSequences)

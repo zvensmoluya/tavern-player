@@ -969,6 +969,7 @@ class PromptCompiler(
                 presetName = input.preset.name,
                 presetContentSha256 = input.preset.contentSha256,
                 generationSettings = request?.settings ?: input.preset.generationSettings,
+                presetReasoningEffort = input.preset.generationSettings.effectiveReasoningEffort,
                 stopStrings = request?.stop ?: spreset.stopStrings,
                 tools = request?.tools.orEmpty(),
                 toolChoice = request?.toolChoice,

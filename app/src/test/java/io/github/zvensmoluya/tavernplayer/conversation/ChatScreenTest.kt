@@ -585,6 +585,34 @@ class ChatScreenTest {
         compose.runOnIdle { assertEquals(listOf("selected"), reads) }
     }
 
+    @Test fun `reasoning details distinguish preset script request and missing usage`() {
+        var trace by mutableStateOf(GenerationTraceState(
+            plan = GenerationPlan(emptyList(), 512, null, "", "p", "Demo",
+                diagnostics = emptyList(), trace = emptyList(),
+                presetReasoningEffort = PresetReasoningEffort.HIGH,
+                generationSettings = PresetGenerationSettings(reasoningEffort = PresetReasoningEffort.LOW),
+                sentReasoning = ReasoningRequest(mapOf("reasoning.effort" to "low"))),
+            usage = GenerationUsage(reasoningTokens = 1263)))
+        compose.setContent {
+            TavernPlayerTheme { GenerationContextScreen(trace, null, { null }, {}) }
+        }
+        compose.onNodeWithText("技术详情").performClick()
+        compose.onNodeWithText("高").assertIsDisplayed()
+        compose.onNodeWithText("预设脚本调整为「低」").assertIsDisplayed()
+        compose.onNodeWithText("reasoning.effort = low").assertIsDisplayed()
+        compose.onNodeWithText("1,263 tokens").assertIsDisplayed()
+        compose.runOnIdle {
+            trace = trace.copy(plan = trace.plan!!.copy(sentReasoning = ReasoningRequest(emptyMap(), "模型能力未知")),
+                usage = GenerationUsage(reasoningTokens = 0))
+        }
+        compose.onNodeWithText("未指定思考强度，跟随模型").assertIsDisplayed()
+        compose.onNodeWithText("模型能力未知").assertIsDisplayed()
+        compose.onNodeWithText("0 tokens").assertIsDisplayed()
+        compose.runOnIdle { trace = trace.copy(plan = trace.plan!!.copy(sentReasoning = null), usage = null) }
+        compose.onNodeWithText("未记录").assertIsDisplayed()
+        compose.onNodeWithText("未报告").assertIsDisplayed()
+    }
+
     @Test
     fun `trace sheet shows compilation provider usage and finish data`() {
         val warning = CompilationDiagnostic(
@@ -644,9 +672,9 @@ class ChatScreenTest {
         compose.onNodeWithTag("traceSheet").performScrollToNode(hasText("Provider 映射"))
         compose.onNodeWithText("Provider 映射").assertExists()
         compose.onNodeWithTag("traceSheet").performScrollToNode(
-            hasText("input=12 output=3 total=15 cached=null reasoning=null"),
+            hasText("输入 12 · 输出 3 · 合计 15"),
         )
-        compose.onNodeWithText("input=12 output=3 total=15 cached=null reasoning=null").assertExists()
+        compose.onNodeWithText("输入 12 · 输出 3 · 合计 15").assertExists()
         compose.onNodeWithTag("traceSheet").performScrollToNode(hasText("stop"))
         compose.onNodeWithText("stop").assertExists()
     }

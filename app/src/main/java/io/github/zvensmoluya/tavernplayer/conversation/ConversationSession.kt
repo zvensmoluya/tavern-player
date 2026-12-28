@@ -1500,6 +1500,7 @@ class ConversationSession(
                 val updatedPlan = planBefore.copy(
                     sentPassages = preview?.captureText(finalPlan) ?: planBefore.sentPassages,
                     sentStructure = preview?.captureStructure() ?: planBefore.sentStructure,
+                    sentReasoning = preview?.reasoning ?: planBefore.sentReasoning,
                     nativeToolCall = call,
                 ).withContinuationDetails(continuation)
                 updateVariant(variant.id) { it.copy(generationPlan = updatedPlan) }

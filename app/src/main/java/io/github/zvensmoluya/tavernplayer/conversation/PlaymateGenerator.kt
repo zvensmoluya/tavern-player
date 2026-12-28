@@ -119,6 +119,7 @@ class PlaymateGenerator(
         onTrace(GenerationTraceState(
             plan = if (sent == null) plan else plan.copy(
                 sentPassages = sent.captureText(plan), sentStructure = sent.captureStructure(),
+                sentReasoning = sent.reasoning,
             ),
             compileDiagnostics = plan.diagnostics, compileTrace = plan.trace,
             providerPreview = mapped, usage = usage, finishReason = end,

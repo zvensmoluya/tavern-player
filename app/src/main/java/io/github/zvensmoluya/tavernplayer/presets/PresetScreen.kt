@@ -938,7 +938,7 @@ private fun String.sourceBlocks(): List<String> = buildList {
     if (start < this@sourceBlocks.length) add(substring(start))
 }
 
-private val PresetReasoningEffort.label: String
+internal val PresetReasoningEffort.label: String
     get() = when (this) {
         PresetReasoningEffort.AUTO -> "跟随模型"
         PresetReasoningEffort.NONE -> "关闭思考"

@@ -15,6 +15,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.zvensmoluya.tavernplayer.presets.label
+import java.text.NumberFormat
+import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -198,6 +201,9 @@ private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
             contextPassage(ContextPassage("本机工具结果", call.result.toString()))
         }
     }
+    if (trace.plan != null || trace.providerPreview != null || trace.usage?.reasoningTokens != null) {
+        item("reasoning") { ReasoningDetails(trace) }
+    }
     trace.compileDiagnostics.forEachIndexed { index, diagnostic ->
         item("diagnostic-$index") {
             TraceBlock(
@@ -270,15 +276,75 @@ private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
     trace.usage?.let { usage ->
         item("usage") {
             TraceBlock(
-                "Usage",
-                "input=${usage.inputTokens} output=${usage.outputTokens} total=${usage.totalTokens} " +
-                    "cached=${usage.cachedTokens} reasoning=${usage.reasoningTokens}",
+                "Token 用量",
+                listOfNotNull(
+                    usage.inputTokens?.let { "输入 $it" },
+                    usage.outputTokens?.let { "输出 $it" },
+                    usage.totalTokens?.let { "合计 $it" },
+                    usage.cachedTokens?.let { "缓存 $it" },
+                ).joinToString(" · ").ifEmpty { "未报告" },
             )
         }
     }
     trace.finishReason?.let { item("finish") { TraceBlock("Finish reason", it) } }
     trace.error?.let { item("error") { TraceBlock("Error", it) } }
 
+}
+
+@Composable
+private fun ReasoningDetails(trace: GenerationTraceState) {
+    val plan = trace.plan
+    val preset = plan?.presetReasoningEffort
+    val effective = plan?.generationSettings?.effectiveReasoningEffort
+    val request = plan?.sentReasoning ?: trace.providerPreview?.reasoning
+    val followUp = plan?.nativeToolCall?.takeIf { it.followUpConfirmed }
+    val usage = trace.usage?.reasoningTokens?.let { "${NumberFormat.getIntegerInstance(Locale.CHINA).format(it)} tokens" }
+    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    ReasoningLabel("预设思考强度")
+                    Text(preset?.label ?: "未记录", style = MaterialTheme.typography.titleMedium)
+                }
+                Column(Modifier.weight(1f)) {
+                    ReasoningLabel(if (followUp == null) "思考用量" else "思考用量（含续写）")
+                    Text(usage ?: "未报告", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            if (effective != null && preset != null && effective != preset) {
+                Text("预设脚本调整为「${effective.label}」", style = MaterialTheme.typography.bodySmall)
+            }
+            HorizontalDivider()
+            val label = when {
+                plan?.sentReasoning == null && request != null -> "请求参数（尚未确认发送）"
+                followUp != null -> "首次请求参数"
+                else -> "实际请求参数"
+            }
+            ReasoningParameters(label, request)
+            if (followUp != null) ReasoningParameters("续写请求参数", followUp.followUpReasoning)
+        }
+    }
+}
+
+@Composable
+private fun ReasoningLabel(text: String) {
+    Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+}
+
+@Composable
+private fun ReasoningParameters(label: String, request: ReasoningRequest?) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ReasoningLabel(label)
+        val value = when {
+            request == null -> "未记录"
+            request.parameters.isEmpty() -> "未指定思考强度，跟随模型"
+            else -> request.parameters.entries.joinToString("\n") { (name, value) -> "$name = $value" }
+        }
+        SelectionContainer { Text(value, style = MaterialTheme.typography.bodyMedium) }
+        request?.note?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable

@@ -113,6 +113,7 @@ class PlaymateGeneratorTest {
             val plan = requireNotNull(trace?.plan)
             assertEquals(success, result.isSuccess)
             assertEquals(success, plan.sentPassages.any { "聊天要求" in it.title })
+            assertEquals(success, plan.sentReasoning != null)
             assertEquals(if (success) 410L else null, trace.usage?.inputTokens)
             assertEquals(connection.selectedModel, trace.providerPreview?.model)
         }

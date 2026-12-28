@@ -110,14 +110,14 @@ class ChatViewModelTest {
                 1 -> {
                     emit(GenerationEvent.TextDelta("判定"))
                     emit(GenerationEvent.ReasoningSignature("first signature"))
-                    emit(GenerationEvent.Usage(GenerationUsage(100, 20, 120)))
+                    emit(GenerationEvent.Usage(GenerationUsage(100, 20, 120, reasoningTokens = 8)))
                     emit(GenerationEvent.ToolCalls(listOf(roll)))
                     emit(GenerationEvent.Finished("tool_calls"))
                 }
                 2 -> {
                     emit(GenerationEvent.Usage(GenerationUsage(inputTokens = 200)))
                     emit(GenerationEvent.TextDelta("结束。"))
-                    emit(GenerationEvent.Usage(GenerationUsage(200, 13, 213)))
+                    emit(GenerationEvent.Usage(GenerationUsage(200, 13, 213, reasoningTokens = 5)))
                     emit(GenerationEvent.Finished("stop"))
                 }
                 else -> {
@@ -157,7 +157,10 @@ class ChatViewModelTest {
             assertEquals(300L, candidate.inputTokens)
             assertEquals(33L, candidate.outputTokens)
             assertEquals(333L, candidate.totalTokens)
+            assertEquals(13L, candidate.reasoningTokens)
+            assertNotNull(candidate.generationPlan!!.sentReasoning)
             val execution = candidate.generationPlan!!.nativeToolCall!!
+            assertEquals(candidate.generationPlan!!.sentReasoning, execution.followUpReasoning)
             assertEquals(step.injection!!.toolResults.single().content, execution.result)
             assertTrue(execution.followUpConfirmed && execution.followUpStarted)
             assertTrue(candidate.generationPlan!!.sentStructure.any { "本地掷骰结果" in it.title })
@@ -172,6 +175,8 @@ class ChatViewModelTest {
             vm.loadConversation(id)
             assertTrue(vm.uiState.value.diceToolEnabled)
             val original = vm.uiState.value.lastTrace!!.plan!!.nativeToolCall!!
+            assertNotNull(original.followUpReasoning)
+            assertEquals(13L, vm.uiState.value.lastTrace!!.usage!!.reasoningTokens)
             assertEquals(plans[1].messages.last().injection!!.toolResults.single().content, original.result)
             vm.branchFromMessage(vm.uiState.value.messages.last().message.id)
             assertNotEquals(id, vm.uiState.value.conversationId)

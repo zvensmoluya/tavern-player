@@ -10,6 +10,9 @@ import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionInputStep
 import io.github.zvensmoluya.tavernplayer.connections.ModelCache
 import io.github.zvensmoluya.tavernplayer.connections.ReplyOutputMode
 import io.github.zvensmoluya.modelgateway.responses.toJson
+import io.github.zvensmoluya.modelgateway.chat.toJson
+import io.github.zvensmoluya.modelgateway.anthropic.toJson
+import io.github.zvensmoluya.modelgateway.gemini.toJson
 import kotlinx.serialization.json.*
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
@@ -24,6 +27,45 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GenerationRequestMapperTest {
+    @Test fun `reasoning details match serialized provider controls including budget and level fallbacks`() {
+        fun checkRequest(protocol: ModelProtocol, model: String, effort: PresetReasoningEffort,
+            vararg paths: String, note: Boolean = false) {
+            val mapped = GenerationRequestMapper.map(connection(protocol, model), plan().copy(
+                maxOutputTokens = 4096, generationSettings = PresetGenerationSettings(reasoningEffort = effort)))
+            val body = when (mapped) {
+                is PreparedGenerationRequest.Responses -> mapped.request.toJson()
+                is PreparedGenerationRequest.Chat -> mapped.request.toJson()
+                is PreparedGenerationRequest.Anthropic -> mapped.request.toJson()
+                is PreparedGenerationRequest.Interactions -> mapped.request.toJson()
+                is PreparedGenerationRequest.GenerateContent -> mapped.request.toJson()
+            }
+            val actual = requireNotNull(mapped.preview.reasoning)
+            val expected = paths.associateWith { path ->
+                path.split('.').fold<String, JsonElement>(body) { obj, field ->
+                    obj.jsonObject.getValue(field)
+                }.jsonPrimitive.content
+            }
+            assertEquals(expected, actual.parameters)
+            assertEquals(note, actual.note != null)
+        }
+        for (level in listOf(PresetReasoningEffort.MIN, PresetReasoningEffort.NONE)) {
+            checkRequest(ModelProtocol.OPENAI_RESPONSES, "model", level, "reasoning.effort")
+        }
+        checkRequest(ModelProtocol.OPENAI_RESPONSES, "model", PresetReasoningEffort.AUTO)
+        checkRequest(ModelProtocol.OPENAI_CHAT_COMPLETIONS, "model", PresetReasoningEffort.LOW, "reasoning_effort")
+        checkRequest(ModelProtocol.OPENAI_CHAT_COMPLETIONS, "model", PresetReasoningEffort.NONE, note = true)
+        checkRequest(ModelProtocol.ANTHROPIC_MESSAGES, "claude-opus-4-7", PresetReasoningEffort.MAX,
+            "thinking.type", "output_config.effort")
+        checkRequest(ModelProtocol.ANTHROPIC_MESSAGES, "claude-3-7-sonnet", PresetReasoningEffort.LOW,
+            "thinking.type", "thinking.budget_tokens")
+        checkRequest(ModelProtocol.GEMINI_INTERACTIONS, "gemini-3-pro", PresetReasoningEffort.MEDIUM,
+            "generation_config.thinking_level", note = true)
+        checkRequest(ModelProtocol.GEMINI_GENERATE_CONTENT, "gemini-2.5-pro", PresetReasoningEffort.LOW,
+            "generationConfig.thinkingConfig.thinkingBudget", "generationConfig.thinkingConfig.includeThoughts")
+        checkRequest(ModelProtocol.GEMINI_GENERATE_CONTENT, "gemini-3-pro", PresetReasoningEffort.MIN,
+            "generationConfig.thinkingConfig.thinkingLevel", "generationConfig.thinkingConfig.includeThoughts", note = true)
+    }
+
     @Test fun `DeepSeek describes only the synthetic context call while thinking can be active`() {
         val connection = connection(ModelProtocol.OPENAI_RESPONSES, "deepseek-flash").copy(
             streamEndpoint = "https://api.deepseek.com/responses", replyOutputMode = ReplyOutputMode.READ_WRITE)

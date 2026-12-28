@@ -104,11 +104,15 @@ internal fun ConversationGenerator.streamMainReply(
         var confirmed = false
         var hasContinuationText = false
         var usage = GenerationUsage()
+        var followUpReasoning: ReasoningRequest? = null
         stream(connection, next).collect { event ->
-            if (event is GenerationEvent.RequestPrepared) return@collect
+            if (event is GenerationEvent.RequestPrepared) {
+                followUpReasoning = event.preview.reasoning
+                return@collect
+            }
             if (!confirmed && event !is GenerationEvent.Diagnostic) {
                 confirmed = true
-                checkpoint(attempt.copy(followUpConfirmed = true), next.messages.last())
+                checkpoint(attempt.copy(followUpConfirmed = true, followUpReasoning = followUpReasoning), next.messages.last())
                 currentCoroutineContext().ensureActive()
             }
             when (event) {
