@@ -9,6 +9,8 @@ import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationTrigger
 import io.github.zvensmoluya.tavernplayer.content.PresetNamesBehavior
+import io.github.zvensmoluya.tavernplayer.content.WORLD_INFO_AFTER_MARKER
+import io.github.zvensmoluya.tavernplayer.content.WORLD_INFO_BEFORE_MARKER
 import io.github.zvensmoluya.tavernplayer.content.WorldBookPosition
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
@@ -564,7 +566,13 @@ class PromptCompiler(
 
         val resolved = mutableListOf<ResolvedPrompt>()
         val spreset = input.preset.sPreset
-        ordered.forEach { prompt ->
+        // Check the preset itself, not the filtered order. A disabled or conditional slot is still configured.
+        val missingSlots = WORLD_INFO_POSITIONS.filter { (id, position) ->
+            injections.any { it.position == position && !it.literal && !it.required } &&
+                input.preset.promptOrder.none { it.identifier == id }
+        }.keys
+        val placement = ordered.withWorldInfoFallbacks(missingSlots, trace)
+        placement.forEach { prompt ->
             // orderPrompts uses a copy as a placeholder for disabled main. Never activate that binding.
             val injection = spreset.messageInjections[prompt.identifier]?.takeIf {
                 prompt === definitions[prompt.identifier] && it != SPresetMessageInjection()
@@ -584,14 +592,15 @@ class PromptCompiler(
                     ejs,
                     enabledIds,
                     input,
-                    injections,
+                    // Explicitly forced entries already have a separate, protected fallback before history.
+                    if (prompt.identifier in missingSlots) injections.filterNot { it.required } else injections,
                     macroContext,
                     transaction,
                     diagnostics,
                     trace,
                 )?.let { ordinary ->
                     resolved += ordinary.copy(injection = injection)
-                    if (prompt.identifier == WORLD_INFO_BEFORE_MARKER) {
+                    if (prompt.identifier == WORLD_INFO_BEFORE_MARKER && prompt.identifier !in missingSlots) {
                         injections.filter { it.literal }.forEach { memory ->
                             resolved += ResolvedPrompt(
                                 definition = prompt.copy(identifier = "native-memory-${memory.entryIds.joinToString("-")}"),
@@ -980,7 +989,7 @@ class PromptCompiler(
                 tokenAccounting = budget.report,
                 activatedWorldBookEntries = activation.activatedEntryIds + hookTexts.keys.map { it.second },
                 worldBookInjections = statuses,
-                contextNotes = contextSources.notes(statuses, activation, activationOverrides, trace),
+                contextNotes = contextSources.notes(statuses, activation, activationOverrides, trace, enabledIds, diagnostics),
                 nativeAdaptation = input.character.nativeAdaptation,
             ),
         )
@@ -1140,7 +1149,11 @@ class PromptCompiler(
         trace: MutableList<CompilationTraceEntry>,
     ): List<PromptDefinition> = buildList {
         preset.promptOrder.forEach { entry ->
-            val prompt = definitions[entry.identifier]
+            val prompt = definitions[entry.identifier] ?: if (entry.identifier in WORLD_INFO_POSITIONS) {
+                if (entry.enabled) trace += trace("world-info-fallback", entry.identifier,
+                    "预设顺序中有此位置但缺少定义，本轮沿用原顺序和开关")
+                PromptDefinition(entry.identifier, marker = true, systemPrompt = true)
+            } else null
             if (prompt?.isSPresetMetadata == true) {
                 trace += trace("prompt-order", entry.identifier, "SPreset metadata skipped")
                 return@forEach
@@ -1174,6 +1187,33 @@ class PromptCompiler(
         }
     }
 
+    /** Local placement only. Never run unused definitions, their bindings or their position overrides. */
+    private fun List<PromptDefinition>.withWorldInfoFallbacks(
+        missing: Set<String>,
+        trace: MutableList<CompilationTraceEntry>,
+    ): List<PromptDefinition> {
+        if (missing.isEmpty()) return this
+        val result = toMutableList()
+        for (id in missing) {
+            val before = id == WORLD_INFO_BEFORE_MARKER
+            val character = result.indices.filter { index ->
+                val prompt = result[index]
+                prompt.injectionPosition == InjectionPosition.RELATIVE && prompt.identifier in CHARACTER_MARKERS
+            }
+            val index = when {
+                character.isNotEmpty() -> if (before) character.first() else character.last() + 1
+                else -> result.indexOfFirst {
+                    it.injectionPosition == InjectionPosition.RELATIVE && (it.identifier == DIALOGUE_EXAMPLES_MARKER ||
+                        it.identifier == CHAT_HISTORY_MARKER || (before && it.identifier == WORLD_INFO_AFTER_MARKER))
+                }.takeIf { it >= 0 } ?: result.size
+            }
+            val location = result.getOrNull(index)?.let { "${it.identifier} 前" } ?: "末尾"
+            trace += trace("world-info-fallback", id, "预设顺序缺少 $id，本轮在${location}补入世界书")
+            result.add(index, PromptDefinition(id, marker = true, systemPrompt = true))
+        }
+        return result
+    }
+
     private fun resolvePrompt(
         prompt: PromptDefinition,
         ejs: GenerationEjs,
@@ -1185,15 +1225,12 @@ class PromptCompiler(
         diagnostics: MutableList<CompilationDiagnostic>,
         trace: MutableList<CompilationTraceEntry>,
     ): ResolvedPrompt? {
+        val position = WORLD_INFO_POSITIONS[prompt.identifier]
+        val lore = if (position == null) emptyList() else world.filter { it.position == position && !it.literal }
+        val format = input.preset.controlSettings.worldInfoFormat
         val dynamic = when (prompt.identifier) {
-            WORLD_INFO_BEFORE_MARKER -> formatWorldInfo(
-                input.preset.controlSettings.worldInfoFormat,
-                world.filter { it.position == WorldBookPosition.BEFORE_CHARACTER && !it.literal }.joinToString("\n") { it.content },
-            )
-            WORLD_INFO_AFTER_MARKER -> formatWorldInfo(
-                input.preset.controlSettings.worldInfoFormat,
-                world.filter { it.position == WorldBookPosition.AFTER_CHARACTER }.joinToString("\n") { it.content },
-            )
+            WORLD_INFO_BEFORE_MARKER, WORLD_INFO_AFTER_MARKER ->
+                formatWorldInfo(format, lore.joinToString("\n") { it.content })
             PERSONA_DESCRIPTION_MARKER -> input.persona.description
             CHAR_DESCRIPTION_MARKER -> input.character.description
             CHAR_PERSONALITY_MARKER -> formatTemplate(
@@ -1234,19 +1271,22 @@ class PromptCompiler(
         val expanded = expand(candidate, prompt.identifier, expansionContext, transaction, diagnostics, nested)
         val content = when {
             prompt.identifier == PERSONA_DESCRIPTION_MARKER -> expanded
-            prompt.identifier == WORLD_INFO_BEFORE_MARKER || prompt.identifier == WORLD_INFO_AFTER_MARKER -> {
+            position != null -> {
                 // World book bodies are data here, even if a macro or an author script supplied EJS text.
-                if (candidate.isEmpty()) "" else ejs.evaluate("format:${prompt.identifier}",
-                    input.preset.controlSettings.worldInfoFormat, expanded)
+                if (candidate.isEmpty()) "" else ejs.evaluate("format:${prompt.identifier}", format, expanded)
             }
             else -> ejs.evaluate("prompt:${prompt.identifier}", candidate, expanded)
         }
-        val entryIds = when (prompt.identifier) {
-            WORLD_INFO_BEFORE_MARKER -> world.filter { it.position == WorldBookPosition.BEFORE_CHARACTER && !it.literal }.flatMap(WorldBookInjection::entryIds)
-            WORLD_INFO_AFTER_MARKER -> world.filter { it.position == WorldBookPosition.AFTER_CHARACTER }.flatMap(WorldBookInjection::entryIds)
-            else -> emptyList()
+        if (lore.isNotEmpty()) {
+            if (format.isNotBlank() && "{0}" !in format) {
+                diagnostics += warning("WORLD_INFO_FORMAT_MISSING_PLACEHOLDER",
+                    "预设的世界书格式 wi_format 缺少 {0}，${prompt.identifier} 只保留格式输出。留空可使用世界书原文。", prompt.identifier)
+                return ResolvedPrompt(prompt, content)
+            }
+            if (content.isBlank()) diagnostics += warning("WORLD_INFO_FORMAT_EMPTY",
+                "世界书插槽 ${prompt.identifier} 的格式处理结果为空，请检查 wi_format。", prompt.identifier)
         }
-        return ResolvedPrompt(prompt, content, worldBookEntryIds = entryIds)
+        return ResolvedPrompt(prompt, content, worldBookEntryIds = lore.flatMap(WorldBookInjection::entryIds))
     }
 
     private fun projectHistory(
@@ -1430,11 +1470,17 @@ class PromptCompiler(
         }
     }
 
-    private fun formatWorldInfo(template: String, content: String): String =
-        content.takeIf(String::isNotBlank)?.let { template.replace("{0}", it) }.orEmpty()
+    private fun formatWorldInfo(template: String, content: String): String = when {
+        content.isBlank() -> ""
+        template.isBlank() -> content
+        else -> template.replace("{0}", content)
+    }
 
-    private fun formatTemplate(template: String, placeholder: String, content: String): String =
-        content.takeIf(String::isNotBlank)?.let { template.replace(placeholder, it, ignoreCase = true) }.orEmpty()
+    private fun formatTemplate(template: String, placeholder: String, content: String): String = when {
+        content.isBlank() -> ""
+        template.isEmpty() -> content
+        else -> template.replace(placeholder, content, ignoreCase = true)
+    }
 
     private fun injectAbsolute(
         chronologicalHistory: List<PreparedMessage>,
@@ -1533,12 +1579,15 @@ class PromptCompiler(
 
     companion object {
         private const val MAIN_MARKER = "main"
-        private const val WORLD_INFO_BEFORE_MARKER = "worldInfoBefore"
-        private const val WORLD_INFO_AFTER_MARKER = "worldInfoAfter"
+        private val WORLD_INFO_POSITIONS = mapOf(
+            WORLD_INFO_BEFORE_MARKER to WorldBookPosition.BEFORE_CHARACTER,
+            WORLD_INFO_AFTER_MARKER to WorldBookPosition.AFTER_CHARACTER,
+        )
         private const val CHAR_DESCRIPTION_MARKER = "charDescription"
         private const val CHAR_PERSONALITY_MARKER = "charPersonality"
         private const val SCENARIO_MARKER = "scenario"
         private const val PERSONA_DESCRIPTION_MARKER = "personaDescription"
+        private val CHARACTER_MARKERS = setOf(CHAR_DESCRIPTION_MARKER, CHAR_PERSONALITY_MARKER, SCENARIO_MARKER)
         private const val DIALOGUE_EXAMPLES_MARKER = "dialogueExamples"
         private const val CHAT_HISTORY_MARKER = "chatHistory"
         private val ORIGINAL_MACRO = Regex("""\{\{\s*original\b""", RegexOption.IGNORE_CASE)

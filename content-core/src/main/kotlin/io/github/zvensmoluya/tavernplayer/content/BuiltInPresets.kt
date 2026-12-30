@@ -2,6 +2,9 @@ package io.github.zvensmoluya.tavernplayer.content
 
 import kotlinx.serialization.json.JsonObject
 
+const val WORLD_INFO_BEFORE_MARKER = "worldInfoBefore"
+const val WORLD_INFO_AFTER_MARKER = "worldInfoAfter"
+
 object BuiltInPresets {
     const val DEFAULT_ID: String = "builtin-default"
 
@@ -83,8 +86,8 @@ internal fun defaultPromptDefinitions(): List<PresetPromptDefinition> = listOf(
         systemPrompt = true,
     ),
     marker("chatHistory", "Chat History"),
-    marker("worldInfoAfter", "World Info (after)"),
-    marker("worldInfoBefore", "World Info (before)"),
+    marker(WORLD_INFO_AFTER_MARKER, "World Info (after)"),
+    marker(WORLD_INFO_BEFORE_MARKER, "World Info (before)"),
     PresetPromptDefinition(
         identifier = "enhanceDefinitions",
         name = "Enhance Definitions",
@@ -100,14 +103,14 @@ internal fun defaultPromptDefinitions(): List<PresetPromptDefinition> = listOf(
 
 internal fun defaultPromptOrder(): List<PresetPromptOrderEntry> = listOf(
     "main",
-    "worldInfoBefore",
+    WORLD_INFO_BEFORE_MARKER,
     "personaDescription",
     "charDescription",
     "charPersonality",
     "scenario",
     "enhanceDefinitions",
     "nsfw",
-    "worldInfoAfter",
+    WORLD_INFO_AFTER_MARKER,
     "dialogueExamples",
     "chatHistory",
     "jailbreak",

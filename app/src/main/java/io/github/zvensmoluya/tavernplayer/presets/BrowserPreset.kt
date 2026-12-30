@@ -140,6 +140,12 @@ private fun PresetAsset.withPrompts(used: JsonArray, unused: JsonArray): PresetA
             raw = JsonObject(fields),
         )
     }
+    // Order-only lore switches are invisible to the helper. A round trip must not turn "off" into "missing".
+    promptOrder.forEachIndexed { index, entry ->
+        if (entry.identifier !in definitions && entry.identifier !in updated &&
+            (entry.identifier == WORLD_INFO_BEFORE_MARKER || entry.identifier == WORLD_INFO_AFTER_MARKER)
+        ) newOrder.add(index.coerceAtMost(newOrder.size), entry)
+    }
     // The definition pool and the active order are independent in ST.
     val pool = prompts.mapNotNull { updated.remove(it.identifier) } + updated.values
     return copy(prompts = pool, promptOrder = newOrder)

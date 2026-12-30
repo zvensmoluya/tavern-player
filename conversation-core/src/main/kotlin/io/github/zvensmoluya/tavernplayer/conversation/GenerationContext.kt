@@ -1,5 +1,8 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
+import io.github.zvensmoluya.tavernplayer.content.WORLD_INFO_AFTER_MARKER
+import io.github.zvensmoluya.tavernplayer.content.WORLD_INFO_BEFORE_MARKER
+import io.github.zvensmoluya.tavernplayer.content.WorldBookPosition
 import kotlinx.serialization.Serializable
 
 /** UTF-16 offsets into the captured message, including any surrounding preset formatting. */
@@ -102,8 +105,14 @@ internal class ContextSources(
         return message.copy(sources = sources)
     }
 
-    fun notes(statuses: Map<String, Map<String, WorldBookInjectionStatus>>, activation: WorldBookActivationResult,
-        effective: WorldBookActivationOverrides, trace: List<CompilationTraceEntry>): List<ContextPassage> = buildList {
+    fun notes(
+        statuses: Map<String, Map<String, WorldBookInjectionStatus>>,
+        activation: WorldBookActivationResult,
+        effective: WorldBookActivationOverrides,
+        trace: List<CompilationTraceEntry>,
+        enabledIds: Set<String>,
+        diagnostics: List<CompilationDiagnostic>,
+    ): List<ContextPassage> = buildList {
         val evaluated = activation.entryTexts.map { it.bookId to it.entryId }.toSet()
         val activated = activation.activatedEntryIds.toSet()
         val uniqueIds = input.character.worldBooks.flatMap { it.entries }.groupingBy { it.id }.eachCount()
@@ -120,29 +129,61 @@ internal class ContextSources(
             id to reason
         }.toMap()
         val clipped = trace.filter { it.stage == "context-budget" }.flatMap { it.sourceIds }.toSet()
+        val skippedPrompts = trace.filter {
+            it.stage == "prompt-order" && it.decision != "included" && it.decision != "SPreset metadata skipped"
+        }.associate { event ->
+            val id = event.sourceIds.single()
+            val reason = when {
+                event.decision == "unsupported marker skipped" -> "播放器尚未支持此位置"
+                id in enabledIds -> "不适用于本轮生成类型"
+                prompts[id]?.spresetConditionEnabled == true -> "本轮预设条件未通过"
+                else -> "已关闭"
+            }
+            id to reason
+        }
+        fun slotIssue(id: String): String? {
+            skippedPrompts[id]?.let { return "预设插槽 $id $it" }
+            if (id !in prompts || id !in enabledIds) return "预设缺少 $id 插槽"
+            return null
+        }
+        val historyIssue = slotIssue("chatHistory")
+        val examplesIssue = slotIssue("dialogueExamples")
+        fun worldInfoIssue(id: String): String? {
+            skippedPrompts[id]?.let { return "预设插槽 $id $it" }
+            if (id in enabledIds && prompts[id]?.injectionPosition == InjectionPosition.ABSOLUTE && historyIssue != null)
+                return "$id 需要按深度插入，但$historyIssue"
+            return diagnostics.firstOrNull {
+                it.sourceId == id && it.code.startsWith("WORLD_INFO_FORMAT_")
+            }?.message
+        }
+        val beforeIssue = worldInfoIssue(WORLD_INFO_BEFORE_MARKER)
+        val afterIssue = worldInfoIssue(WORLD_INFO_AFTER_MARKER)
         for ((bookId, book) in books) for (entry in book.entries) {
             val status = statuses[bookId]?.get(entry.id)
             if (status == WorldBookInjectionStatus.INCLUDED) continue
             val key = bookId to entry.id
+            val issue = when (entry.position) {
+                WorldBookPosition.BEFORE_CHARACTER -> beforeIssue
+                WorldBookPosition.AFTER_CHARACTER -> afterIssue
+                WorldBookPosition.EXAMPLES_TOP, WorldBookPosition.EXAMPLES_BOTTOM -> examplesIssue
+                WorldBookPosition.AT_DEPTH, WorldBookPosition.AUTHOR_NOTE_TOP, WorldBookPosition.AUTHOR_NOTE_BOTTOM -> historyIssue
+                WorldBookPosition.OUTLET -> null
+            }
             val reason = when {
-                status == WorldBookInjectionStatus.UNCONFIRMED -> "无法确认是否加入"
                 !effective.isEntryEnabled(bookId, entry.id, entry.enabled) -> "已停用"
                 entry.id !in activated && uniqueIds[entry.id] == 1 && entry.id in skipped -> skipped.getValue(entry.id)
                 key in evaluated && uniqueIds[entry.id] == 1 && entry.id in clipped -> "超出上下文预算"
-                key in evaluated -> "已触发，编排后未加入"
+                key in evaluated && issue != null -> "已触发，$issue"
+                status == WorldBookInjectionStatus.UNCONFIRMED -> "无法确认是否加入"
+                key in evaluated -> "已触发，最终消息中未找到对应内容"
+                entry.id in activated && uniqueIds[entry.id] == 1 -> "已触发，条目处理后正文为空"
                 entry.id !in activated -> "本轮未触发"
                 else -> "未加入，原因无法确认"
             }
             add(ContextPassage(titles.getValue(key), reason))
         }
-        val order = input.preset.promptOrder.associateBy { it.identifier }
-        trace.filter { it.stage == "prompt-order" && it.decision != "included" }.forEach { event ->
-            val prompt = prompts[event.sourceIds.singleOrNull()] ?: return@forEach
-            val reason = when {
-                order[prompt.identifier]?.enabled == false -> "已关闭"
-                event.decision == "unsupported marker skipped" -> "播放器尚未支持此位置"
-                else -> "不适用于本轮生成"
-            }
+        skippedPrompts.forEach { (id, reason) ->
+            val prompt = prompts[id] ?: return@forEach
             add(ContextPassage("预设 · ${promptTitle(prompt)}", reason))
         }
     }

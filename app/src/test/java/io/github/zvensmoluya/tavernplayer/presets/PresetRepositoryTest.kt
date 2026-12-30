@@ -69,6 +69,34 @@ class PresetRepositoryTest {
     }
 
     @Test
+    fun `world info slots stay out of ordinary switches and order only choices survive a helper edit`() = runTest {
+        val root = temporary.newFolder("lore-order")
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val repository = PresetRepository(root, ioDispatcher = dispatcher)
+        val bytes = """
+            {"prompts":[{"identifier":"main","content":"Rule"},{"identifier":"worldInfoAfter"}],
+             "prompt_order":[{"character_id":100001,"order":[
+               {"identifier":"main","enabled":true},{"identifier":"worldInfoBefore","enabled":false},
+               {"identifier":"worldInfoAfter","enabled":true}
+             ]}]}
+        """.trimIndent().encodeToByteArray()
+        repository.importPreset(bytes, "Writer.json")
+        val original = repository.captureActive()
+        assertEquals(listOf("main"), original.quickPromptDefinitions().map { it.identifier })
+        val view = original.browserItem().getValue("preset").jsonObject
+        assertEquals(2, view.getValue("prompts").jsonArray.size)
+        val edited = original.applyBrowserPatch(buildJsonObject {
+            put("prompts", view.getValue("prompts"))
+            put("prompts_unused", view.getValue("prompts_unused"))
+        })
+        repository.save(edited)
+        val saved = PresetRepository(root, ioDispatcher = dispatcher).captureActive()
+        assertEquals(original.promptOrder, saved.promptOrder)
+        assertFalse(saved.promptOrder.single { it.identifier == "worldInfoBefore" }.enabled)
+        assertFalse(saved.prompts.any { it.identifier == "worldInfoBefore" })
+    }
+
+    @Test
     fun `batch switches never move prompts or affect structural and conditional entries`() {
         val base = BuiltInPresets.playmate
         val preset = base.copy(prompts = base.prompts.map {

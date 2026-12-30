@@ -10,8 +10,11 @@ import kotlinx.serialization.json.contentOrNull
 // PromptCompiler resolves these slots by identifier, even when the imported marker flag is absent.
 private val structuralIds = defaultPromptDefinitions().filter { it.marker }.mapTo(mutableSetOf()) { it.identifier }
 
+val PresetPromptDefinition.isStructural: Boolean
+    get() = marker || identifier in structuralIds
+
 val PresetPromptDefinition.canRemove: Boolean
-    get() = !marker && !isSPresetMetadata && identifier !in structuralIds
+    get() = !isStructural && !isSPresetMetadata
 
 // An ID-based edit cannot distinguish two rules that share the same ID.
 fun PresetAsset.editableRegexes(): List<RegexDefinition> {

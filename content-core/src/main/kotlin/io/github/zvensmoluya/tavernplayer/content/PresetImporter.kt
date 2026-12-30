@@ -268,7 +268,9 @@ class PresetImporter(
                     diagnostics.warning("MISSING_ORDER_IDENTIFIER", "order[$index] 缺少 identifier，已跳过", "prompt_order.order[$index]")
                     null
                 }
-                identifier !in definitionIds -> {
+                // These two references can place or disable runtime lore even without a definition.
+                // Keep the original order entry without adding anything to the editable prompt pool.
+                identifier !in definitionIds && identifier != WORLD_INFO_BEFORE_MARKER && identifier != WORLD_INFO_AFTER_MARKER -> {
                     diagnostics.warning(
                         "MISSING_PROMPT_DEFINITION_REFERENCE",
                         "order 引用不存在的 Prompt“$identifier”；已按 ST 行为跳过",

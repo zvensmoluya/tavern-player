@@ -39,6 +39,25 @@ class PresetImporterTest {
     }
 
     @Test
+    fun keepsWorldInfoOrderAndSwitchesWithoutInventingPresetDefinitions() {
+        val raw = """
+            {"wi_format":"","prompts":[{"identifier":"chatHistory","marker":true}],
+             "prompt_order":[{"character_id":100001,"order":[
+               {"identifier":"worldInfoBefore","enabled":false},
+               {"identifier":"chatHistory","enabled":true},
+               {"identifier":"worldInfoAfter","enabled":true}
+             ]}]}
+        """.trimIndent()
+        val preset = (importer.import(raw.encodeToByteArray()) as PresetImportResult.Ready).preset
+        val restored = (importer.import(PresetExporter.export(preset)) as PresetImportResult.Ready).preset
+        assertEquals(listOf("worldInfoBefore" to false, "chatHistory" to true, "worldInfoAfter" to true),
+            restored.promptOrder.map { it.identifier to it.enabled })
+        assertEquals(listOf("chatHistory"), restored.prompts.map { it.identifier })
+        assertEquals("", restored.controlSettings.worldInfoFormat)
+        assertEquals(preset.contentSha256, restored.contentSha256)
+    }
+
+    @Test
     fun importsGlobalOrderDefinitionsPlacementTriggersAndPresetRegex() {
         val result = importer.import(complexPreset(), "Writer.json") as PresetImportResult.Ready
         val preset = result.preset

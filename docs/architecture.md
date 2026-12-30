@@ -57,7 +57,7 @@ app ───────────────> model-gateway
 
 ## Preset 内容层
 
-`PresetImporter` 只接受不超过 32 MiB 的可识别 ST OpenAI / Chat Completion JSON。它解析 Prompt 定义池、`character_id=100001`（兼容 `100000`）的全局 order、未使用定义、legacy prompt、generation / control settings 和 Preset Regex。缺失定义引用按 ST 行为跳过并告警，不让局部坏数据阻断整份资产。
+`PresetImporter` 只接受不超过 32 MiB 的可识别 ST OpenAI / Chat Completion JSON。它解析 Prompt 定义池、`character_id=100001`（兼容 `100000`）的全局 order、未使用定义、legacy prompt、generation / control settings 和 Preset Regex。缺失定义的引用通常跳过并告警。`worldInfoBefore` 和 `worldInfoAfter` 的引用本身就能指定位置和开关，单独保留在原顺序中。助手修改可见提示词时保留这些引用。导入、编辑与导出均不补造定义。
 
 完整当前对象保存在 `PresetAsset.source`，不可变恢复点由 `PresetAsset.initialState` 保存完整初始 source；恢复设置时保留当前资产名称。未知字段、Provider / 模型选择、endpoint、自定义 headers/body 和凭据形字段都是惰性内容：可以落盘和重新导出，但不会自动改变 Player 连接、发起网络请求或获得脚本执行权。`PresetExporter` 把编辑后的正式字段合并回完整 current source；内容指纹基于合并后的规范化 JSON。
 
@@ -71,7 +71,7 @@ Preset 编辑与仓库行为：
 
 导入、内置和“另存为”分别捕获不可变初始版本，当前编辑不覆盖该恢复基线。编辑采用显式保存；带修改返回时必须选择保存、放弃或继续编辑。“另存为”从当前草稿创建并立即启用新 Preset；导出 JSON 使用当前草稿。
 
-从 Preset 列表进入一项时会先把它设为全局 active，再编辑同一项。主界面只把实际 `prompt_order` 中的普通 Prompt 与 Preset Regex 投影为快速开关；Prompt 开关只修改既有 order entry 的 `enabled`，不插入、移除或移动队列，未编排定义继续完整保留。
+从 Preset 列表进入编辑器会打开该项的草稿。主界面只把实际 `prompt_order` 中的普通 Prompt 与 Preset Regex 投影为快速开关。已编排的结构插槽按已知标识符或 `marker` 识别，在「名称、格式与结构」中单独显示。Prompt 开关只修改既有 order entry 的 `enabled`，不插入、移除或移动队列，未编排定义继续完整保留。
 
 开关直接修改草稿，点击条目名称进入详情。导入与保存提示显示在列表外。从详情、请求参数或结构设置返回时保留主列表的滚动位置。文本处理详情先显示规则作用和处理位置，匹配与替换内容按需展开。
 
@@ -150,6 +150,12 @@ Regex 来源顺序为 Preset 后 Character。canonical storage、Provider prompt
 每次新建 Conversation、发送、重试或 regenerate 都先深拷贝当前 active Preset。该不可变快照贯穿编排、Provider 请求和流式 output projection；运行期间的全局切换不改变已开始事务，下一次生成立即使用新资产。Generation plan 与 MessageVariant 保存名称、内容指纹和参数诊断，不保存可供运行时反查的 Preset 引用；历史 display 使用当前 active Preset 重投影。
 
 World Book 的 sticky / cooldown 状态以 `bookId:entryId` 保存；delay 根据当前选中分支的消息数判断。自动模式保留角色字段扫描开关、分组、概率、递归、WORLD_INFO Regex 与预算行为，默认 scan depth 为 2、世界书预算为有效输入预算的 25%、递归关闭。历史修正与语义范围见[世界书阅读与编排修正](archive/world-book-reader-and-semantics-20260908.md)。
+
+角色前后世界书的编排区分三种情况。
+
+- `prompt_order` 有引用时使用其顺序和本轮开关。已有定义继续控制角色、深度和生成类型。仅有引用时按相对位置的系统消息处理。主动关闭、条件未通过或生成类型不匹配时，自动条目不参与该位置的注入。
+- 缺少引用时，仅为通过筛选且有正文的自动条目临时安排位置。前置和后置分别紧邻本轮相对排列的角色描述、性格和场景的首尾。缺少这些位置时放在示例或历史前，二者都没有时放在末尾。前置也可用现有后置位置作参照。此处保留 Player 的角色前后语义，区别于 ST 把缺失项追加到队尾的顺序。临时位置不执行未编排定义或其绑定，不进入编辑器、导出或存档的预设。技术详情记录 `world-info-fallback`，普通条目仍可裁剪。
+- 格式参照 [ST 1.18.0 的 formatWorldInfo](https://github.com/SillyTavern/SillyTavern/blob/8172dcd0ee672d3cd9a5e5f7af134f91a45cd2b8/public/scripts/openai.js#L780-L792)。`wi_format` 留空或全为空白时沿用处理后的世界书正文。非空格式缺少 `{0}` 时保留作者指定的格式输出，提示缺少占位符，并将格式输出与条目正文分开归因。模板主动输出空文本时记录原因。性格和场景的格式为空字符串时也沿用相应正文。
 
 `ConversationRecord.worldBookState.playerOverrides` 按书 id / 条目 id 保存玩家的 `mode` 和 `content`，与作者程序使用的 `activation`、`forcedBooks`、`editedContent` 分开。`ConversationWorldBookController` 只修改玩家覆盖，不改 `CharacterSnapshot` 或角色资产；恢复使用方式与恢复正文分别处理。读取展示和编排时合成覆盖，玩家明确选择的模式优先于作者启停，正文在 Native 原文选择后覆盖，避免原文范围失效或选文覆盖玩家文字。作者删除条目时回收对应玩家覆盖。旧作者书级 force 接口仍只绕过关键词和概率，不暴露为玩家“始终注入”。
 

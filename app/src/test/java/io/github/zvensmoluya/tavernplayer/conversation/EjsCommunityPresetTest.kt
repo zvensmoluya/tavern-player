@@ -9,6 +9,9 @@ import io.github.zvensmoluya.modelgateway.responses.toJson
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.PresetImportResult
 import io.github.zvensmoluya.tavernplayer.content.PresetImporter
+import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
+import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
+import io.github.zvensmoluya.tavernplayer.content.WorldBookPosition
 import io.github.zvensmoluya.tavernplayer.conversation.ejs.QuickJsEjsRuntime
 import java.io.File
 import java.security.MessageDigest
@@ -50,8 +53,15 @@ class EjsCommunityPresetTest {
                 val preset = original.copy(promptOrder = original.promptOrder.map { entry ->
                     if (entry.identifier in ids) entry.copy(enabled = true) else entry
                 })
+                val probes = listOf("lore-before-718", "lore-after-718", "personality-718", "scenario-718")
+                val card = CharacterAsset("card", "A", personality = probes[2], scenario = probes[3]).copy(
+                    worldBooks = listOf(WorldBookDefinition("book", entries = listOf(
+                        WorldBookEntryDefinition("before", constant = true, content = probes[0]),
+                        WorldBookEntryDefinition("after", constant = true, content = probes[1], position = WorldBookPosition.AFTER_CHARACTER),
+                    ))),
+                )
                 val input = NormalGenerationInput(
-                    CharacterAsset("card", "A").snapshot(), Persona("player", "U"),
+                    card.snapshot(), Persona("player", "U"),
                     listOf(ConversationMessage("a", MessageRole.ASSISTANT, "hello", "A"),
                         ConversationMessage("u", MessageRole.USER, "read", "U")), preset,
                 )
@@ -100,7 +110,11 @@ class EjsCommunityPresetTest {
                     val preview = listOfNotNull(mapped.preview.systemInstruction) + mapped.preview.messages.map { it.content }
                     assertTrue("$label $protocol", preview.none { "<%" in it } &&
                         outputs.all { output -> preview.any { output in it } })
-                    assertTrue("$label $protocol", "<%" !in mapped.body())
+                    val body = mapped.body()
+                    assertTrue("$label $protocol", "<%" !in body)
+                    for (probe in probes) {
+                        assertTrue("$label $protocol $probe", preview.any { probe in it } && probe in body)
+                    }
                     if (scenes.isNotEmpty()) {
                         val bodies = scenes.map { GenerationRequestMapper.map(connection(protocol), it).body() }
                         assertTrue("$label $protocol", bodies.all { "scene-probe-718" in it && "<%" !in it })

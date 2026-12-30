@@ -74,6 +74,7 @@ import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import io.github.zvensmoluya.tavernplayer.content.canRemove
 import io.github.zvensmoluya.tavernplayer.content.editableRegexes
+import io.github.zvensmoluya.tavernplayer.content.isStructural
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -1062,7 +1063,7 @@ private fun AdvancedPresetPage(
 ) {
     val definitions = preset.prompts.associateBy(PresetPromptDefinition::identifier)
     val structuralPrompts = preset.promptOrder.mapNotNull { entry ->
-        definitions[entry.identifier]?.takeIf { it.marker && !it.isSPresetMetadata }
+        definitions[entry.identifier]?.takeIf { it.isStructural && !it.isSPresetMetadata }
     }
     Scaffold(
         topBar = {
@@ -1145,6 +1146,9 @@ private fun ControlEditor(preset: PresetAsset, editable: Boolean, actions: Prese
         }
         TextArea("World info format", controls.worldInfoFormat, editable) { value ->
             actions.updateDraft { it.copy(controlSettings = it.controlSettings.copy(worldInfoFormat = value)) }
+        }
+        if (controls.worldInfoFormat.isNotBlank() && "{0}" !in controls.worldInfoFormat) {
+            StatusText("这个格式没有 {0}，会省略角色前后的世界书正文。请加入 {0} 或留空使用原文。")
         }
         TextArea("Scenario format", controls.scenarioFormat, editable) { value ->
             actions.updateDraft { it.copy(controlSettings = it.controlSettings.copy(scenarioFormat = value)) }
@@ -1275,7 +1279,7 @@ private fun PresetAsset.withGeneration(transform: PresetGenerationSettings.() ->
 
 internal fun PresetAsset.quickPromptDefinitions(): List<PresetPromptDefinition> {
     val definitions = prompts.associateBy(PresetPromptDefinition::identifier)
-    return promptOrder.mapNotNull { entry -> definitions[entry.identifier]?.takeUnless { it.marker || it.isSPresetMetadata } }
+    return promptOrder.mapNotNull { entry -> definitions[entry.identifier]?.takeUnless { it.isStructural || it.isSPresetMetadata } }
 }
 
 private fun String.quickSummary(): String = replace(Regex("\\s+"), " ")
