@@ -2,7 +2,6 @@ package io.github.zvensmoluya.tavernplayer.conversation
 
 import io.github.zvensmoluya.tavernplayer.content.CharacterDepthPrompt
 import io.github.zvensmoluya.tavernplayer.content.ContentRole
-import io.github.zvensmoluya.tavernplayer.content.NativeAdaptation
 import io.github.zvensmoluya.tavernplayer.content.PresetAsset
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationSettings
 import io.github.zvensmoluya.tavernplayer.content.PresetInjectionPosition
@@ -159,13 +158,6 @@ data class WorldBookEntryOverride(
 @Serializable
 data class ConversationStateSnapshot(
     val values: Map<String, JsonElement> = emptyMap(),
-) {
-    fun applying(patch: ConversationStatePatch): ConversationStateSnapshot =
-        if (patch.assignments.isEmpty()) this else copy(values = values + patch.assignments)
-}
-
-data class ConversationStatePatch(
-    val assignments: Map<String, JsonElement> = emptyMap(),
 )
 
 /** Opaque upstream state, bound to the exact engine bundle and card program that produced it. */
@@ -284,6 +276,15 @@ data class CompilationTraceEntry(
     val content: String? = null,
 )
 
+/** Ephemeral link from the expanded entry to the actual rows that carried it. */
+data class WorldBookEvidence(
+    val bookId: String,
+    val entryId: String,
+    val text: String,
+    val title: String,
+    val messageIndices: List<Int>,
+)
+
 @Serializable
 data class GenerationPlan(
     val messages: List<PreparedMessage>,
@@ -301,10 +302,10 @@ data class GenerationPlan(
     val activatedWorldBookEntries: List<String> = emptyList(),
     /** 基于最终请求正文核对的内容；null 表示旧记录没有这项证据。 */
     val worldBookInjections: Map<String, Map<String, WorldBookInjectionStatus>>? = null,
+    @Transient val worldBookEvidence: List<WorldBookEvidence> = emptyList(),
     val contextNotes: List<ContextPassage> = emptyList(),
     val sentPassages: List<ContextPassage> = emptyList(),
-    @Transient val nativeAdaptation: NativeAdaptation? = null,
-    /** Room retained the three detail lists for this variant. The in-memory lists are unloaded. */
+    /** Room retained the request details for this variant. The in-memory lists are unloaded. */
     @Transient val deferredPartsVariantId: String? = null,
     val stopStrings: List<String> = emptyList(),
     val tools: List<PresetToolDefinition> = emptyList(),
@@ -369,6 +370,17 @@ enum class PersistedMessageStatus { COMPLETE, STREAMING, PARTIAL, INTERRUPTED, C
 @Serializable
 enum class ReplyIssue { CONTEXT_LIMIT, OUTPUT_LIMIT, FILTERED, EARLY_END, MISSING_END, TIMEOUT, DISCONNECTED, SIZE_LIMIT, PROTOCOL, PROCESSING }
 
+/** Counts are service reports. A missing metric is distinct from a reported zero. */
+@Serializable
+data class GenerationUsage(
+    val inputTokens: Long? = null,
+    val outputTokens: Long? = null,
+    val totalTokens: Long? = null,
+    val cachedTokens: Long? = null,
+    val reasoningTokens: Long? = null,
+    val cacheWriteTokens: Long? = null,
+)
+
 @Serializable
 data class MessageVariant(
     val id: String,
@@ -385,6 +397,10 @@ data class MessageVariant(
     val totalTokens: Long? = null,
     val cachedTokens: Long? = null,
     val reasoningTokens: Long? = null,
+    val cacheWriteTokens: Long? = null,
+    val requestUsages: List<GenerationUsage> = emptyList(),
+    /** Older Anthropic records combined cache writes with reads and excluded both from input. */
+    val separateCacheCounts: Boolean = false,
     val generationPlan: GenerationPlan? = null,
     val edited: Boolean = false,
     val runtimeStateBefore: ConversationRuntimeState? = null,

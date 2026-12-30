@@ -6,12 +6,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 const val NATIVE_ADAPTATION_SCHEMA_VERSION: Int = 1
 
-/**
- * Player-owned native content captured with a Character snapshot.
- *
- * This is intentionally not a component tree or an action graph. Each collection belongs to one
- * concrete Tavern Player surface. A setup form owns a single initialization before its chat draft.
- */
+/** Retained wire data only. Existing browser snapshots may still reference MVU and EJS here. */
 @Serializable
 data class NativeAdaptation(
     val schemaVersion: Int = NATIVE_ADAPTATION_SCHEMA_VERSION,
@@ -340,17 +335,3 @@ data class NativeCompatibilityReport(
     val unsupportedBehaviors: List<String> = emptyList(),
     val warnings: List<String> = emptyList(),
 )
-
-@Serializable
-data class NativeAdaptationValidationIssue(
-    val path: String,
-    val code: String,
-    val message: String,
-)
-
-data class NativeAdaptationValidationResult(
-    val issues: List<NativeAdaptationValidationIssue>,
-) {
-    val valid: Boolean
-        get() = issues.isEmpty()
-}

@@ -38,11 +38,12 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
         inline fun <reified T : Any> value(value: T): String = encoded[value]
             ?: text(json.encodeToString(value)).also { encoded[value] = it }
     }
-    private fun text(id: String): String {
+    private fun text(id: String): String = bytes(id).decodeToString()
+    private fun bytes(id: String): ByteArray {
         // Bound each cursor row and decode UTF-8 only after joining complete byte sequences.
         fun slice(offset: Int) = requireNotNull(dao.blobSlice(id, offset, BLOB_READ_BYTES)) { "对话内容引用缺失" }
         val first = slice(0)
-        if (first.bytes.size == first.byteCount) return first.bytes.decodeToString()
+        if (first.bytes.size == first.byteCount) return first.bytes
 
         val bytes = ByteArray(first.byteCount)
         first.bytes.copyInto(bytes)
@@ -53,15 +54,20 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
             part.copyInto(bytes, destinationOffset = offset)
             offset += part.size
         }
-        return bytes.decodeToString()
+        return bytes
     }
     private inline fun <reified T> value(id: String): T = json.decodeFromString(text(id))
     private fun obj(value: String): JsonObject = json.parseToJsonElement(value).jsonObject
 
-    private inner class Reader {
+    private inner class Reader(private val verifyOriginal: Boolean = false) {
         private val texts = HashMap<String, String>()
         private val runtimes = HashMap<String, ConversationRuntimeState>()
-        fun text(id: String): String = texts.getOrPut(id) { this@RoomConversationStore.text(id) }
+        fun text(id: String): String = texts.getOrPut(id) {
+            if (!verifyOriginal) return@getOrPut this@RoomConversationStore.text(id)
+            val raw = bytes(id)
+            if ("v1:" + sha256(raw) != id) throw InvalidArchiveException()
+            raw.decodeToString(throwOnInvalidSequence = true)
+        }
         inline fun <reified T> value(id: String): T = json.decodeFromString(text(id))
         fun runtime(id: String): ConversationRuntimeState = runtimes.getOrPut(id) { value(id) }
     }
@@ -121,12 +127,12 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
         val header = json.decodeFromJsonElement<GenerationPlan>(JsonObject(obj(row.metadata) + mapOf(
             "messages" to JsonArray(emptyList()), "trace" to JsonArray(emptyList()), "diagnostics" to JsonArray(emptyList())
         ))).copy(runtimeState = reader.runtime(row.runtime))
-        if (plans == PlanRead.HEADER) return header.copy(deferredPartsVariantId = id)
+        if (plans == PlanRead.HEADER) return header.forDeferredRead(id)
         val parts = dao.planParts(id)
         val injections = parts.filter { it.kind == "injection" }.associate {
             it.position to reader.value<SPresetMessageInjection>(it.content)
         }
-        return header.copy(
+        val base = header.copy(
             tools = parts.firstOrNull { it.kind == "tools" }?.let { reader.value<List<PresetToolDefinition>>(it.content) }.orEmpty(),
             sentStructure = parts.firstOrNull { it.kind == "sent-structure" }?.let { reader.value<List<ContextPassage>>(it.content) }.orEmpty(),
             sentPassages = parts.filter { it.kind == "sent" }.map { ContextPassage(it.metadata, reader.text(it.content)) },
@@ -135,6 +141,16 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
                 JsonObject(obj(it.metadata) + ("content" to JsonPrimitive(reader.text(it.content))))).copy(injection = injections[it.position]) },
             trace = parts.filter { it.kind == "trace" }.map { reader.value(it.content) },
             diagnostics = parts.filter { it.kind == "diagnostic" }.map { reader.value(it.content) })
+        return GenerationArchive.read(base, parts, ::bytes)
+    }
+
+    /** Repack only request messages, trace and protocol details. Keep the header and unrelated parts verbatim. */
+    internal fun repackPlan(id: String): Boolean = transaction {
+        if (!dao.hasLegacyParts(id)) return@transaction false
+        val original = requireNotNull(readPlan(id, Reader(verifyOriginal = true)))
+        GenerationArchive.write(dao, id, original, null)
+        if (readPlan(id, Reader()) != original) throw InvalidArchiveException()
+        true
     }
 
     fun save(record: ConversationRecord, previous: ConversationRecord?, activity: Boolean = true,
@@ -269,34 +285,10 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
             if (previous != null && old?.tools?.isEmpty() != true) dao.deletePlanParts(id, "tools")
             if (plan.tools.isNotEmpty()) dao.put(PlanPartRow(id, "tools", 0, "{}", codec.value(plan.tools)))
         }
-        if (plan.sentStructure !== old?.sentStructure) {
-            if (previous != null && old?.sentStructure?.isEmpty() != true) dao.deletePlanParts(id, "sent-structure")
-            if (plan.sentStructure.isNotEmpty()) dao.put(PlanPartRow(id, "sent-structure", 0, "{}", codec.value(plan.sentStructure)))
-        }
-        if (plan.sentPassages !== old?.sentPassages) {
-            dao.deletePlanParts(id, "sent")
-            plan.sentPassages.forEachIndexed { index, passage ->
-                dao.put(PlanPartRow(id, "sent", index, passage.title, codec.text(passage.text)))
-            }
-        }
+        GenerationArchive.write(dao, id, plan, old)
         if (plan.contextNotes !== old?.contextNotes) {
             dao.deletePlanParts(id, "context-notes")
             if (plan.contextNotes.isNotEmpty()) dao.put(PlanPartRow(id, "context-notes", 0, "{}", codec.value(plan.contextNotes)))
-        }
-        if (plan.messages !== old?.messages) {
-            dao.deletePlanParts(id, "message")
-            if (previous != null) dao.deletePlanParts(id, "injection")
-            plan.messages.forEachIndexed { index, m ->
-                // Parameter and result JSON can exceed CursorWindow. Keep it in chunk-readable blobs.
-                m.injection?.let { dao.put(PlanPartRow(id, "injection", index, "{}", codec.value(it))) }
-                dao.put(PlanPartRow(id, "message", index,
-                    JsonObject(json.encodeToJsonElement(m.copy(content = "", injection = null)).jsonObject - "content").toString(),
-                    codec.text(m.content)))
-            }
-        }
-        if (plan.trace !== old?.trace) {
-            dao.deletePlanParts(id, "trace")
-            plan.trace.forEachIndexed { index, item -> dao.put(PlanPartRow(id, "trace", index, "{}", codec.value(item))) }
         }
         if (plan.diagnostics !== old?.diagnostics) {
             dao.deletePlanParts(id, "diagnostic")
@@ -328,7 +320,13 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
     override fun close() = database.close()
     companion object {
         private const val BLOB_READ_BYTES = 256 * 1024
-        fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        fun sha256(bytes: ByteArray): String = buildString(64) {
+            val digits = "0123456789abcdef"
+            for (byte in MessageDigest.getInstance("SHA-256").digest(bytes)) {
+                append(digits[(byte.toInt() ushr 4) and 15])
+                append(digits[byte.toInt() and 15])
+            }
+        }
     }
 }
 

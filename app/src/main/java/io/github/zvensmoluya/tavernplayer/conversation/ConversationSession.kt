@@ -7,6 +7,7 @@ import io.github.zvensmoluya.tavernplayer.conversation.mvu.MvuMessageResult
 import io.github.zvensmoluya.tavernplayer.conversation.mvu.MvuConversationRuntime
 import io.github.zvensmoluya.tavernplayer.conversation.ejs.QuickJsEjsRuntime
 import io.github.zvensmoluya.modelgateway.GatewayException
+import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.tavernplayer.connections.ConnectionRepository
 import io.github.zvensmoluya.tavernplayer.connections.CredentialStatus
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
@@ -89,6 +90,7 @@ data class GenerationTraceState(
     val providerPreview: ProviderRequestPreview? = null,
     val streamDiagnostics: List<String> = emptyList(),
     val usage: GenerationUsage? = null,
+    val requestUsages: List<GenerationUsage> = emptyList(),
     val finishReason: String? = null,
     val error: String? = null,
 )
@@ -203,7 +205,6 @@ class ConversationSession(
     private var generationJob: Job? = null
     private var persistenceJob: Job? = null
     private var persistenceDirty = false
-    private var completedMvuResult: MvuMessageResult? = null
     private val assistantBuffer = StringBuilder()
     private var rawAssistant: String
         get() = assistantBuffer.toString()
@@ -224,8 +225,6 @@ class ConversationSession(
     private var rawStateConfirmation: String? = null
     private class BufferedReasoning(val text: StringBuilder = StringBuilder(), var signature: String? = null)
     private val rawReasoning = mutableListOf<BufferedReasoning>()
-    private var pendingPlanRuntime: ConversationRuntimeState? = null
-    private var pendingAssistantRuntime: ConversationRuntimeState? = null
 
     init {
         if (presetRepository != null) scope.launch {
@@ -670,10 +669,9 @@ class ConversationSession(
         launchChatOperation(generates = shouldGenerate) {
             val childId = if (mode == MessageEditMode.BRANCH) idGenerator() else null
             val generationId = idGenerator()
-            val historyBefore = record.turns.take(turnIndex).map { it.selected.message }
-            val runtimeBefore = selected.runtimeStateBefore
-                ?: record.turns.getOrNull(turnIndex - 1)?.selected?.nativeHead()
-                ?: ConversationRuntimeState()
+            val prefix = record.turns.take(turnIndex)
+            val historyBefore = prefix.promptVariants().map { it.message }.toList()
+            val runtimeBefore = selected.runtimeStateBefore ?: prefix.promptCheckpoint()
             val modelId = connection?.selectedModel ?: selected.model.orEmpty()
             val editedVariant = when (turn.role) {
                 MessageRole.USER -> {
@@ -713,6 +711,8 @@ class ConversationSession(
                             outputTokens = null,
                             totalTokens = null,
                             cachedTokens = null,
+                            cacheWriteTokens = null,
+                            requestUsages = emptyList(),
                             reasoningTokens = null,
                             generationPlan = null,
                             edited = true,
@@ -781,6 +781,8 @@ class ConversationSession(
                             outputTokens = null,
                             totalTokens = null,
                             cachedTokens = null,
+                            cacheWriteTokens = null,
+                            requestUsages = emptyList(),
                             reasoningTokens = null,
                             generationPlan = null,
                             edited = true,
@@ -1095,9 +1097,9 @@ class ConversationSession(
         val text = StringBuilder()
         var issue: ReplyIssue? = ReplyIssue.MISSING_END
         currentCoroutineContext().ensureActive()
-        val prepared = BrowserConversation.withRuntime(record, plan.runtimeState)
+        // Establish a durable starting point without committing this attempt's macros or timers.
         withContext(NonCancellable) {
-            record = try { commit(prepared) }
+            record = try { commit(record) }
             catch (error: Exception) { throw BrowserPersistenceException(error) }
             syncRecord()
         }
@@ -1119,6 +1121,13 @@ class ConversationSession(
         } }
         currentCoroutineContext().ensureActive()
         require(issue == null) { issue?.label() ?: "辅助生成未完整结束" }
+        if (preset != null && text.isNotBlank()) {
+            withContext(NonCancellable) {
+                record = try { commit(BrowserConversation.withRuntime(record, plan.runtimeState)) }
+                catch (error: Exception) { throw BrowserPersistenceException(error) }
+                syncRecord()
+            }
+        }
         return text.toString()
     }
 
@@ -1235,24 +1244,21 @@ class ConversationSession(
         val requestRecord = if (appendAssistantTurn) record else record.copy(turns = record.turns.dropLast(1))
         // 只取对应玩家发言的提示。改写原稿单独交给编排，不进入历史和变量快照。
         val player = requestRecord.turns.lastOrNull()?.takeIf { it.role == MessageRole.USER }?.selected
-        // 网页自行创建的回复可能没有生成前检查点。改写时不能沿用原稿之后的状态。
-        val checkpoint = if (appendAssistantTurn) record.runtimeState else record.turns.last().selected.runtimeStateBefore
-            ?: rewrite?.let {
-                requestRecord.turns.asReversed().firstNotNullOfOrNull { it.selected.nativeHead() } ?: ConversationRuntimeState()
-            }
-        val runtimeBeforeGeneration = checkpoint ?: record.runtimeState
+        // Script-created replies can lack a before-state. Reuse the same visible prefix for
+        // macros, world books, EJS and tools, never the discarded candidate's current head.
+        val runtimeBeforeGeneration = if (appendAssistantTurn) record.runtimeState
+            else record.turns.last().selected.runtimeStateBefore ?: requestRecord.turns.promptCheckpoint()
         val generationType = if (appendAssistantTurn) "normal" else "regenerate"
         val history = requestRecord.promptMessages()
         mvuRuntime.validateCheckpoint(record.character, runtimeBeforeGeneration)
         val modelTokenLimits = connection.effectiveTokenLimits()
-        val priorRuntime = record.runtimeState
         val lastVisibleTurn = record.turns.lastOrNull()
         val generationInput = globalBooks.apply(NormalGenerationInput(
             character = record.character,
             worldBookState = record.worldBookState,
             persona = record.persona,
             history = history,
-            ejsSnapshot = requestRecord.ejsSnapshot(history, checkpoint, generationType),
+            ejsSnapshot = requestRecord.ejsSnapshot(history, runtimeBeforeGeneration, generationType),
             turnGuidance = player?.takeUnless { it.browserHidden }?.turnGuidance.orEmpty(),
             rewrite = rewrite,
             diceToolEnabled = record.diceToolEnabled,
@@ -1320,10 +1326,11 @@ class ConversationSession(
             presetContentSha256 = finalPlan.presetContentSha256,
             adapterId = adapterId,
             model = connection.selectedModel,
-            generationPlan = finalPlan,
+            generationPlan = finalPlan.requestSnapshot(),
+            separateCacheCounts = connection.protocol == ModelProtocol.ANTHROPIC_MESSAGES,
             runtimeStateBefore = runtimeBeforeGeneration,
             projectionRuntimeStateBefore = finalPlan.runtimeState,
-            runtimeStateAfter = finalPlan.runtimeState,
+            runtimeStateAfter = runtimeBeforeGeneration,
         )
         record = if (appendAssistantTurn) {
             record.copy(
@@ -1338,12 +1345,9 @@ class ConversationSession(
                 ),
             )
         }
-        completedMvuResult = null
         rawAssistant = ""
         rawStateConfirmation = null
         rawReasoning.clear()
-        pendingPlanRuntime = finalPlan.runtimeState
-        pendingAssistantRuntime = null
         displayCache[assistantMessage.id] = ""
         displayReasoningCache[assistantMessage.id] = emptyList()
         syncRecord(
@@ -1351,59 +1355,57 @@ class ConversationSession(
             retryAvailable = false,
             message = null,
             trace = GenerationTraceState(
-                plan = finalPlan,
+                plan = variant.generationPlan,
                 replyMessageId = assistantMessage.id,
                 compileDiagnostics = finalPlan.diagnostics,
                 compileTrace = finalPlan.trace,
             ),
         )
+        val priorSelection = if (appendAssistantTurn) null else lastVisibleTurn?.selectedVariantIndex
         val activeJournal = StreamJournal(generationId, variant.id)
         try {
             withContext(NonCancellable) {
                 persistNow()
                 conversationRepository?.startStream(generationId, record, variant.id,
-                    StreamContext(generationId, preset, connection.selectedModel, evaluationInstant.toString(), evaluationZoneId.id))
+                    StreamContext(generationId, preset, connection.selectedModel, evaluationInstant.toString(), evaluationZoneId.id,
+                        priorSelection = priorSelection))
                 journal = activeJournal
             }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            record = recoverConversation(record, emptyList(), compiler)
+            removeVariant(variant.id, priorSelection)
             pendingCommit = record to null
             reportStorageFailure(error)
             throw error
         }
         streamFinishReason = null
         lastPreviewAt = 0
-        val priorSelection = if (appendAssistantTurn) null else lastVisibleTurn?.selectedVariantIndex
         suspend fun finish(cancelled: Boolean? = null, error: Exception? = null) {
             previewJob?.cancelAndJoin()
             previewJob = null
             persistNow() // Preserve raw input before executing terminal projection or MVU.
             deferPublication = true
-            completedMvuResult = null
             val issue = replyIssue(streamFinishReason, error)
             val success = cancelled == null && issue == null
             val changes = tools.proposal?.takeIf { success }
-            reprojectAssistantOutput(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId,
+            val output = reprojectAssistantOutput(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId,
                 changes?.runtimeState, incomplete = !success)
             val silent = success && tools.stealthCompleted && record.findVariant(variant.id)?.message?.content.isNullOrBlank()
             if (silent) {
                 // No assistant text or tool invocation belongs in the transcript. Attach
                 // local edits to the remaining head so reopening cannot replay the action.
-                pendingPlanRuntime = null
-                pendingAssistantRuntime = null
                 removeVariant(variant.id, priorSelection)
                 if (changes != null) {
                     val kept = if (priorSelection == null) emptyList() else listOf(record.turns.last())
                     record = BrowserConversation.withRuntime(record.copy(turns = changes.turns + kept,
                         character = changes.character, worldBookState = changes.worldBookState), changes.runtimeState)
-                } else record = record.copy(runtimeState = priorRuntime)
+                }
                 updateTrace { copy(replyMessageId = null) }
             } else if (success) {
-                completedMvuResult = applyMvuUpdate(rawAssistant, pendingAssistantRuntime ?: record.runtimeState)
-                if (completedMvuResult != null) reprojectAssistantOutput(variant.id, generationId, connection, preset,
-                    evaluationInstant, evaluationZoneId, changes?.runtimeState)
-                finishIfStreamEnded(variant.id, priorSelection)
+                val mvu = if (rawAssistant.isNotBlank()) applyMvuUpdate(rawAssistant, output) else null
+                val runtime = if (mvu == null) output else reprojectAssistantOutput(variant.id, generationId, connection,
+                    preset, evaluationInstant, evaluationZoneId, changes?.runtimeState, mvu = mvu)
+                finishIfStreamEnded(variant.id, priorSelection, runtime)
                 updateVariant(variant.id) { it.copy(finishReason = streamFinishReason) }
                 if (changes != null && record.findVariant(variant.id)?.status == PersistedMessageStatus.COMPLETE) {
                     check(changes.id == record.id && record.turns.last().selected.id == variant.id)
@@ -1411,9 +1413,6 @@ class ConversationSession(
                         worldBookState = changes.worldBookState)
                 }
             } else finishFailure(variant.id, cancelled == true, issue, error, priorSelection)
-            if (!silent && priorSelection != null && record.findVariant(variant.id) == null) {
-                record = record.copy(runtimeState = priorRuntime)
-            }
             record = commit(record, finishStream = generationId)
             replyResult = when (record.findVariant(variant.id)?.status) {
                 PersistedMessageStatus.COMPLETE -> ReplyResult.COMPLETE
@@ -1426,17 +1425,17 @@ class ConversationSession(
         }
         try {
             currentCoroutineContext().ensureActive()
-            var mappedRequest: ProviderRequestPreview? = null
+            var mappedRequest: MappedContext? = null
+            var originalRows = compiled.messages
             suspend fun saveRequest(call: NativeToolCallRecord? = null, continuation: PreparedMessage? = null) {
                 val preview = mappedRequest
                 mappedRequest = null
                 val planBefore = checkNotNull(record.findVariant(variant.id)?.generationPlan)
-                val updatedPlan = planBefore.copy(
-                    sentPassages = preview?.captureText(finalPlan) ?: planBefore.sentPassages,
-                    sentStructure = preview?.captureStructure() ?: planBefore.sentStructure,
-                    sentReasoning = preview?.reasoning ?: planBefore.sentReasoning,
-                    nativeToolCall = call,
-                ).withContinuationDetails(continuation)
+                val confirmed = if (preview == null) planBefore else withContext(projectionDispatcher) {
+                    preview.snapshot(confirmed = true)
+                }
+                val updatedPlan = confirmed.copy(nativeToolCall = call ?: planBefore.nativeToolCall)
+                    .withContinuationDetails(continuation)
                 updateVariant(variant.id) { it.copy(generationPlan = updatedPlan) }
                 // Stream previews omit plans. Never start the next request before the result is durable.
                 record = commit(record)
@@ -1466,8 +1465,15 @@ class ConversationSession(
                 ?: reply.preprocessSPresetOutput(preset.sPreset.outputPreprocessing, connection.spresetSource(), connection.selectedModel)
             output.collect { event ->
                 if (event is GenerationEvent.ToolCalls) throw GatewayException.Protocol("收到未启用转正文的工具调用，未执行")
-                if (event is GenerationEvent.RequestPrepared) mappedRequest = event.preview
-                else if (event !is GenerationEvent.Diagnostic && mappedRequest != null) saveRequest()
+                if (event is GenerationEvent.RequestPrepared) {
+                    val pending = withContext(projectionDispatcher) {
+                        val mapping = MappedContext(finalPlan, event.preview, originalRows)
+                        originalRows = emptyList()
+                        mappedRequest = mapping
+                        mapping.snapshot(confirmed = false)
+                    }
+                    updateTrace { copy(plan = pending) }
+                } else if (event !is GenerationEvent.Diagnostic && mappedRequest != null) saveRequest()
                 activeJournal.receive(event)
                 applyEvent(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId, event)
                 schedulePersist()
@@ -1498,8 +1504,6 @@ class ConversationSession(
             assistantBuffer.setLength(0)
             rawReasoning.clear()
             rawStateConfirmation = null
-            completedMvuResult = null
-            pendingAssistantRuntime = null
             if (storageFailure == null) {
                 scope.launch {
                     delay(1000)
@@ -1523,7 +1527,6 @@ class ConversationSession(
         evaluationZoneId: ZoneId,
         event: GenerationEvent,
     ) {
-        commitPreparedRuntime()
         when (event) {
             is GenerationEvent.RequestPrepared -> updateTrace { copy(providerPreview = event.preview) }
             is GenerationEvent.ToolCalls, is GenerationEvent.ToolArgumentDelta ->
@@ -1570,8 +1573,10 @@ class ConversationSession(
             GenerationEvent.ReasoningFinished -> Unit
             is GenerationEvent.Usage -> {
                 updateVariant(variantId) { it.copy(inputTokens = event.value.inputTokens, outputTokens = event.value.outputTokens,
-                    totalTokens = event.value.totalTokens, cachedTokens = event.value.cachedTokens, reasoningTokens = event.value.reasoningTokens) }
-                updateTrace { copy(usage = event.value) }
+                    totalTokens = event.value.totalTokens, cachedTokens = event.value.cachedTokens,
+                    cacheWriteTokens = event.value.cacheWriteTokens, reasoningTokens = event.value.reasoningTokens,
+                    requestUsages = event.requests) }
+                updateTrace { copy(usage = event.value, requestUsages = event.requests) }
             }
             is GenerationEvent.AssistantStateConfirmed -> {
                 rawStateConfirmation = event.envelope
@@ -1625,13 +1630,6 @@ class ConversationSession(
         return result.messages.single()
     }
 
-    private suspend fun commitPreparedRuntime() {
-        val runtime = pendingPlanRuntime ?: return
-        pendingPlanRuntime = null
-        record = commit(record.copy(runtimeState = runtime))
-        syncRecord()
-    }
-
     private suspend fun reprojectAssistantOutput(
         variantId: String,
         generationId: String,
@@ -1641,7 +1639,8 @@ class ConversationSession(
         evaluationZoneId: ZoneId,
         toolRuntime: ConversationRuntimeState? = null,
         incomplete: Boolean = false,
-    ) {
+        mvu: MvuMessageResult? = null,
+    ): ConversationRuntimeState {
         val source = rawAssistant
         val blocks = rawReasoning.map { ReasoningBlock(it.text.toString(), it.signature) }
         val confirmation = rawStateConfirmation
@@ -1650,7 +1649,7 @@ class ConversationSession(
         val projectionRuntime = toolRuntime ?: record.findVariant(variantId)?.projectionRuntimeStateBefore ?: record.runtimeState
         val projection = withContext(projectionDispatcher) {
             compiler.projectAssistantOutput(
-                rawText = completedMvuResult?.processedText ?: source,
+                rawText = mvu?.processedText ?: source,
                 rawReasoning = blocks.map { it.text },
                 character = snapshot.promptCharacter,
                 persona = snapshot.persona,
@@ -1665,13 +1664,6 @@ class ConversationSession(
                 incomplete = incomplete,
             )
         }
-        val projectedRuntime = projection.runtimeState
-        // Display reprojection (including cleanup after Finished) must preserve the committed MVU checkpoint.
-        val finalRuntime = completedMvuResult?.applyTo(projectedRuntime)
-            ?: projectedRuntime.takeIf { toolRuntime != null }
-            ?: projectedRuntime.copy(mvuState = record.findVariant(variantId)?.runtimeStateAfter?.mvuState
-                ?: projectedRuntime.mvuState)
-        pendingAssistantRuntime = finalRuntime
         val messageId = record.findVariant(variantId)?.message?.id
         if (messageId != null) {
             displayCache[messageId] = projection.displayText
@@ -1695,7 +1687,6 @@ class ConversationSession(
                     reasoning = reasoning,
                 ),
                 generationPlan = plan,
-                runtimeStateAfter = finalRuntime,
             )
         }
         if (projection.diagnostics.isNotEmpty()) {
@@ -1706,22 +1697,22 @@ class ConversationSession(
                 )
             }
         }
+        // A preview may be saved with a tool result. Only a complete reply may commit its output state.
+        return mvu?.applyTo(projection.runtimeState) ?: projection.runtimeState
     }
 
-    private fun finishIfStreamEnded(variantId: String, priorSelection: Int?) {
-        pendingPlanRuntime = null
+    private fun finishIfStreamEnded(variantId: String, priorSelection: Int?, runtime: ConversationRuntimeState) {
         val variant = record.findVariant(variantId) ?: return
         if (variant.message.content.isBlank()) {
-            variant.generationPlan?.runtimeState?.let { promptRuntime ->
-                record = record.copy(runtimeState = promptRuntime)
+            if (variant.generationPlan?.nativeToolCall != null) {
+                finishFailure(variantId, false, ReplyIssue.PROCESSING, null, priorSelection)
+                return
             }
-            pendingAssistantRuntime = null
             removeVariant(variantId, priorSelection)
-            _uiState.update { it.copy(retryAvailable = true, message = "模型没有返回正文") }
-            updateTrace { copy(error = "模型没有返回正文", replyMessageId = replyMessageId.takeIf { priorSelection != null }) }
+            _uiState.update { it.copy(retryAvailable = priorSelection == null, message = "模型没有返回正文") }
+            updateTrace { copy(error = "模型没有返回正文", replyMessageId = null) }
         } else {
-            pendingAssistantRuntime?.let { runtime -> record = record.copy(runtimeState = runtime) }
-            pendingAssistantRuntime = null
+            record = record.copy(runtimeState = runtime)
             updateVariant(variantId) {
                 if (it.status == PersistedMessageStatus.STREAMING) {
                     it.copy(status = PersistedMessageStatus.COMPLETE, runtimeStateAfter = record.runtimeState)
@@ -1734,14 +1725,12 @@ class ConversationSession(
     }
 
     private fun finishFailure(variantId: String, cancelled: Boolean, issue: ReplyIssue?, error: Exception?, priorSelection: Int?) {
-        pendingPlanRuntime = null
-        pendingAssistantRuntime = null
-        val variant = record.findVariant(variantId)
-        val hasPartial = variant?.message?.let { message ->
-            message.content.isNotBlank() || message.sourceText.isNotBlank() ||
-                (cancelled && message.reasoning.any { it.text.isNotBlank() })
-        } == true
+        val variant = record.findVariant(variantId) ?: return
+        val hasPartial = variant.hasRetainedOutput(keepReasoning = cancelled)
         if (hasPartial) {
+            // A retained fragment consumes this turn's prompt. Incomplete output macros,
+            // MVU and staged tool edits never become the new checkpoint.
+            record = record.copy(runtimeState = variant.projectionRuntimeStateBefore ?: record.runtimeState)
             updateVariant(variantId) {
                 it.copy(
                     status = if (cancelled) PersistedMessageStatus.CANCELLED else PersistedMessageStatus.PARTIAL,
@@ -1916,8 +1905,6 @@ class ConversationSession(
                     generationId = "${snapshot.id}-display",
                     modelId = modelId,
                     depth = messages.lastIndex - index,
-                    sourceText = message.sourceText,
-                    openingSourceIndex = snapshot.turns[index].selected.openingSourceIndex,
                     messageVariables = messageVariables,
                     incomplete = snapshot.turns[index].selected.status != PersistedMessageStatus.COMPLETE,
                 ) as TextExpansionResult.Success
@@ -2049,7 +2036,10 @@ class ConversationSession(
                     journal = null
                 }
                 conversationRepository?.saveDraft(record)
-                syncRecord(message = "对话已保存")
+                // Terminal saves already decided whether a retry is appropriate (including stealth tools).
+                val retry = if (pending?.second != null) _uiState.value.retryAvailable
+                    else record.turns.lastOrNull()?.role == MessageRole.USER
+                syncRecord(message = "对话已保存", retryAvailable = retry)
             } catch (error: Exception) {
                 storageFailure = error
                 _uiState.update { it.copy(storageFailed = true, message = "保存仍未完成，请重试") }
@@ -2229,7 +2219,7 @@ private fun ConversationRecord.toUiState(
                         ?: variant.generationPlan?.presetContentSha256.orEmpty(),
                     adapterId = adapterId,
                     model = model,
-                    usage = GenerationUsage(variant.inputTokens, variant.outputTokens, variant.totalTokens, variant.cachedTokens, variant.reasoningTokens),
+                    usage = variant.recordedUsage(),
                     finishReason = variant.finishReason,
                 )
             } else null,
@@ -2282,7 +2272,8 @@ private fun ConversationRecord.persistedTrace(): GenerationTraceState? {
         replyMessageId = variant.message.id,
         compileDiagnostics = plan.diagnostics,
         compileTrace = plan.trace,
-        usage = GenerationUsage(variant.inputTokens, variant.outputTokens, variant.totalTokens, variant.cachedTokens, variant.reasoningTokens),
+        usage = variant.recordedUsage(),
+        requestUsages = variant.requestUsages,
         finishReason = variant.finishReason,
         error = variant.replyIssue?.label(),
     )
@@ -2295,6 +2286,17 @@ private fun PersistedMessageStatus.toUiStatus(): ChatMessageStatus = when (this)
     PersistedMessageStatus.INTERRUPTED -> ChatMessageStatus.INTERRUPTED
     PersistedMessageStatus.CANCELLED -> ChatMessageStatus.CANCELLED
     PersistedMessageStatus.ERROR -> ChatMessageStatus.ERROR
+}
+
+internal fun MessageVariant.recordedUsage(): GenerationUsage {
+    if (adapterId == ModelProtocol.ANTHROPIC_MESSAGES.name && !separateCacheCounts) {
+        // A historical combined cache count contributes to input but cannot establish a hit.
+        // Old tool continuations summed even partly reported requests, so the totals are unknown.
+        if (generationPlan?.nativeToolCall?.followUpConfirmed == true) return GenerationUsage()
+        val input = inputTokens?.plus(cachedTokens ?: 0L)
+        return GenerationUsage(input, outputTokens, input?.let { outputTokens?.plus(it) })
+    }
+    return GenerationUsage(inputTokens, outputTokens, totalTokens, cachedTokens, reasoningTokens, cacheWriteTokens)
 }
 
 private fun Long.toIntSafe(): Int? = takeIf { it in 1..Int.MAX_VALUE }?.toInt()
@@ -2325,4 +2327,11 @@ private val EMPTY_CHARACTER = io.github.zvensmoluya.tavernplayer.content.Charact
     name = "",
 ).snapshot()
 
-internal fun ConversationRecord.promptMessages(): List<ConversationMessage> = turns.map { it.selected }.filterNot { it.browserHidden }.map { it.message }
+internal fun List<ConversationTurn>.promptVariants(): Sequence<MessageVariant> = asSequence().map { it.selected }.filterNot {
+    it.browserHidden || (it.generationPlan?.nativeToolCall != null && it.message.content.isBlank())
+}
+
+internal fun List<ConversationTurn>.promptCheckpoint(): ConversationRuntimeState =
+    asReversed().promptVariants().firstNotNullOfOrNull { it.nativeHead() } ?: ConversationRuntimeState()
+
+internal fun ConversationRecord.promptMessages(): List<ConversationMessage> = turns.promptVariants().map { it.message }.toList()

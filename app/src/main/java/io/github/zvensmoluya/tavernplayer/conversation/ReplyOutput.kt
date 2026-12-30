@@ -54,12 +54,10 @@ private val readContext = PresetToolDefinition("read_context",
     })
 
 private fun wrapContext(messages: List<PreparedMessage>): List<PreparedMessage> {
-    // Keep player-owned state and its reply contract at the Responses instructions level.
-    val (instructions, dialogue) = messages.partition { it.isPlayerInstruction() }
     val origin = PromptOrigin(OUTPUT_STAGE, emptyList())
     val callId = "call_player_context"
-    val payload = buildJsonObject { put("messages", SPresetMessages.encode(dialogue)) }
-    return instructions + listOf(
+    val payload = buildJsonObject { put("messages", SPresetMessages.encode(messages)) }
+    return listOf(
         PreparedMessage(MessageRole.USER,
             "Continue the conversation returned by read_context. Respect message roles and the requested language " +
                 "and format. Submit the next assistant reply using submit_response.", origin),
@@ -76,9 +74,15 @@ internal val PreparedMessage.isClientContextCall: Boolean
 
 /** Keep the actual tool payload searchable in the normal context reader, without parsing model output. */
 internal fun PreparedMessage.readContextPassages(): List<ContextPassage> {
-    if (origin.stage != OUTPUT_STAGE) return emptyList()
+    if (!isClientContextCall) return emptyList()
     val result = injection?.toolResults?.singleOrNull() ?: return emptyList()
-    val payload = result.content as? JsonObject ?: return emptyList()
+    val payload = when (val content = result.content) {
+        is JsonObject -> content
+        is JsonPrimitive if origin.stage == FloorInterceptor.STAGE ->
+            try { Json.parseToJsonElement(content.content) as? JsonObject }
+            catch (_: IllegalArgumentException) { null }
+        else -> null
+    } ?: return emptyList()
     return (payload["messages"] as? JsonArray).orEmpty().map { row ->
         val title = when (row.jsonObject.getValue("role").jsonPrimitive.content) {
             "system" -> "系统指令"
@@ -88,6 +92,3 @@ internal fun PreparedMessage.readContextPassages(): List<ContextPassage> {
         ContextPassage("工具读取 · $title", row.jsonObject.getValue("content").jsonPrimitive.content)
     }
 }
-
-internal fun PreparedMessage.isPlayerInstruction() = role == MessageRole.SYSTEM &&
-    (origin.stage == "conversation-state" || origin.stage == "assistant-state-contract")

@@ -128,12 +128,9 @@ class PlaymateGenerator(
         }
         currentCoroutineContext().ensureActive()
         // Keep the request available even when an output rule hides the whole reply.
-        val sent = mapped?.takeIf { raw.isNotEmpty() || end != null || usage != null }
+        val confirmed = raw.isNotEmpty() || end != null || usage != null
         onTrace(GenerationTraceState(
-            plan = if (sent == null) plan else plan.copy(
-                sentPassages = sent.captureText(plan), sentStructure = sent.captureStructure(),
-                sentReasoning = sent.reasoning,
-            ),
+            plan = plan.requestSnapshot(mapped, confirmed),
             compileDiagnostics = plan.diagnostics, compileTrace = plan.trace,
             providerPreview = mapped, usage = usage, finishReason = end,
         ))

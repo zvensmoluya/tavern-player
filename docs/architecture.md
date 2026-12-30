@@ -135,15 +135,17 @@ Character Regex 与世界书关键词复用有界 Pattern 缓存，以实际展�
 `GenerationPlanner` 是发送编排边界，当前由 `PromptCompiler` 实现。一次 generation transaction 依序处理：
 
 1. USER_INPUT storage Regex 与 Macro；
-2. prompt-side 历史投影；
+2. 选中可见候选，投影本轮历史。编辑和重做也使用可见前缀，网页消息管理保留原楼层编号。
 3. 从选中候选和聊天检查点生成 EJS 快照，处理初始变量、世界书条件与预处理、生成前钩子，再执行世界书扫描、分组、概率、正文 Macro、Regex、模板求值与递归。
 4. examples、角色 / Preset overrides、模板、generation trigger、names behavior、system squash、depth prompt 和各 placement 注入；
-5. Player 固定的 Conversation State system projection、assistant prefill、消息合并和预设脚本处理。
-6. 映射为所选协议的请求并直接提交，接收服务报告的用量及结束原因。
+5. MVU 检查点、回复开头、消息合并和预设脚本处理。核对完整变量来源，保留必要的更新提醒。
+6. 预设面板、正文封装和协议映射完成后核对条目来源。收到模型响应后再确认发送，记录服务报告的用量及结束原因。
 
 深度、顺序和角色相同的提示按原顺序合并，相邻系统消息也可按预设合并。合并时保留来源及正文偏移，供「上下文」核对本轮内容。
 
-Macro 采用固定 ST 1.18.0（commit `8172dcd0ee672d3cd9a5e5f7af134f91a45cd2b8`）行为基线的新 Macro Engine 子集。local variables 的变更、稳定随机数和 World Book timed state 都属于求值事务：编排预览不会重复提交；请求成功准备后才提交 prompt runtime，完整回复的 AI_OUTPUT 投影在结束时提交。
+Macro 采用固定 ST 1.18.0（commit `8172dcd0ee672d3cd9a5e5f7af134f91a45cd2b8`）行为基线的新 Macro Engine 子集。本轮的宏变量、随机序列与世界书计时状态在同一次求值中计算。历史提示投影的变量改动可供当轮读取，单独回放旧消息不会再次写回存档。EJS 求值重入按本轮和 firstIncludedMessageId 复用历史投影，不跨轮缓存。预览、请求刚准备好或失败后未保留输出时都不推进状态。保留片段时只推进编排检查点，完整回复结束才提交回复投影与 MVU。重新生成和改写先去掉旧回复。缺少生成前检查点时，主编排与 EJS 取同一个可见前缀的最新检查点。
+
+浏览器会话读取 MVU 的 stat_data。角色世界书的原文宏完整展开了根对象、没有滤去私有字段、且编排后能核对唯一来源和完整内容时，Player 只留固定的更新提醒。作者写的多个位置原样保留。局部字段、空输出、关闭的条目、模板或脚本改写后无法核对的来源，继续由 Player 提供整份检查点。没有改变角色前后、按深度和历史顺序。旧 Native 的表单、生成适配器、状态投影、记忆分析和操作执行器已移除。保留旧快照序列化字段、操作记录读取、候选检查点，以及网页程序仍使用的 MVU 与 EJS 数据。
 
 Regex 来源顺序为 Preset 后 Character。canonical storage、Provider prompt 和安全 display 是不同投影；Provider 原始 reasoning / signature 不被破坏，当前 Preset 只控制其展示投影。斜杠字面量允许 flags 后有空白，裸正则的首尾空格参与匹配。开头的 JavaScript 正向后向断言会改写为保留前缀的等价前向匹配，编号捕获组与 `{{match}}` 仍按原规则求值，以避开 Android 可变长度 lookbehind 的性能陷阱。不支持的 JS 正则语义会跳过并报告，生产执行使用共享有界 worker 和 250 ms 单规则熔断；测试可以注入确定性执行策略。
 
@@ -168,21 +170,20 @@ World Book 的 sticky / cooldown 状态以 `bookId:entryId` 保存；delay 根�
 
 ## Token 与 Provider
 
-导入期 Native 编译直接提交完整源码，单独处理回复长度。连接的模型输出上限存在时直接使用；未知时省略协议可选的输出限制。Anthropic 的 `max_tokens` 必填，缺少模型声明时使用 65,536 回退值。真实上下文容量由 Provider 判定；本地来源、格式及运行资源校验仍然执行。
-
 聊天、改写、玩伴、网页辅助生成与工具续写均直接提交编排结果。世界书原始 `token_budget`、`ignore_budget` 字段保留用于格式往返，不参与筛选。超长历史可能增加输入费用。Player 不按估算删除历史、示例或设定，也不单独请求计数端点。服务拒绝或提前结束时，明确的上下文超限与回复达到输出上限分别提示。脚本资源限制、协议校验、授权和响应大小限制保留。
 
 - 预设及当前模型声明的 context 取已知值中的较小者，供 `maxContext`、`maxPrompt` 读取。未声明时返回空值。`maxResponse` 反映本轮输出上限，`maxPrompt` 仍返回扣除该值后的非负余量。宏返回值不用于拦截请求。
 - 单次回复上限取预设和已声明模型输出上限的较小者，不受 context 数值影响。预设脚本可继续缩小该参数。协议允许时遵守预设关闭输出上限的选择。用量只记录服务实际报告的字段。
+- 缓存读取和缓存写入分列。Anthropic 的输入量包括普通输入、缓存创建和缓存读取，总量再加输出。其余协议沿用服务报告的输入量。工具续写分别记录两次用量，只有两次均报告的维度可以累计。旧记录无法拆分的缓存数据不显示为读取命中。
 - 连接存储在原有 JSON 结构中增加可选的 `commonModels`，按添加顺序保存模型 ID。旧连接读取时自动纳入 `selectedModel`。一次切换同时更新该连接的 `selectedModel` 和全局 `recentConnectionId`，聊天与管理页共用同一选择。移出常用保留按模型 ID 设置的服务商和 token 上限。请求开始时捕获连接，生成状态沿用该次请求的模型目录名，缺失时用模型 ID。
 
 `ModelGateway` 保留五个协议原生客户端：OpenAI Responses、OpenAI Chat Completions、Anthropic Messages、Gemini Interactions 和 Gemini GenerateContent。不同协议拥有各自的强类型请求与流式事件，不通过伪通用 OpenAI 请求模型抹平差异，也不依赖 Provider hosted state。
 
-app mapper 先拔除 Preset 中已关闭的 generation settings，再在 adapter 边界做能力映射：Responses 使用 output / temperature / top-p / reasoning / verbosity；Chat Completions 另含 penalties、seed 和 name；Anthropic 映射 sampler、manual / adaptive thinking 与可用 prefill；Gemini Interactions 只映射 output、seed 和 thinking level；GenerateContent 映射 sampler、seed、penalties 与 thinking config。Anthropic 的 `max_tokens` 是协议必填，Preset 关闭 output limit 时使用本轮有效回复上限并记录诊断。OpenAI-compatible 协议可以原生表达的显式 reasoning / verbosity 会乐观转发，不再依赖模型名称白名单；“已应用”表示已经编码进请求，最终是否接受由 Provider 响应确认。Responses 遇到 Player 固定状态回写契约时，把当前 Conversation State 投影与该契约编码为顶层 `instructions`，其他卡片 / World Book / Preset system 消息保留时序并降为 `developer`，确保不可信内容不能改写 Player-owned 当前事实或放宽执行协议。协议本身无法表达或明确需要模型特定形态的参数仍会省略并进入 `ProviderRequestPreview` 和流式诊断。所有请求强制流式、单候选和无 hosted continuation state。
+app mapper 先拔除 Preset 中已关闭的 generation settings，再在 adapter 边界做能力映射：Responses 使用 output / temperature / top-p / reasoning / verbosity；Chat Completions 另含 penalties、seed 和 name；Anthropic 映射 sampler、manual / adaptive thinking 与可用 prefill；Gemini Interactions 只映射 output、seed 和 thinking level；GenerateContent 映射 sampler、seed、penalties 与 thinking config。Anthropic 的 `max_tokens` 是协议必填，Preset 关闭 output limit 时使用本轮有效回复上限并记录诊断。OpenAI-compatible 协议可以原生表达的显式 reasoning / verbosity 会乐观转发，不再依赖模型名称白名单；“已应用”表示已经编码进请求，最终是否接受由 Provider 响应确认。Responses 把开头连续的 system 消息合并到顶层 `instructions`，其余消息按原角色与顺序进入 `input`。协议本身无法表达或明确需要模型特定形态的参数仍会省略并进入 `ProviderRequestPreview` 和流式诊断。所有请求强制流式、单候选和无 hosted continuation state。
 
 ## Android 仓库与界面
 
-角色详情提供独立“角色资源”入口。`CharacterImageDiscovery` 只提取原卡中的静态图片引用；`CharacterImageRepository` 在用户点击准备后，通过独立 HTTP 客户端下载并校验，保存到 `filesDir/tavern/characters/{id}/resources/images`，按内容哈希在角色内去重。页面仅从本地文件预览，下载完成项跨进程复用，不进入相册，也不自动淘汰。普通导入仍不抓取远程资源；该入口不调用模型、不修改原卡或 Native 编译协议。支持范围和限制见[角色图片资源](archive/character-image-resources-20260909.md)。
+角色详情提供独立“角色资源”入口。`CharacterImageDiscovery` 只提取原卡中的静态图片引用；`CharacterImageRepository` 在用户点击准备后，通过独立 HTTP 客户端下载并校验，保存到 `filesDir/tavern/characters/{id}/resources/images`，按内容哈希在角色内去重。页面仅从本地文件预览，下载完成项跨进程复用，不进入相册，也不自动淘汰。普通导入仍不抓取远程资源；该入口不调用模型，也不修改原卡。支持范围和限制见[角色图片资源](archive/character-image-resources-20260909.md)。
 
 角色详情和对话共用 `WorldBookReaderScreen`，`WorldBookReaderComponents` 提供本模块的纸面阅读样式、目录摘录、翻页栏和使用方式面板，无搜索或书级控制。`display_index` 存在时沿用作者展示顺序，否则按原数组顺序。多书只标明内容来源；目录对模板显示占位提示，正文以可选择的原始文字分块呈现。详情的上一项、下一项沿目录顺序导航；使用方式常驻底部，选项和恢复操作按需展开，正文编辑从右上角进入独立页面。角色详情只读；对话详情另显示最近生成的注入结果。编辑草稿、选中内容及列表位置可恢复。对话内使用全屏窗口保留下层 WebView，阅读不会销毁作者运行环境；生成中可读和翻页，调整锁定。
 
@@ -198,9 +199,9 @@ app mapper 先拔除 Preset 中已关闭的 generation settings，再在 adapter
 
 `PersonaRepository` 原子保存一份全局默认 Persona。「我的」中的身份编辑器允许修改 name、description 与可选头像；创建 Conversation 时捕获当前值，之后修改默认身份不会改写已有 Conversation。当前没有身份列表、选择器或 Character 绑定。
 
-`ConversationRepository` 通过 `RoomConversationStore` 保存 Character Snapshot、Persona、turn/variants、运行检查点、世界书意图和生成诊断，不保存 Conversation 级 Preset 绑定。会话头、摘要、草稿、消息、候选、生成计划分片、原生操作、原始流日志与不可变内容引用分表；相同正文和检查点按内容哈希复用。角色列表只读摘要，打开会话才重建该会话对象，读取中共享相同检查点和正文实例。Persona description 的编排语义保持不变。
+`ConversationRepository` 通过 `RoomConversationStore` 保存 Character Snapshot、Persona、turn/variants、运行检查点、世界书意图和生成诊断，不保存 Conversation 级 Preset 绑定。会话头、摘要、草稿、消息、候选、生成计划分片、原生操作、原始流日志与不可变内容引用分表；相同正文和检查点按内容哈希复用。角色列表只读摘要，打开会话才重建该会话对象，读取中共享相同检查点和正文实例。编排消息按页压缩复用，轨迹和发送正文可引用当轮消息。完成一轮后只在内存中保留当前候选的完整计划。旧明细与压缩页可并存，整理与回收的边界见[会话存储与事务实现](conversation-storage.md)。
 
-数据库位于应用私有目录 `tavern/conversation.db`，Room schema 1 导出在 `app/schemas`。旧 `tavern/conversations/*.json` 首次逐份导入、完整字段回读比较，全部成功后激活；损坏文件阻止激活，原文件始终保留。JSON 导入格式仍为 Conversation record schema v3，不支持更早的 `adaptationState` 名称。正常写入不再生成会话 JSON 文件。
+数据库位于应用私有目录 `tavern/conversation.db`，Room schema 1 至 4 导出在 `app/schemas`。旧 `tavern/conversations/*.json` 首次逐份导入、完整字段回读比较，全部成功后激活；损坏文件阻止激活，原文件始终保留。JSON 导入格式仍为 Conversation record schema v3，不支持更早的 `adaptationState` 名称。正常写入不再生成会话 JSON 文件。
 
 `ChatViewModel` 由 Activity 持有。进入另一场对话时，如果当前会话正在生成，保留其 `ConversationSession`，用第二个 Session 打开目标对话。最多同时保留两个，按会话 ID 复用。回到正在生成的会话直接观察内存状态，避免将活动日志当作崩溃恢复。离开聊天页释放 WebView，普通生成仍由 Session 执行。依赖网页生命周期的辅助生成期间保留页面。两个 Session 共用 `ReplyTracker`，生成、停止和最终写入期间均不受理第二次生成。
 
@@ -232,7 +233,7 @@ Responses 连接（含 OpenRouter）在详情页提供「直接输出」和「�
 | --- | --- | --- |
 | 直接输出（默认） | `STANDARD`（省略） | 沿用既有预设及工具行为。 |
 | 封装输出 | `TOOL` | 保留消息与顺序，指定模型调用一次 `submit_response`，用字符串参数 `content` 提交完整回复。 |
-| 封装输出（含上下文） | `READ_WRITE` | 将有序消息放进一对已配好的 `read_context` 调用及结果，再指定同一个输出工具。播放器的对话状态和回写契约留在顶层指令中。 |
+| 封装输出（含上下文） | `READ_WRITE` | 将有序消息放进一对已配好的 `read_context` 调用及结果，再指定同一个输出工具。包含 MVU 状态的原始消息顺序也保存在工具结果中。 |
 
 封装输出在预设处理后、协议映射前组装。若本轮已有掷骰等工具、预设面板工具输出、预设输出处理、结构化示范或回复预填充，保持原请求，并在「上下文 → 技术详情」记录 `REPLY_OUTPUT_SKIPPED` 和原因。只插入文本的面板可以与封装输出一起使用。
 

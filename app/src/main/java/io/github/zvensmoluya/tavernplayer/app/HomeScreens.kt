@@ -146,7 +146,9 @@ internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets
     appearance: ReadingAppearance, saveAppearance: suspend (ReadingAppearance) -> Unit,
     onOpenRewritePrompt: () -> Unit,
     onPlaymate: (() -> Unit)? = null,
-    notifications: ReplyNotifications? = null) {
+    notifications: ReplyNotifications? = null,
+    storage: (() -> io.github.zvensmoluya.tavernplayer.conversation.ConversationRepository)? = null) {
+    var showStorage by rememberSaveable { mutableStateOf(false) }
     var showTheme by rememberSaveable { mutableStateOf(false) }
     Scaffold(topBar = { LibraryHeader("我的", "你的身份与故事偏好") }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).testTag("mySettings"),
@@ -190,11 +192,15 @@ internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets
                 }
             }
             if (notifications != null) item { ReplyNotificationSetting(notifications) }
+            if (storage != null) item {
+                SettingsEntry("存储空间", "查看本机占用，整理对话数据库", PlayerSymbol.GRID, "openStorage") { showStorage = true }
+            }
             item { Text("Tavern Player", Modifier.fillMaxWidth().padding(top = 24.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
+    if (showStorage && storage != null) StorageDialog(storage()) { showStorage = false }
     if (showTheme) ReadingThemeSheet(appearance, saveAppearance, onDismiss = { showTheme = false })
 }
 

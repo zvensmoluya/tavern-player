@@ -51,6 +51,7 @@ fun TavernPlayerApp(
     saveAppearance: suspend (ReadingAppearance) -> Unit,
     notifications: ReplyNotifications? = null,
     playmates: (() -> PlaymateViewModel)? = null,
+    storage: (() -> io.github.zvensmoluya.tavernplayer.conversation.ConversationRepository)? = null,
 ) {
     val libraryState by characterLibraryViewModel.uiState.collectAsState()
     val generatingId = notifications?.tracker?.generatingId?.collectAsState()?.value
@@ -159,7 +160,7 @@ fun TavernPlayerApp(
                     )
                     AppSurface.MY -> MyScreen(libraryState.persona, ::openPersona, ::openPresets, ::openWorldBooks,
                         libraryState.showChatAvatars, characterLibraryViewModel::setShowChatAvatars, appearance, saveAppearance,
-                        onOpenRewritePrompt = { surface = AppSurface.REWRITE_PROMPT }, notifications = notifications,
+                        onOpenRewritePrompt = { surface = AppSurface.REWRITE_PROMPT }, notifications = notifications, storage = storage,
                         onPlaymate = if (playmates == null) null else ({ surface = AppSurface.PLAYMATE }))
                     AppSurface.PLAYMATE -> {
                         val models by connectionsViewModel().uiState.collectAsState()

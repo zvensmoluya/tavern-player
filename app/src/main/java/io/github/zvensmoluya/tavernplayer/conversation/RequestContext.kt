@@ -47,13 +47,55 @@ internal fun ProviderRequestPreview.captureStructure(): List<ContextPassage> = b
     }
 }
 
-/** Use the mapped request order. Attach a compiled label only when the complete sequence aligns. */
-internal fun ProviderRequestPreview.captureText(plan: GenerationPlan): List<ContextPassage> {
+private data class CapturedContext(
+    val passages: List<ContextPassage>,
+    val rows: List<String>?,
+)
+
+internal fun ProviderRequestPreview.captureText(plan: GenerationPlan): List<ContextPassage> = capture(plan).passages
+
+/** A prefix shifts every source span. A destructive edit invalidates those spans. */
+internal fun PreparedMessage.withPanelText(text: String): PreparedMessage {
+    if (text == content) return this
+    val start = text.indexOf(content)
+    val labels = if (start < 0 || sources.isEmpty() || content.isEmpty()) emptyList() else buildList {
+        if (start > 0) add(ContextSource(0, "预设面板 · 文本插入"))
+        sources.forEach { add(it.copy(offset = it.offset + start)) }
+        val end = start + content.length
+        if (end < text.length) add(ContextSource(end, "预设面板 · 文本插入"))
+    }
+    return copy(content = text, sources = labels)
+}
+
+private fun ProviderRequestPreview.capture(
+    plan: GenerationPlan,
+    originalRows: List<PreparedMessage> = emptyList(),
+): CapturedContext {
     val mapped = buildList {
         systemInstruction?.let { add(ProviderPreviewMessage("system", it)) }
         addAll(messages)
     }
-    val sources = orderedSources ?: plan.messages
+    val aligned = alignedPassages(plan, mapped)
+    val text = aligned ?: mapped.plainPassages()
+    val nested = structuredMessages.singleOrNull { it.isClientContextCall }?.readContextPassages().orEmpty()
+    if (plan.messages.any { it.isClientContextCall }) {
+        // The outer synthetic instruction is not evidence. Inspect the actual typed result.
+        val labelled = if (nested.size != originalRows.size) nested else nested.flatMapIndexed { index, passage ->
+            val row = originalRows[index].withPanelText(passage.text)
+            if (row.sources.isEmpty()) listOf(passage)
+            else row.contextPassages().map { it.copy(title = "工具读取 · ${it.title}") }
+        }
+        return CapturedContext(text + labelled, nested.takeIf { it.isNotEmpty() }?.map { it.text })
+    }
+    // A lossy mapping keeps the readable wire text only. Never confirm against a
+    // coincidental copy of a missing entry elsewhere in the chat history.
+    val rows = if (aligned == null || plan.worldBookEvidence.isEmpty()) null else plan.messages.map { it.content }
+    return CapturedContext(text, rows)
+}
+
+/** Use the mapped request order. Attach compiled labels only when the complete sequence aligns. */
+private fun ProviderRequestPreview.alignedPassages(plan: GenerationPlan, mapped: List<ProviderPreviewMessage>): List<ContextPassage>? {
+    val sources = plan.messages
     val passages = mutableListOf<ContextPassage>()
     var sourceIndex = 0
     for (block in mapped) {
@@ -74,15 +116,67 @@ internal fun ProviderRequestPreview.captureText(plan: GenerationPlan): List<Cont
                 if (offset > 0) passages[passages.lastIndex] = passages.last().let { it.copy(text = it.text + "\n\n") }
                 passages += ContextPassage("预设 · 回复开头", plan.assistantPrefill)
                 offset = block.content.length
-            } else return mapped.plainPassages()
+            } else return null
             if (offset == block.content.length) break
-            if (!block.content.startsWith("\n\n", offset)) return mapped.plainPassages()
+            if (!block.content.startsWith("\n\n", offset)) return null
             offset += 2
         } while (true)
     }
-    val text = if (sourceIndex == sources.size) passages else mapped.plainPassages()
-    val nested = structuredMessages.lastOrNull()?.readContextPassages().orEmpty()
-    return if (nested.isEmpty()) text else text + nested
+    return passages.takeIf { sourceIndex == sources.size }
+}
+
+/** Align text and decode a nested tool result once, before the first provider event. */
+internal class MappedContext(
+    private val plan: GenerationPlan,
+    private val preview: ProviderRequestPreview,
+    originalRows: List<PreparedMessage>,
+) {
+    private val captured = preview.capture(plan, originalRows)
+    fun snapshot(confirmed: Boolean) = plan.snapshot(preview, captured, confirmed)
+}
+
+internal fun GenerationPlan.requestSnapshot(
+    preview: ProviderRequestPreview? = null,
+    confirmed: Boolean = false,
+): GenerationPlan = snapshot(preview, preview?.capture(this), confirmed)
+
+/** Compilation alone cannot establish that the provider received the request. */
+private fun GenerationPlan.snapshot(
+    preview: ProviderRequestPreview?,
+    captured: CapturedContext?,
+    confirmed: Boolean,
+): GenerationPlan {
+    val rows = captured?.rows
+    val evidence = worldBookEvidence.associateBy { it.bookId to it.entryId }
+    val notes = mutableListOf<ContextPassage>()
+    val statuses = worldBookInjections?.mapValues { (bookId, entries) ->
+        entries.mapValues checkEntry@{ (entryId, status) ->
+            if (status != WorldBookInjectionStatus.INCLUDED) return@checkEntry status
+            val proof = evidence[bookId to entryId] ?: return@checkEntry WorldBookInjectionStatus.UNCONFIRMED
+            val retained = rows != null && proof.messageIndices.any { index ->
+                rows.getOrNull(index)?.contains(proof.text) == true
+            }
+            if (retained && confirmed) return@checkEntry status
+            val reason = when {
+                preview == null -> "编排时已加入，未确认发送"
+                rows == null || proof.messageIndices.isEmpty() -> "编排时已加入，协议映射后无法核对来源"
+                !retained -> "编排时已加入，最终请求对应位置未找到条目原文"
+                else -> "协议请求包含该条目，尚未收到模型响应"
+            }
+            notes += ContextPassage(proof.title, reason)
+            if (rows != null && proof.messageIndices.isNotEmpty() &&
+                proof.messageIndices.all { rows.getOrNull(it)?.isBlank() == true }
+            ) WorldBookInjectionStatus.NOT_INCLUDED else WorldBookInjectionStatus.UNCONFIRMED
+        }
+    }
+    return copy(
+        worldBookInjections = statuses,
+        worldBookEvidence = emptyList(),
+        contextNotes = contextNotes + notes,
+        sentPassages = if (confirmed) captured?.passages.orEmpty() else emptyList(),
+        sentStructure = if (confirmed) preview?.captureStructure().orEmpty() else emptyList(),
+        sentReasoning = if (confirmed) preview?.reasoning else null,
+    )
 }
 
 private fun List<ProviderPreviewMessage>.plainPassages() = filter { it.content.isNotEmpty() }.map { block ->

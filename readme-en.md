@@ -72,6 +72,8 @@ Tap **改写** under the latest reply to revise the selected version using the c
 
 While waiting for a reply, you can draft your next message, return to the list or browse another conversation. The list shows which conversation is generating. Only one main story reply can run at a time. If a stream ends early, the text stays available with a short explanation.
 
+Open **我的 → 存储空间** to see the space used by the conversation database, character files, web resources, and older conversation backups. New replies store compressed request details automatically. After upgrading, tap **整理对话数据库** to compact older details and reclaim free space. This keeps your conversations, alternative replies, and saved context for each turn. You can close the dialog and resume later.
+
 Enable **我的 → 玩伴** to invite a playmate into a private side chat. Tap the portrait beside the composer to share a reaction, ask how to reply, or type your own message. Sending a message makes a separate, potentially billable request, even while a main reply is in progress. The playmate reads both sides of the story, excluding unfinished streams. You can limit the history and share specific character settings and world book entries. Side chats and sharing choices are saved separately for each conversation and playmate character.
 
 Edit the built-in playmate’s name and personality under **内置玩伴人设**, or invite a character card. **聊天要求** applies to every playmate and stays in effect across preset changes. The default asks for direct conversation without narration or stage directions. Both editors can restore their defaults. In the side chat, **更多 → 玩伴上下文** lets you search the latest request by source or content while it remains in memory.

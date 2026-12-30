@@ -8,6 +8,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.core.app.ApplicationProvider
+import io.github.zvensmoluya.tavernplayer.conversation.ConversationRepository
+import io.github.zvensmoluya.tavernplayer.conversation.PromptCompiler
+import org.junit.rules.TemporaryFolder
 import io.github.zvensmoluya.tavernplayer.characters.*
 import io.github.zvensmoluya.tavernplayer.content.CharacterAsset
 import io.github.zvensmoluya.tavernplayer.conversation.DEFAULT_REWRITE_PROMPT
@@ -28,6 +32,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HomeScreensTest {
     @get:Rule val compose = createComposeRule()
+    @get:Rule val folder = TemporaryFolder()
     private lateinit var rootView: View
     private val characters = listOf(
         CharacterAsset("a", name = "角色样本 A", tags = listOf("旅行", "日常")),
@@ -126,6 +131,26 @@ class HomeScreensTest {
         compose.runOnIdle { assertEquals(ReadingTheme.CUSTOM, appearance.theme) }
         compose.onNodeWithText("自定义").assertIsDisplayed()
         capture("my")
+    }
+
+    @Test fun storageShowsIndependentCategoriesAndSupportsCompaction() {
+        val root = folder.newFolder()
+        File(root, "tavern/web-resources/blob").apply { parentFile!!.mkdirs(); writeText("resource") }
+        ConversationRepository(root, PromptCompiler(), context = ApplicationProvider.getApplicationContext()).use { repo ->
+            compose.setContent { TavernPlayerTheme {
+                MyScreen(CharacterLibraryUiState().persona, {}, {}, {}, true, {}, ReadingAppearance(), {},
+                    onOpenRewritePrompt = {}, storage = { repo })
+            } }
+            compose.onNodeWithTag("mySettings").performScrollToNode(hasTestTag("openStorage"))
+            compose.onNodeWithTag("openStorage").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("对话数据库").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("网页资源").assertIsDisplayed()
+            compose.onNodeWithTag("compactStorage").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("storageResult").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("storageResult").assertTextContains("整理完成", substring = true)
+            compose.onNodeWithText("关闭").performClick()
+            assertEquals("resource", File(root, "tavern/web-resources/blob").readText())
+        }
     }
 
     @Test fun `rewrite prompt fills its own screen and can retry loading`() {

@@ -420,7 +420,11 @@ class RoomConversationRepositoryTest {
             repo.startStream("gen", saved, journal.variantId, context("gen"))
             journal.receive(GenerationEvent.TextDelta("before"))
             journal.receive(GenerationEvent.ReasoningSignature("only for this roll"))
+            val usage = GenerationUsage(100, 5, 105, cachedTokens = 20, cacheWriteTokens = 10)
+            journal.receive(GenerationEvent.Usage(usage))
             journal.endToolStep()
+            val next = GenerationUsage(200, 4, 204, cacheWriteTokens = 0)
+            journal.receive(GenerationEvent.Usage(GenerationUsage(300, 9, 309, cacheWriteTokens = 10), listOf(usage, next)))
             repo.appendStream("gen", journal.pending, 0, null)
             saved.id
         }
@@ -431,6 +435,10 @@ class RoomConversationRepositoryTest {
             assertEquals("before", message.message.sourceText)
             assertTrue(message.message.reasoning.all { it.signature == null })
             assertEquals(call, message.generationPlan?.nativeToolCall)
+            assertEquals(309L, message.totalTokens)
+            assertNull(message.cachedTokens)
+            assertEquals(10L, message.cacheWriteTokens)
+            assertEquals(listOf(20L, null), message.requestUsages.map { it.cachedTokens })
             assertFalse(message.generationPlan!!.nativeToolsEnabled)
             assertTrue(loaded.diceToolEnabled)
             assertEquals(loaded, repo.open(id))
@@ -476,6 +484,60 @@ class RoomConversationRepositoryTest {
             catch (_: IllegalArgumentException) { }
             assertTrue(repository.store.dao.chunks("g").isEmpty())
             assertEquals(0L, repository.store.dao.stream("g")!!.persistedThrough)
+        }
+    }
+
+    @Test fun `interruption drops empty placeholders restores a swipe or keeps only the fragment prompt state`() = runBlocking {
+        for (mode in listOf("no-log", "empty", "swipe", "fragment")) {
+            val root = folder.newFolder()
+            val before = ConversationRuntimeState(generationIndex = 3)
+            val compiled = before.copy(generationIndex = 4)
+            val selected = compiled.copy(localVariables = mapOf("output" to MacroValue("old")))
+            val id = ConversationRepository(root, compiler).use { repository ->
+                val initial = create(repository)
+                val pending = MessageVariant("pending", ConversationMessage("pending-message", MessageRole.ASSISTANT, "", "A"),
+                    status = PersistedMessageStatus.STREAMING, runtimeStateBefore = before,
+                    projectionRuntimeStateBefore = compiled, runtimeStateAfter = before)
+                val swipes = if (mode != "swipe") emptyList() else listOf("first", "second").map {
+                    MessageVariant(it, ConversationMessage("message-$it", MessageRole.ASSISTANT, it, "A"),
+                        runtimeStateAfter = selected)
+                }
+                val reply = ConversationTurn("assistant", MessageRole.ASSISTANT, swipes + pending, swipes.size)
+                val streaming = repository.save(initial.copy(
+                    turns = initial.turns + playerReply("player", "go") + reply,
+                    runtimeState = if (swipes.isEmpty()) before else selected,
+                ))
+                if (mode != "no-log") {
+                    repository.startStream("g", streaming, pending.id,
+                        context("g").copy(priorSelection = if (mode == "swipe") 0 else null))
+                    if (mode == "fragment") repository.appendStream("g",
+                        listOf(StreamChunk(1, "text", "kept {{incvar::output}}")), 0, null)
+                }
+                streaming.id
+            }
+            ConversationRepository(root, compiler).use { repository ->
+                val recovered = repository.open(id)!!
+                val last = recovered.turns.last()
+                when (mode) {
+                    "fragment" -> {
+                        assertEquals(PersistedMessageStatus.INTERRUPTED, last.selected.status)
+                        assertEquals("kept {{incvar::output}}", last.selected.message.sourceText)
+                        assertEquals(compiled, last.selected.runtimeStateAfter)
+                        assertEquals(compiled, recovered.runtimeState)
+                    }
+                    "swipe" -> {
+                        assertEquals("first", last.selected.id)
+                        assertEquals(2, last.variants.size)
+                        assertEquals(selected, recovered.runtimeState)
+                    }
+                    else -> {
+                        assertEquals(MessageRole.USER, last.role)
+                        assertEquals(before, recovered.runtimeState)
+                    }
+                }
+                assertNull(repository.store.dao.stream("g"))
+                assertEquals(recovered, repository.open(id))
+            }
         }
     }
 

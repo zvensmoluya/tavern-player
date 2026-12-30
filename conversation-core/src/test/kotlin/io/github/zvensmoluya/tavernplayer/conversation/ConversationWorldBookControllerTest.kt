@@ -3,9 +3,9 @@ package io.github.zvensmoluya.tavernplayer.conversation
 import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
 import io.github.zvensmoluya.tavernplayer.content.CharacterDepthPrompt
 import io.github.zvensmoluya.tavernplayer.content.ContentRole
-import io.github.zvensmoluya.tavernplayer.content.NativeAdaptation
+import io.github.zvensmoluya.tavernplayer.content.BrowserProgram
 import io.github.zvensmoluya.tavernplayer.content.NativeWorldBookReference
-import io.github.zvensmoluya.tavernplayer.content.NativeWorldBookTextSelectionValidator
+import io.github.zvensmoluya.tavernplayer.content.BrowserProgramReader
 import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
 import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
 import io.github.zvensmoluya.tavernplayer.content.WorldBookPosition
@@ -227,9 +227,9 @@ class ConversationWorldBookControllerTest {
 
     @Test fun `forced templates execute once and user edits cannot execute stale template source`() {
         val template = entry.copy(content = "<%= 'setting' %>")
-        val original = record(listOf(template)).let { it.copy(character = it.character.copy(nativeAdaptation = NativeAdaptation(
-            sourceSha256 = it.character.sourceSha256, ejsTemplates = listOf(NativeWorldBookReference("book", "entry",
-                NativeWorldBookTextSelectionValidator.sha256(template.content)))))) }
+        val original = record(listOf(template)).let { it.copy(character = it.character.copy(browserProgram = BrowserProgram(
+            ejsTemplates = listOf(NativeWorldBookReference("book", "entry",
+                BrowserProgramReader.sha256(template.content)))))) }
         val forced = ConversationWorldBookController.setMode(original, "book", "entry", WorldBookEntryMode.FORCED)
         var calls = 0
         val literal = "LITERAL {{setvar::unexpected::yes}}"

@@ -126,6 +126,7 @@ class MainActivity : ComponentActivity() {
                     { graph.worldBookRepository },
                     appearance, graph.libraryPreferences::setAppearance,
                     notifications = notifications,
+                    storage = { graph.conversationRepository },
                     playmates = { playmates },
                 )
             }

@@ -5,10 +5,34 @@ import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
 import io.github.zvensmoluya.tavernplayer.content.parseEjsWorldDirectives
 import kotlinx.serialization.json.JsonObject
 
+/** One history projection per captured generation and resolved history range. */
+internal class ProjectedHistory(
+    val messages: List<PreparedMessage>,
+    val transaction: MacroTransaction,
+    val diagnostics: List<CompilationDiagnostic>,
+    val trace: List<CompilationTraceEntry>,
+    snapshot: EjsVariableSnapshot?,
+) {
+    val scanHistory = messages.map { message ->
+        ConversationMessage(
+            id = message.origin.sourceIds.first(),
+            role = message.role,
+            content = message.content,
+            authorName = message.authorName.orEmpty(),
+        )
+    }
+    val ejsHistory by lazy {
+        messages.map { message ->
+            val state = snapshot?.messages?.get(message.origin.sourceIds.first())
+            EjsHistoryMessage(message.role.name.lowercase(), message.content, state?.variables, state?.swipeId ?: 0)
+        }
+    }
+}
+
 /** One set of read-only inputs per compilation pass. The app caches identical requests across passes. */
 internal class GenerationEjs(
     private val input: NormalGenerationInput,
-    projectedHistory: List<PreparedMessage>,
+    private val history: () -> List<EjsHistoryMessage>,
     books: List<WorldBookDefinition>,
     activation: WorldBookActivationOverrides,
     activeTemplates: List<NativeWorldBookReference>,
@@ -22,12 +46,6 @@ internal class GenerationEjs(
     private val prefix = "\uE000inject-${input.literalNonce}-"
     private var defines = JsonObject(emptyMap())
     private var injections = emptyList<EjsInjection>()
-    private val history by lazy {
-        projectedHistory.map { message ->
-            val state = snapshot?.messages?.get(message.origin.sourceIds.first())
-            EjsHistoryMessage(message.role.name.lowercase(), message.content, state?.variables, state?.swipeId ?: 0)
-        }
-    }
     private val entries by lazy {
         val verified = activeTemplates.map { it.bookId to it.entryId }.toSet()
         buildList {
@@ -50,7 +68,7 @@ internal class GenerationEjs(
 
     fun render(source: String, template: String, buffer: String = "", allowInjection: Boolean = false): String {
         val output = input.ejsRenderer(EjsTemplateRequest(
-            source, template, variables, history,
+            source, template, variables, history(),
             localVariables = if (local === variables) JsonObject(emptyMap()) else local,
             localEqualsVariables = local === variables,
             generateType = snapshot?.generateType ?: input.runtimeState.lastGenerationType,

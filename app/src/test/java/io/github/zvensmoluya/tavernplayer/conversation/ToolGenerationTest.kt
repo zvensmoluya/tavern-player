@@ -65,6 +65,29 @@ class ToolGenerationTest {
         ) = streamMainReply(connection, request, "gen", Dispatchers.Unconfined, executor) { record, _ -> records += record }
     }
 
+    @Test fun historicalAnthropicCacheCountsNeverAppearAsHits() {
+        val original = MessageVariant("v", ConversationMessage("m", MessageRole.ASSISTANT, "text", "A"),
+            adapterId = ModelProtocol.ANTHROPIC_MESSAGES.name, inputTokens = 100, outputTokens = 50,
+            totalTokens = 150, cachedTokens = 800)
+        assertEquals(GenerationUsage(900, 50, 950), original.recordedUsage())
+        val current = original.copy(inputTokens = 900, totalTokens = 950, separateCacheCounts = true)
+        assertEquals(GenerationUsage(900, 50, 950, cachedTokens = 800), current.recordedUsage())
+        val other = original.copy(adapterId = ModelProtocol.OPENAI_RESPONSES.name)
+        assertEquals(GenerationUsage(100, 50, 150, cachedTokens = 800), other.recordedUsage())
+    }
+
+    @Test fun usageKeepsBothRequestsWithoutTreatingUnreportedCacheCountersAsZero() = runTest {
+        val first = GenerationUsage(100, 5, 105, cachedTokens = 50)
+        val next = GenerationUsage(50, 1, 51, cacheWriteTokens = 5)
+        val generator = Generator(
+            listOf(GenerationEvent.Usage(first), calls, finish),
+            followUp = listOf(GenerationEvent.Usage(next), GenerationEvent.TextDelta("done"), GenerationEvent.Finished("stop")),
+        )
+        val usage = generator.reply().toList().filterIsInstance<GenerationEvent.Usage>().last()
+        assertEquals(GenerationUsage(150, 6, 156), usage.value)
+        assertEquals(listOf(first, next), usage.requests)
+    }
+
     @Test fun boundToolRunsOnceAndKeepsTheTypedResultInOneContinuation() = runTest {
         val outputs = listOf(JsonPrimitive("open"), JsonPrimitive(7), JsonPrimitive(false), JsonNull,
             Json.parseToJsonElement("""[1,{"entry":"hidden"}]"""))

@@ -114,11 +114,12 @@ class GenerationRequestMapperTest {
         assertEquals(original.request.input, direct.request.input)
         assertEquals(original.request.instructions, direct.request.instructions)
         assertEquals(listOf("submit_response"), tool.tools.map { it.name })
-        val pinned = PreparedMessage(MessageRole.SYSTEM, "state contract", PromptOrigin("assistant-state-contract", emptyList()))
-        val wrapped = base.copy(messages = base.messages + pinned)
+        val state = PreparedMessage(MessageRole.SYSTEM, "current stat_data", PromptOrigin("mvu-state", emptyList()))
+        val withState = base.copy(messages = base.messages + state)
+        val wrapped = withState
             .withReplyOutput(connection.copy(replyOutputMode = ReplyOutputMode.READ_WRITE), false)
         val read = map(wrapped)
-        assertEquals(pinned.content, read.request.instructions)
+        assertNull(read.request.instructions)
         assertEquals(listOf("read_context", "submit_response"), wrapped.tools.map { it.name })
         val rows = read.request.toJson().getValue("input").jsonArray
         assertEquals(3, rows.size)
@@ -129,8 +130,8 @@ class GenerationRequestMapperTest {
         assertEquals(JsonPrimitive("function_call_output"), result["type"])
         assertEquals(call["call_id"], result["call_id"])
         val payload = Json.parseToJsonElement(result.getValue("output").jsonPrimitive.content)
-        assertEquals(SPresetMessages.encode(base.messages), payload.jsonObject["messages"])
-        assertEquals(base.messages.map { it.content },
+        assertEquals(SPresetMessages.encode(withState.messages), payload.jsonObject["messages"])
+        assertEquals(withState.messages.map { it.content },
             read.preview.captureText(wrapped).filter { it.title.startsWith("工具读取") }.map { it.text })
         for ((plan, mapped) in listOf(tool to direct, wrapped to read)) {
             assertEquals("submit_response", plan.replyTextFunction)
@@ -212,35 +213,19 @@ class GenerationRequestMapperTest {
     }
 
     @Test
-    fun `Responses gives the Player owned state contract top level authority`() {
+    fun responsesKeepsBrowserMvuInItsOriginalSystemPosition() {
         val base = plan()
-        val contract = PreparedMessage(
-            role = MessageRole.SYSTEM,
-            content = "player state contract",
-            origin = PromptOrigin("assistant-state-contract", listOf("assistantStateContract")),
-        )
-        val state = PreparedMessage(
-            role = MessageRole.SYSTEM,
-            content = "player current state",
-            origin = PromptOrigin("conversation-state", listOf("conversationState")),
-        )
-        val prepared = GenerationRequestMapper.map(
-            connection(ModelProtocol.OPENAI_RESPONSES),
-            base.copy(messages = base.messages.toMutableList().apply {
-                add(2, state)
-                add(3, contract)
-            }),
-        ) as PreparedGenerationRequest.Responses
-
-        assertEquals("player current state\n\nplayer state contract", prepared.request.instructions)
-        assertFalse(prepared.request.input.any { it.text == "player state contract" })
-        assertFalse(prepared.request.input.any { it.text == "player current state" })
-        assertEquals(
-            listOf("developer", "developer", "user", "developer", "assistant", "user"),
-            prepared.request.input.map { it.role.wire },
-        )
-        assertEquals(prepared.request.instructions, prepared.preview.systemInstruction)
-        assertEquals(listOf("对话状态", "状态更新指令"), prepared.preview.captureText(base).take(2).map { it.title })
+        val state = PreparedMessage(MessageRole.SYSTEM, "current stat_data", PromptOrigin("mvu-state", listOf("mvu-stat-data")))
+        for (index in listOf(2, 3)) {
+            val source = base.copy(messages = base.messages.toMutableList().apply { add(index, state) })
+            val mapped = GenerationRequestMapper.map(connection(ModelProtocol.OPENAI_RESPONSES), source)
+                as PreparedGenerationRequest.Responses
+            val leading = source.messages.takeWhile { it.role == MessageRole.SYSTEM }
+            assertEquals(leading.joinToString("\n\n") { it.content }, mapped.request.instructions)
+            assertEquals(source.messages.drop(leading.size).map { it.content }, mapped.request.input.map { it.text })
+            if (index == 3) assertEquals("system", mapped.request.input[1].role.wire)
+            assertEquals("对话状态", mapped.preview.captureText(source)[index].title)
+        }
     }
 
     @Test

@@ -466,6 +466,10 @@ private fun ConnectionEditor(
                                     probe.error != null -> StatusText(probe.error, error = true)
                                     probe.finishReason != null || probe.text.isNotEmpty() -> StatusText("连接正常", error = false)
                                 }
+                                probe.usage?.let { usage ->
+                                    Text(usage.tokenSummary(), style = MaterialTheme.typography.bodySmall)
+                                    Text(usage.cacheSummary(), style = MaterialTheme.typography.bodySmall)
+                                }
                             }
                             HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 12.dp))
                         }

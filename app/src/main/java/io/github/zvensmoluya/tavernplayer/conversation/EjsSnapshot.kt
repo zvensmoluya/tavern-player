@@ -9,10 +9,9 @@ import kotlinx.serialization.json.JsonObject
  */
 internal fun ConversationRecord.ejsSnapshot(
     savedHistory: List<ConversationMessage>,
-    checkpoint: ConversationRuntimeState?,
+    checkpoint: ConversationRuntimeState,
     generateType: String,
 ): EjsVariableSnapshot {
-    var previousHead: ConversationRuntimeState? = null
     var latest: JsonObject? = null
     var independent = false
     val messages = buildMap {
@@ -23,7 +22,6 @@ internal fun ConversationRecord.ejsSnapshot(
             if (variant.browserHidden || variant.message.id != savedHistory[index].id) continue
             index++
             val head = variant.nativeHead()
-            if (head != null) previousHead = head
 
             // Newly appended plain messages inherit the last visible value. Explicit {} clears
             // it. Older saves may contain message data without the explicit ownership flag.
@@ -37,10 +35,8 @@ internal fun ConversationRecord.ejsSnapshot(
             }
         }
     }
-    // Script-created replies may have no before-state. Never reuse the discarded reply's head.
-    val state = checkpoint ?: previousHead ?: ConversationRuntimeState()
-    val local = state.browserChatVariables
-    val mvu = state.mvuState?.data
+    val local = checkpoint.browserChatVariables
+    val mvu = checkpoint.mvuState?.data
     val message = latest.takeIf { independent || mvu == null }
     val layers = listOfNotNull(local, message, mvu).filter { it.isNotEmpty() }
     val variables = when (layers.size) {

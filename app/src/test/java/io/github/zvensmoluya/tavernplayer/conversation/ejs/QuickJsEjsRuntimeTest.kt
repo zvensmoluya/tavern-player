@@ -71,7 +71,7 @@ class QuickJsEjsRuntimeTest {
         assertTrue(job.isCancelled)
         val fakeInput = NormalGenerationInput(DemoConversationContent.character.snapshot(), DemoConversationContent.persona,
             emptyList(), DemoConversationContent.preset)
-        for (template in listOf("<% setvar('x', 1) %>", "<%- include('file') %>", "<% broken( %>", "<%= 'x'.repeat(262145) %>")) {
+        for (template in listOf("<% setvar('x', 1) %>", "<%- include('file') %>", "<% broken( %>")) {
             val request = EjsRuntimeContract.request(template)
             val planner = object : GenerationPlanner {
                 override fun compile(input: NormalGenerationInput): CompilationResult {
@@ -82,6 +82,39 @@ class QuickJsEjsRuntimeTest {
             val result = runtime.compile(planner, fakeInput, mutableMapOf()) as CompilationResult.Failure
             assertEquals("EJS_EVALUATION_FAILED", result.diagnostics.single().code)
         }
+    }
+
+    @Test fun reportsInitialAndOnDemandInputLimitsWithoutExposingCardText() = runBlocking {
+        var loaded = 0
+        val runtime = QuickJsEjsRuntime(loadBundle = { loaded++; bundle() })
+        val input = NormalGenerationInput(DemoConversationContent.character.snapshot(), DemoConversationContent.persona,
+            emptyList(), DemoConversationContent.preset)
+        suspend fun failure(request: EjsTemplateRequest, expected: String, previous: Int = 0) {
+            val planner = object : GenerationPlanner {
+                override fun compile(input: NormalGenerationInput): CompilationResult {
+                    input.ejsRenderer(request)
+                    error("Oversize input returned")
+                }
+            }
+            val cache = (0 until previous).associate { request.copy(sourceId = it.toString()) to EjsResult("x") }.toMutableMap()
+            val result = runtime.compile(planner, input, cache) as CompilationResult.Failure
+            val issue = result.diagnostics.single()
+            assertEquals(request.sourceId, issue.sourceId)
+            assertEquals(issue.message, expected, issue.code)
+            assertFalse(issue.message.contains("PRIVATE"))
+            if (expected == "EJS_INPUT_LIMIT") assertTrue(issue.message.contains("2097152"))
+        }
+        val request = EjsRuntimeContract.request("<%= getvar('a', {scope:'message', withMsg:{id:0}}) %>")
+        val big = "PRIVATE".repeat(300_000)
+        failure(request.copy(history = listOf(EjsHistoryMessage("user", big))), "EJS_INPUT_LIMIT")
+        failure(request, "EJS_EVALUATION_LIMIT", previous = 128)
+        assertEquals(0, loaded)
+        val vars = buildJsonObject { put("a", big) }
+        failure(request.copy(history = listOf(EjsHistoryMessage("user", "hi", vars))), "EJS_INPUT_LIMIT")
+        val entry = EjsWorldInfo("book", "Stage", 1, false, big)
+        failure(EjsRuntimeContract.request("<%- await getwi('Stage') %>").copy(worldInfo = listOf(entry)), "EJS_INPUT_LIMIT")
+        failure(EjsRuntimeContract.request("<%= 'x'.repeat(262145) %>"), "EJS_OUTPUT_LIMIT")
+        assertEquals(3, loaded)
     }
 
     @Test fun evaluationPassesReuseOnlyIdenticalInputsWithinTheGeneration() = runBlocking {

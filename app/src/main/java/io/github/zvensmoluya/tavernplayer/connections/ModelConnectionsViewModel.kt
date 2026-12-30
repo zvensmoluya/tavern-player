@@ -7,6 +7,7 @@ import io.github.zvensmoluya.modelgateway.GatewayException
 import io.github.zvensmoluya.modelgateway.ModelGateway
 import io.github.zvensmoluya.modelgateway.OpenRouterKeyUsage
 import io.github.zvensmoluya.modelgateway.OpenRouterEndpoint
+import io.github.zvensmoluya.tavernplayer.conversation.GenerationUsage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -40,7 +41,7 @@ data class ProbeUiState(
     val text: String = "",
     val reasoning: String = "",
     val diagnostics: List<String> = emptyList(),
-    val usage: ProbeUsage? = null,
+    val usage: GenerationUsage? = null,
     val finishReason: String? = null,
     val error: String? = null,
 )

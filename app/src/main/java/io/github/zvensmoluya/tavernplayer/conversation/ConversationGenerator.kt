@@ -12,39 +12,28 @@ import io.github.zvensmoluya.modelgateway.anthropic.AnthropicUsage
 import io.github.zvensmoluya.modelgateway.anthropic.mergeAnthropicUsage
 import io.github.zvensmoluya.modelgateway.chat.ChatCompletionsEvent
 import io.github.zvensmoluya.modelgateway.chat.ChatCompletionsRequest
-import io.github.zvensmoluya.modelgateway.chat.ChatCompletionsUsage
 import io.github.zvensmoluya.modelgateway.chat.ChatMessage
 import io.github.zvensmoluya.modelgateway.chat.ChatRole
 import io.github.zvensmoluya.modelgateway.gemini.GeminiContent
 import io.github.zvensmoluya.modelgateway.gemini.GeminiContentRole
 import io.github.zvensmoluya.modelgateway.gemini.GeminiGenerateContentEvent
 import io.github.zvensmoluya.modelgateway.gemini.GeminiGenerateContentRequest
-import io.github.zvensmoluya.modelgateway.gemini.GeminiGenerateContentUsage
 import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionInputStep
 import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionsEvent
 import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionsRequest
-import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionsUsage
 import io.github.zvensmoluya.modelgateway.responses.ResponsesEvent
 import io.github.zvensmoluya.modelgateway.responses.ResponsesInputMessage
 import io.github.zvensmoluya.modelgateway.responses.ResponsesReasoning
 import io.github.zvensmoluya.modelgateway.responses.ResponsesRequest
 import io.github.zvensmoluya.modelgateway.responses.ResponsesRole
 import io.github.zvensmoluya.modelgateway.responses.ResponsesTextConfig
-import io.github.zvensmoluya.modelgateway.responses.ResponsesUsage
 import io.github.zvensmoluya.tavernplayer.connections.ConnectionRepository
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
+import io.github.zvensmoluya.tavernplayer.connections.toGenerationUsage
 import io.github.zvensmoluya.tavernplayer.content.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.*
-
-data class GenerationUsage(
-    val inputTokens: Long? = null,
-    val outputTokens: Long? = null,
-    val totalTokens: Long? = null,
-    val cachedTokens: Long? = null,
-    val reasoningTokens: Long? = null,
-)
 
 data class ProviderPreviewMessage(
     val role: String,
@@ -63,8 +52,6 @@ data class ProviderRequestPreview(
     val assistantPrefillApplied: Boolean,
     val appliedPresetControls: List<String> = emptyList(),
     val omittedPresetControls: List<PresetControlOmission> = emptyList(),
-    /** Responses can move selected system messages ahead of earlier input messages. */
-    val orderedSources: List<PreparedMessage>? = null,
     val structuredMessages: List<PreparedMessage> = emptyList(),
     val tools: List<PresetToolDefinition> = emptyList(),
     val toolChoice: String? = null,
@@ -86,7 +73,7 @@ sealed interface GenerationEvent {
     data class ReasoningDelta(val text: String) : GenerationEvent
     data class ReasoningSignature(val signature: String) : GenerationEvent
     data object ReasoningFinished : GenerationEvent
-    data class Usage(val value: GenerationUsage) : GenerationEvent
+    data class Usage(val value: GenerationUsage, val requests: List<GenerationUsage> = emptyList()) : GenerationEvent
     data class AssistantStateConfirmed(val envelope: String) : GenerationEvent
     data class Finished(val reason: String?) : GenerationEvent
     data class Diagnostic(val summary: String) : GenerationEvent
@@ -352,30 +339,12 @@ internal object GenerationRequestMapper {
                 report.applied("verbosity")
                 ResponsesTextConfig(verbosity.wireValue.lowercase())
             }
-        val playerOwnedContract = plan.messages.singleOrNull { message ->
-            message.role == MessageRole.SYSTEM && message.origin.stage == "assistant-state-contract"
-        }
-        val playerOwnedInstructions = if (playerOwnedContract != null) {
-            plan.messages.filter { it.isPlayerInstruction() }
-        } else {
-            emptyList()
-        }
         val leadingSystem = plan.messages.takeWhile { it.role == MessageRole.SYSTEM }
-        val instructions = playerOwnedInstructions.joinToString("\n\n") { it.content }.ifBlank { null }
-            ?: leadingSystem.joinToString("\n\n") { it.content }.ifBlank { null }
-        val transportMessages = if (playerOwnedContract != null) {
-            plan.messages.filterNot { message -> playerOwnedInstructions.any { it === message } }
-        } else {
-            plan.messages.drop(leadingSystem.size)
-        }
-        val messages = transportMessages.map { message ->
+        val instructions = leadingSystem.joinToString("\n\n") { it.content }.ifBlank { null }
+        val messages = plan.messages.drop(leadingSystem.size).map { message ->
             ResponsesInputMessage(
                 role = when (message.role) {
-                    MessageRole.SYSTEM -> if (playerOwnedContract != null) {
-                        ResponsesRole.DEVELOPER
-                    } else {
-                        ResponsesRole.SYSTEM
-                    }
+                    MessageRole.SYSTEM -> ResponsesRole.SYSTEM
                     MessageRole.USER -> ResponsesRole.USER
                     MessageRole.ASSISTANT -> ResponsesRole.ASSISTANT
                 },
@@ -401,8 +370,7 @@ internal object GenerationRequestMapper {
                 store = false,
             ),
             preview = preview(connection, plan, system = instructions, messages.map { it.role.wire to it.text },
-                reasoning = report.reasoning("reasoning.effort" to reasoning?.effort), report = report)
-                .copy(orderedSources = if (playerOwnedContract != null) playerOwnedInstructions + transportMessages else null),
+                reasoning = report.reasoning("reasoning.effort" to reasoning?.effort), report = report),
         )
     }
 
@@ -1221,42 +1189,3 @@ private fun List<GeminiContent>.mergeGeminiRoles(): List<GeminiContent> = fold(m
     }
     result
 }
-
-private fun ResponsesUsage.toGenerationUsage() = GenerationUsage(
-    inputTokens = inputTokens,
-    outputTokens = outputTokens,
-    totalTokens = totalTokens,
-    cachedTokens = cachedInputTokens,
-    reasoningTokens = reasoningOutputTokens,
-)
-
-private fun ChatCompletionsUsage.toGenerationUsage() = GenerationUsage(
-    inputTokens = promptTokens,
-    outputTokens = completionTokens,
-    totalTokens = totalTokens,
-    cachedTokens = cachedPromptTokens,
-    reasoningTokens = reasoningCompletionTokens,
-)
-
-private fun AnthropicUsage.toGenerationUsage() = GenerationUsage(
-    inputTokens = inputTokens,
-    outputTokens = outputTokens,
-    totalTokens = listOfNotNull(inputTokens, outputTokens).takeIf(List<Long>::isNotEmpty)?.sum(),
-    cachedTokens = listOfNotNull(cacheCreationInputTokens, cacheReadInputTokens).takeIf(List<Long>::isNotEmpty)?.sum(),
-)
-
-private fun GeminiInteractionsUsage.toGenerationUsage() = GenerationUsage(
-    inputTokens = totalInputTokens,
-    outputTokens = totalOutputTokens,
-    totalTokens = totalTokens,
-    cachedTokens = totalCachedTokens,
-    reasoningTokens = totalThoughtTokens,
-)
-
-private fun GeminiGenerateContentUsage.toGenerationUsage() = GenerationUsage(
-    inputTokens = promptTokenCount,
-    outputTokens = candidatesTokenCount,
-    totalTokens = totalTokenCount,
-    cachedTokens = cachedContentTokenCount,
-    reasoningTokens = thoughtsTokenCount,
-)

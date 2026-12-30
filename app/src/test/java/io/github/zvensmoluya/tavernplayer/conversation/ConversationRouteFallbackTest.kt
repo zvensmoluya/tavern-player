@@ -12,6 +12,9 @@ import io.github.zvensmoluya.tavernplayer.connections.ConnectionStateStore
 import io.github.zvensmoluya.tavernplayer.connections.CredentialStore
 import io.github.zvensmoluya.tavernplayer.connections.GatewayAppState
 import io.github.zvensmoluya.tavernplayer.connections.ModelCache
+import io.github.zvensmoluya.tavernplayer.connections.ProbeEvent
+import io.github.zvensmoluya.tavernplayer.connections.ProbeInput
+import io.github.zvensmoluya.tavernplayer.connections.ProbeService
 import io.github.zvensmoluya.tavernplayer.connections.ReplyOutputMode
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.connections.StoredModel
@@ -372,7 +375,7 @@ class ConversationRouteFallbackTest {
 
             server.enqueueHttpFailure(404)
             val reply = """
-                data: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":37,"output_tokens":0}}}
+                data: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":37,"cache_creation_input_tokens":80,"cache_read_input_tokens":0,"output_tokens":0}}}
 
                 data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}
 
@@ -383,14 +386,16 @@ class ConversationRouteFallbackTest {
             server.enqueueSse(reply)
             val events = server.generator(stateStore).stream(connection, plan()).toList()
             assertEquals("ok", events.filterIsInstance<GenerationEvent.TextDelta>().single().text)
-            assertEquals(GenerationUsage(37, 1, 38), events.filterIsInstance<GenerationEvent.Usage>().last().value)
+            val expected = GenerationUsage(117, 1, 118, cachedTokens = 0, cacheWriteTokens = 80)
+            assertEquals(expected, events.filterIsInstance<GenerationEvent.Usage>().last().value)
             assertEquals(listOf("/messages", "/v1/messages"), server.takePaths(2))
             val remembered = stateStore.value.connections.single()
             assertEquals("https://api.anthropic.com/v1/messages", remembered.streamEndpoint)
             assertEquals("https://api.anthropic.com/v1/models", remembered.catalogEndpoint)
 
             server.enqueueSse(reply)
-            server.generator(stateStore).stream(remembered, plan()).toList()
+            val probe = server.probe(stateStore).stream(remembered, ProbeInput("sys", "user")).toList()
+            assertEquals(expected, probe.filterIsInstance<ProbeEvent.Usage>().last().value)
             assertEquals(listOf("/v1/messages"), server.takePaths(1))
             assertEquals(3, server.requestCount)
         }
@@ -478,13 +483,20 @@ class ConversationRouteFallbackTest {
             modelCache = modelCache,
         )
 
+        private fun repository(stateStore: ConnectionStateStore) = ConnectionRepository(
+            stateStore = stateStore,
+            credentialStore = NoCredentials,
+            catalogLoader = { ModelCatalog(emptyList(), truncated = false) },
+        )
+
         fun generator(stateStore: ConnectionStateStore) = ModelGatewayConversationGenerator(
             gateway = ModelGateway(credentialResolver = CredentialResolver { null }, client = client),
-            repository = ConnectionRepository(
-                stateStore = stateStore,
-                credentialStore = NoCredentials,
-                catalogLoader = { ModelCatalog(emptyList(), truncated = false) },
-            ),
+            repository = repository(stateStore),
+        )
+
+        fun probe(stateStore: ConnectionStateStore) = ProbeService(
+            gateway = ModelGateway(credentialResolver = CredentialResolver { null }, client = client),
+            repository = repository(stateStore),
         )
 
         fun enqueueHttpFailure(status: Int) {

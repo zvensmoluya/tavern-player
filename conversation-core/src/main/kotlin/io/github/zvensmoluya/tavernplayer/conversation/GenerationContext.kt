@@ -48,8 +48,7 @@ internal fun PreparedMessage.contextTitle(promptName: String? = null): String {
         }
         "dialogue-example" -> "角色卡 · 示例对话"
         "control" -> "预设 · 对话指令"
-        "conversation-state", "mvu-state" -> "对话状态"
-        "assistant-state-contract", "assistant-state-reminder" -> "状态更新指令"
+        "mvu-state" -> "对话状态"
         else -> when (role) {
             MessageRole.USER -> "用户消息"
             MessageRole.ASSISTANT -> "角色消息"
@@ -73,6 +72,8 @@ internal class ContextSources(
     private val entryTexts = activation.entryTexts.groupBy { it.entryId }.mapValues { (_, entries) ->
         entries.mapNotNull { entry -> titles[entry.bookId to entry.entryId]?.let { it to restore(entry.content) } }
     }
+
+    fun worldBookTitle(bookId: String, entryId: String): String = titles.getValue(bookId to entryId)
 
     fun annotate(message: PreparedMessage): PreparedMessage {
         if (message.sources.isNotEmpty()) return message

@@ -5,6 +5,7 @@ import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.responses.toJson
 import io.github.zvensmoluya.tavernplayer.connections.ModelCache
+import io.github.zvensmoluya.tavernplayer.connections.ReplyOutputMode
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.*
 import java.io.File
@@ -59,6 +60,59 @@ class FloorInterceptorTest {
     private fun script(text: String = floorScriptFixture) =
         BrowserScriptSource("preset:alt", "/test", text, BrowserProgramReader.sha256(text), true)
 
+    private val withEntry = plan.copy(
+        messages = listOf(
+            plan.messages.first().copy(sources = listOf(ContextSource(0, "世界书 · 片段"))),
+            // A copy in history must never prove that the system entry survived mapping.
+            plan.messages.last().copy(content = "Instructions"),
+        ),
+        worldBookInjections = mapOf("book" to mapOf("entry" to WorldBookInjectionStatus.INCLUDED)),
+        worldBookEvidence = listOf(WorldBookEvidence("book", "entry", "Instructions", "世界书 · 片段", listOf(0))),
+    )
+
+    private fun GenerationPlan.status() = worldBookInjections!!.getValue("book").getValue("entry")
+
+    @Test fun waitsForAResponseAndMatchesTheCorrectRowAcrossProtocols() {
+        assertEquals(WorldBookInjectionStatus.UNCONFIRMED, withEntry.requestSnapshot().status())
+        for (protocol in ModelProtocol.entries) {
+            val preview = GenerationRequestMapper.map(connection.copy(protocol = protocol), withEntry).preview
+            val pending = withEntry.requestSnapshot(preview)
+            assertTrue(pending.sentPassages.isEmpty())
+            assertEquals(WorldBookInjectionStatus.UNCONFIRMED, pending.status())
+            val sent = withEntry.requestSnapshot(preview, confirmed = true)
+            assertEquals(protocol.name, WorldBookInjectionStatus.INCLUDED, sent.status())
+            assertTrue(sent.worldBookEvidence.isEmpty())
+            val mismatch = preview.copy(systemInstruction = "rewritten")
+            val uncertain = withEntry.requestSnapshot(mismatch, confirmed = true)
+            assertEquals(WorldBookInjectionStatus.UNCONFIRMED, uncertain.status())
+            assertTrue(uncertain.contextNotes.last().text.contains("无法核对来源"))
+        }
+    }
+
+    @Test fun verifiesNestedContextBothForConnectionAndPanelAndProtectsRequiredRows() = runBlocking {
+        fun snapshot(source: GenerationPlan) = MappedContext(source,
+            GenerationRequestMapper.map(connection, source).preview, withEntry.messages).snapshot(confirmed = true)
+        val read = withEntry.withReplyOutput(connection.copy(replyOutputMode = ReplyOutputMode.READ_WRITE), false)
+        val wrapped = FloorInterceptor.capture(script(), settings())!!
+            .prepare(withEntry, connection.protocol, "test", "openai")
+        for (request in listOf(read, wrapped)) {
+            val sent = snapshot(request)
+            assertEquals(WorldBookInjectionStatus.INCLUDED, sent.status())
+            assertEquals(2, sent.sentPassages.count { it.title.startsWith("工具读取") && it.text == "Instructions" })
+            assertTrue(ContextPassage("工具读取 · 世界书 · 片段", "Instructions") in sent.sentPassages)
+        }
+        val altered = script(floorScriptFixture.replace("JSON.parse(raw).messages",
+            "JSON.parse(raw).messages.map((row,i)=>i?row:{...row,content:''})"))
+        val adapter = FloorInterceptor.capture(altered, settings())!!
+        val missing = snapshot(adapter.prepare(withEntry, connection.protocol, "test", "openai"))
+        assertEquals(WorldBookInjectionStatus.NOT_INCLUDED, missing.status())
+        assertFalse(missing.sentPassages.any { "世界书 · 片段" in it.title })
+        assertTrue(missing.contextNotes.last().text.contains("未找到条目原文"))
+        val required = withEntry.copy(messages = withEntry.messages.map { it.copy(required = true) })
+        val error = runCatching { adapter.prepare(required, connection.protocol, "test", "openai") }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+    }
+
     @Test fun recognizesReusableCodeAndSkipsInactiveOrAmbiguousPrograms() {
         val edited = script("// Repackaged\n$floorScriptFixture")
         fun detect(vararg scripts: BrowserScriptSource) = FloorInterceptor.detect(BrowserProgram(sources = scripts.toList()))
@@ -91,7 +145,7 @@ class FloorInterceptorTest {
         val args = buildJsonObject {
             putJsonObject("settings") { put("toolTransport", false); put("textLibraryPromptEnabled", true) }
         }
-        fun prepare(edit: String): GenerationPlan = runBlocking {
+        fun prepare(edit: String, source: GenerationPlan = plan): GenerationPlan = runBlocking {
             val fixture = """
                 window.__unicodeFloorInterceptor__ = {
                     getStatus: () => ({ settings: {toolTransport: false} }),
@@ -103,7 +157,7 @@ class FloorInterceptorTest {
                     }
                 };
             """.trimIndent()
-            FloorInterceptor.capture(script(fixture), args)!!.prepare(plan, connection.protocol, "test", "openai")
+            FloorInterceptor.capture(script(fixture), args)!!.prepare(source, connection.protocol, "test", "openai")
         }
         val result = prepare("request.messages[0].content = 'Intro ' + request.messages[0].content; request.max_output_tokens = 1;")
         assertEquals("floor-text", result.trace.last().stage)
@@ -111,6 +165,14 @@ class FloorInterceptorTest {
         assertEquals("Intro Instructions", result.messages.first().content)
         assertEquals(plan.messages.last(), result.messages.last())
         assertEquals(plan.maxOutputTokens, result.maxOutputTokens)
+        val prefixed = prepare("request.messages[0].content = 'Intro ' + request.messages[0].content;", withEntry)
+        val sent = prefixed.requestSnapshot(GenerationRequestMapper.map(connection, prefixed).preview, confirmed = true)
+        assertEquals(WorldBookInjectionStatus.INCLUDED, sent.status())
+        assertEquals(ContextPassage("世界书 · 片段", "Instructions"), sent.sentPassages[1])
+        val altered = prepare("request.messages[0].content = 'replaced';", withEntry)
+        val changed = altered.requestSnapshot(GenerationRequestMapper.map(connection, altered).preview, confirmed = true)
+        assertEquals(WorldBookInjectionStatus.UNCONFIRMED, changed.status())
+        assertFalse(changed.sentPassages.any { it.title == "世界书 · 片段" })
         for (edit in listOf("request.tools = [];", "request.messages.pop();",
             "request.messages[0].role = 'user';", "request.messages[1].content = 'changed';")) {
             assertThrows(IllegalArgumentException::class.java) { prepare(edit) }

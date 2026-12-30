@@ -97,7 +97,7 @@ internal class FloorInterceptor private constructor(
             val text = row.string("content")
             if (text == original.content) return@mapIndexed original
             if (original.isSPresetProtected) require(original.content in text)
-            original.copy(content = text, sources = original.sources.take(1))
+            original.withPanelText(text)
         }
         return if (messages == plan.messages) plan else plan.copy(messages = messages,
             trace = plan.trace + CompilationTraceEntry(TEXT_STAGE, listOf(source.id), "Responses · 预设面板文本插入"))

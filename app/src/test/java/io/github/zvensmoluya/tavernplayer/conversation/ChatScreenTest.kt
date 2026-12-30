@@ -673,6 +673,8 @@ class ChatScreenTest {
             hasText("输入 12 · 输出 3 · 合计 15"),
         )
         compose.onNodeWithText("输入 12 · 输出 3 · 合计 15").assertExists()
+        compose.onNodeWithTag("traceSheet").performScrollToNode(hasText("缓存读取 未报告 · 缓存写入 未报告"))
+        compose.onNodeWithText("缓存读取 未报告 · 缓存写入 未报告").assertExists()
         compose.onNodeWithTag("traceSheet").performScrollToNode(hasText("stop"))
         compose.onNodeWithText("stop").assertExists()
     }

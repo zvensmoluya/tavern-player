@@ -45,11 +45,15 @@ data class WorldBookInjection(
     val outletName: String = "",
     val content: String,
     val entryIds: List<String>,
-    val literal: Boolean = false,
     val required: Boolean = false,
 )
 
-data class WorldBookEntryText(val bookId: String, val entryId: String, val content: String)
+data class WorldBookEntryText(
+    val bookId: String,
+    val entryId: String,
+    val content: String,
+    val carriesFullState: Boolean = false,
+)
 
 data class WorldBookActivationResult(
     val injections: List<WorldBookInjection>,
@@ -68,7 +72,6 @@ class WorldBookEngine(
     fun activate(
         books: List<WorldBookDefinition>,
         characterScan: WorldBookCharacterScan = WorldBookCharacterScan(),
-        additionalScanText: String = "",
         projectedHistory: List<ConversationMessage>,
         regexRules: List<io.github.zvensmoluya.tavernplayer.content.RegexDefinition>,
         macroContext: MacroContext,
@@ -79,7 +82,6 @@ class WorldBookEngine(
         forcedEntries: Map<String, Set<String>> = emptyMap(),
         turnIndex: Int,
         messageCount: Int = projectedHistory.size,
-        literalEntryIds: Set<String> = emptySet(),
         prepareEntry: (String, WorldBookEntryDefinition, MacroTransaction) -> WorldBookPreparedText? = { _, _, _ -> null },
     ): WorldBookActivationResult {
         if (books.isEmpty()) {
@@ -92,6 +94,11 @@ class WorldBookEngine(
 
         val preparedContent = java.util.IdentityHashMap<WorldBookEntryDefinition, String>()
         val sourceBooks = java.util.IdentityHashMap<WorldBookEntryDefinition, String>()
+        val stateSources = mutableSetOf<Pair<String, String>>()
+        // The macro hides private fields recursively. Only an unfiltered object can replace the full checkpoint.
+        val completeState by lazy {
+            macroContext.legacyStateJson?.let { it.startsWith('{') && MessageVariableFormatter.format(it, yaml = false) == it } == true
+        }
         books.forEach { book ->
             activationOverrides.books[book.id]?.let { enabled ->
                 trace += CompilationTraceEntry(
@@ -106,7 +113,6 @@ class WorldBookEngine(
             activateBook(
                 book,
                 characterScan,
-                additionalScanText,
                 projectedHistory,
                 states,
                 messageCount,
@@ -118,12 +124,14 @@ class WorldBookEngine(
                 forcedEntries[book.id].orEmpty(),
             ) { originalEntry ->
                 val prepared = prepareEntry(book.id, originalEntry, transaction)
-                val content = prepared?.content ?: if (originalEntry.id in literalEntryIds) originalEntry.content else {
-                    macroEngine.evaluate(originalEntry.content, macroContext, transaction).also {
+                var rootState: String? = null
+                val content = prepared?.content ?: run {
+                    macroEngine.evaluate(originalEntry.content, macroContext, transaction) { rootState = it }.also {
                         diagnostics += it.diagnostics
                     }.text
                 }
                 val entry = originalEntry.copy(content = content)
+                if (rootState?.let { it in content } == true && completeState) stateSources += book.id to entry.id
                 sourceBooks[entry] = book.id
                 if (prepared != null) preparedContent[entry] = prepared.promptText
                 activated += entry
@@ -145,7 +153,6 @@ class WorldBookEngine(
 
         val evaluated = activated.mapNotNull { entry ->
             if (entry in preparedContent) return@mapNotNull preparedContent.getValue(entry).takeIf(String::isNotBlank)?.let { entry to it }
-            if (entry.id in literalEntryIds) return@mapNotNull entry to entry.content
             val regexed = regexEngine.apply(
                 text = entry.content,
                 rules = regexRules,
@@ -164,7 +171,7 @@ class WorldBookEngine(
                 "“${entry.comment.ifBlank { entry.name }.ifBlank { "世界书内容" }}”设为始终注入，但处理后没有正文；请恢复内容或修改使用方式", entry.id)
         }
         val injections = evaluated
-            .groupBy { (entry, _) -> InjectionKey(entry.position, entry.depth, entry.role, entry.outletName, entry.id in literalEntryIds, required(entry)) }
+            .groupBy { (entry, _) -> InjectionKey(entry.position, entry.depth, entry.role, entry.outletName, required(entry)) }
             .map { (key, values) ->
                 WorldBookInjection(
                     position = key.position,
@@ -173,7 +180,6 @@ class WorldBookEngine(
                     outletName = key.outletName,
                     content = values.sortedBy { it.first.insertionOrder }.joinToString("\n") { it.second },
                     entryIds = values.map { it.first.id },
-                    literal = key.literal,
                     required = key.required,
                 )
             }
@@ -184,14 +190,19 @@ class WorldBookEngine(
             runtimeState = states,
             diagnostics = diagnostics.distinctBy { it.code to it.sourceId },
             trace = trace,
-            entryTexts = evaluated.map { (entry, text) -> WorldBookEntryText(sourceBooks.getValue(entry), entry.id, text) },
+            entryTexts = evaluated.map { (entry, text) ->
+                val bookId = sourceBooks.getValue(entry)
+                // Depth groups trim the outside of the joined text before restoring literal
+                // markers. Verify the visible entry, keeping all whitespace inside its body.
+                val visible = if (entry.position == WorldBookPosition.AT_DEPTH && !required(entry)) text.trim() else text
+                WorldBookEntryText(bookId, entry.id, visible, text == entry.content && (bookId to entry.id) in stateSources)
+            },
         )
     }
 
     private fun activateBook(
         book: WorldBookDefinition,
         characterScan: WorldBookCharacterScan,
-        additionalScanText: String,
         projectedHistory: List<ConversationMessage>,
         states: Map<String, WorldBookEntryRuntimeState>,
         messageCount: Int,
@@ -250,7 +261,7 @@ class WorldBookEngine(
                 val scanDepth = (entry.scanDepth ?: book.scanDepth ?: DEFAULT_SCAN_DEPTH).coerceAtLeast(0)
                 val historyText = projectedHistory.takeLast(scanDepth).joinToString("\n") { it.content }
                 val scan = (if (scanDepth == 0) emptyList() else characterScan.forEntry(entry) +
-                    listOf(historyText, additionalScanText, recursiveScan))
+                    listOf(historyText, recursiveScan))
                     .filter(String::isNotBlank)
                     .joinToString("\n")
                 // 「必定生效」：该书已启用条目按常开处理。除关键字与概率外的规则照常应用。
@@ -539,7 +550,6 @@ class WorldBookEngine(
         val depth: Int,
         val role: ContentRole,
         val outletName: String,
-        val literal: Boolean,
         val required: Boolean,
     )
 

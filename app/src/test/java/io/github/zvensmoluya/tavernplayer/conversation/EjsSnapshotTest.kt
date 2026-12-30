@@ -38,14 +38,18 @@ class EjsSnapshotTest {
     @Test fun `missing pre-reply state falls back only to the requested visible prefix`() {
         val chat = record(
             variant("before", data("""{"a":{"nested":1}}""")).copy(
-                runtimeStateAfter = ConversationRuntimeState(browserChatVariables = data("""{"a":{"old":true},"keep":2}"""))),
+                runtimeStateAfter = ConversationRuntimeState(browserChatVariables = data("""{"stale":1}""")),
+                browserHead = ConversationRuntimeState(browserChatVariables = data("""{"a":{"old":true},"keep":2}"""))),
+            variant("hidden").copy(browserHidden = true,
+                browserHead = ConversationRuntimeState(browserChatVariables = data("""{"secret":3}"""))),
             variant("future", data("""{"secret":1}""")),
         ).copy(runtimeState = ConversationRuntimeState(browserChatVariables = data("""{"secret":2}""")))
-        val snap = chat.ejsSnapshot(chat.promptMessages().take(1), null, "regenerate")
+        val prefix = chat.turns.dropLast(1)
+        val snap = chat.ejsSnapshot(chat.promptMessages().take(1), prefix.promptCheckpoint(), "regenerate")
         assertEquals(data("""{"a":{"nested":1},"keep":2}"""), snap.variables)
         assertEquals(data("""{"a":{"old":true},"keep":2}"""), snap.localVariables)
         assertEquals(setOf("before"), snap.messages.keys)
-        assertEquals(data("{}"), chat.ejsSnapshot(emptyList(), null, "regenerate").variables)
+        assertEquals(data("{}"), chat.ejsSnapshot(emptyList(), emptyList<ConversationTurn>().promptCheckpoint(), "regenerate").variables)
     }
 
     @Test fun `the generation checkpoint owns MVU even with stale history or an independent message`() {

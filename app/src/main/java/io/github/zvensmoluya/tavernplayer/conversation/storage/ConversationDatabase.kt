@@ -151,6 +151,20 @@ interface ConversationDao {
     @Query("INSERT INTO generation_part (generationId, kind, position, metadata, content) " +
         "SELECT :target, kind, position, metadata, content FROM generation_part WHERE generationId = :source")
     fun copyPlanParts(source: String, target: String)
+    // Probe each candidate's composite primary key once. A long chat can have millions
+    // of legacy detail rows and only a few hundred candidates to compact.
+    @Query("""SELECT v.id FROM variant v JOIN conversation_turn t ON t.id = v.turnId
+        JOIN conversation_summary s ON s.id = t.conversationId
+        WHERE s.executionMode = 'BROWSER' AND EXISTS (
+            SELECT 1 FROM generation_part p WHERE p.generationId = v.id
+            AND p.kind IN ('message', 'sent', 'trace', 'sent-structure')
+        ) ORDER BY v.id""")
+    fun legacyPlans(): List<String>
+    @Query("SELECT EXISTS(SELECT 1 FROM generation_part WHERE generationId = :id AND kind IN ('message', 'sent', 'trace', 'sent-structure'))")
+    fun hasLegacyParts(id: String): Boolean
+    @Query("""SELECT EXISTS(SELECT 1 FROM stream_progress p JOIN conversation_summary s
+        ON p.conversationId = s.id WHERE s.executionMode = 'BROWSER')""")
+    fun hasStreams(): Boolean
     @Query("SELECT * FROM generation WHERE id = :id") fun plan(id: String): PlanRow?
     @Query("SELECT * FROM generation_part WHERE generationId = :id ORDER BY kind, position") fun planParts(id: String): List<PlanPartRow>
     @Query("SELECT * FROM runtime_operation WHERE variantId = :id ORDER BY position, id") fun operations(id: String): List<OperationRow>
@@ -158,7 +172,7 @@ interface ConversationDao {
     @Query("SELECT * FROM stream_progress WHERE id = :id") fun stream(id: String): StreamRow?
     @Query("SELECT * FROM stream_chunk WHERE generationId = :id ORDER BY seq") fun chunks(id: String): List<ChunkRow>
     @Query("SELECT * FROM legacy_import WHERE id = :id") fun imported(id: String): ImportRow?
-    @Query("DELETE FROM content_blob WHERE id NOT IN (SELECT ref FROM (SELECT `character` AS ref FROM conversation_head UNION ALL SELECT `persona` AS ref FROM conversation_head UNION ALL SELECT `runtime` AS ref FROM conversation_head UNION ALL SELECT `worldBook` AS ref FROM conversation_head UNION ALL SELECT `source` AS ref FROM variant UNION ALL SELECT `canonical` AS ref FROM variant UNION ALL SELECT `reasoning` AS ref FROM variant UNION ALL SELECT `confirmation` AS ref FROM variant UNION ALL SELECT `before` AS ref FROM variant UNION ALL SELECT `projectionBefore` AS ref FROM variant UNION ALL SELECT `after` AS ref FROM variant UNION ALL SELECT `browserHead` AS ref FROM variant UNION ALL SELECT `runtime` AS ref FROM generation UNION ALL SELECT `content` AS ref FROM generation_part UNION ALL SELECT `content` AS ref FROM runtime_operation UNION ALL SELECT `context` AS ref FROM stream_progress UNION ALL SELECT `preview` AS ref FROM stream_progress UNION ALL SELECT `content` AS ref FROM stream_chunk) WHERE ref IS NOT NULL)") fun collectUnusedBlobs()
+    @Query("DELETE FROM content_blob WHERE rowid IN (SELECT rowid FROM content_blob WHERE id NOT IN (SELECT ref FROM (SELECT `character` AS ref FROM conversation_head UNION ALL SELECT `persona` AS ref FROM conversation_head UNION ALL SELECT `runtime` AS ref FROM conversation_head UNION ALL SELECT `worldBook` AS ref FROM conversation_head UNION ALL SELECT `source` AS ref FROM variant UNION ALL SELECT `canonical` AS ref FROM variant UNION ALL SELECT `reasoning` AS ref FROM variant UNION ALL SELECT `confirmation` AS ref FROM variant UNION ALL SELECT `before` AS ref FROM variant UNION ALL SELECT `projectionBefore` AS ref FROM variant UNION ALL SELECT `after` AS ref FROM variant UNION ALL SELECT `browserHead` AS ref FROM variant UNION ALL SELECT `runtime` AS ref FROM generation UNION ALL SELECT `content` AS ref FROM generation_part UNION ALL SELECT `content` AS ref FROM runtime_operation UNION ALL SELECT `context` AS ref FROM stream_progress UNION ALL SELECT `preview` AS ref FROM stream_progress UNION ALL SELECT `content` AS ref FROM stream_chunk) WHERE ref IS NOT NULL) LIMIT 2048)") fun collectUnusedBlobs(): Int
     @Upsert fun put(value: HeadRow)
     @Upsert fun put(value: ConversationSummary)
     @Upsert fun put(value: DraftRow)

@@ -79,7 +79,7 @@ class SPresetPostProcessingTest {
         val protected = listOf(
             message(SYSTEM, "pinned").copy(required = true),
             message(ASSISTANT, "signed").copy(reasoning = listOf(ReasoningBlock("r", "s")), adapterId = "adapter"),
-        ) + listOf(TURN_GUIDANCE_STAGE, "conversation-state", "mvu-state", "assistant-state-contract", "assistant-state-reminder")
+        ) + listOf(TURN_GUIDANCE_STAGE, "mvu-state")
             .map { message(SYSTEM, it).copy(origin = PromptOrigin(it, listOf("id"))) }
         for (mode in listOf("merge", "single", "strict")) {
             val result = (listOf(message(USER, "before")) + protected + message(USER, "after")).processed(mode)

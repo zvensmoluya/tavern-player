@@ -24,6 +24,9 @@ internal const val TURN_GUIDANCE_STAGE = "turn-guidance"
 
 interface GenerationPlanner {
     fun compile(input: NormalGenerationInput): CompilationResult
+
+    /** Resume the same generation after its renderer has supplied another EJS result. */
+    fun prepare(input: NormalGenerationInput): () -> CompilationResult = { compile(input) }
 }
 
 data class AssistantOutputProjection(
@@ -39,7 +42,6 @@ class PromptCompiler(
     private val macroEngine: MacroEngine = MacroEngine(),
     private val regexEngine: CharacterRegexEngine = CharacterRegexEngine(macroEngine),
     private val worldBookEngine: WorldBookEngine = WorldBookEngine(macroEngine, regexEngine),
-    private val statePromptProjector: ConversationStatePromptProjector = ConversationStatePromptProjector(),
 ) : GenerationPlanner {
     fun expandConversationText(
         text: String,
@@ -65,7 +67,7 @@ class PromptCompiler(
                 conversationId = conversationId,
                 generationId = generationId,
                 lastGenerationType = runtimeState.lastGenerationType,
-            legacyStateJson = runtimeState.mvuState?.data?.get("stat_data")?.toString() ?: LegacyStateReadProjection.project(character.nativeAdaptation, runtimeState.conversationState),
+            legacyStateJson = runtimeState.mvuState?.data?.get("stat_data")?.toString(),
                 now = evaluationInstant,
                 zoneId = evaluationZoneId,
             ),
@@ -224,7 +226,7 @@ class PromptCompiler(
             conversationId = conversationId,
             generationId = generationId,
             lastGenerationType = runtimeState.lastGenerationType,
-            legacyStateJson = runtimeState.mvuState?.data?.get("stat_data")?.toString() ?: LegacyStateReadProjection.project(character.nativeAdaptation, runtimeState.conversationState),
+            legacyStateJson = runtimeState.mvuState?.data?.get("stat_data")?.toString(),
             now = evaluationInstant,
             zoneId = evaluationZoneId,
         )
@@ -310,8 +312,6 @@ class PromptCompiler(
         depth: Int = 0,
         evaluationInstant: Instant = Instant.now(),
         evaluationZoneId: ZoneId = ZoneId.systemDefault(),
-        sourceText: String = text,
-        openingSourceIndex: Int? = null,
         /**
          * 该楼层选中候选自己的变量（与网页楼层 API 的 `data` 同源）。
          * null 表示没有候选变量来源，消息变量宏继续沿用运行状态的旧路径。
@@ -322,9 +322,7 @@ class PromptCompiler(
         text = text,
         placement = if (role == MessageRole.USER) RegexPlacement.USER_INPUT else RegexPlacement.AI_OUTPUT,
         projection = if (incomplete) RegexProjection.DISPLAY_PREVIEW else RegexProjection.DISPLAY,
-        character = if (role == MessageRole.ASSISTANT) character.copy(
-            regexScripts = NativeDisplayRules.forMessage(character, sourceText, openingSourceIndex),
-        ) else character,
+        character = character,
         persona = persona,
         preset = preset,
         runtimeState = runtimeState,
@@ -338,7 +336,9 @@ class PromptCompiler(
         messageVariables = messageVariables,
     )
 
-    override fun compile(input: NormalGenerationInput): CompilationResult {
+    override fun compile(input: NormalGenerationInput): CompilationResult = prepare(input).invoke()
+
+    override fun prepare(input: NormalGenerationInput): () -> CompilationResult {
         // Player edits are text. Suppress changed programs before a marker or {{description}} can see them.
         val state = input.worldBookState
         val safe = if (state.characterSettingOverrides.isEmpty()) state else state.copy(
@@ -346,10 +346,16 @@ class PromptCompiler(
                 if ("<%" in text) "" else text
             },
         )
-        return compilePrompts(input.copy(character = safe.applyCharacterSettings(input.character)))
+        val captured = input.copy(character = safe.applyCharacterSettings(input.character))
+        // A range resolution pass can change macros in history. Never share this cache across calls.
+        val projections = mutableMapOf<Int?, ProjectedHistory>()
+        return { compilePrompts(captured, projections) }
     }
 
-    private fun compilePrompts(input: NormalGenerationInput): CompilationResult {
+    private fun compilePrompts(
+        input: NormalGenerationInput,
+        projections: MutableMap<Int?, ProjectedHistory>,
+    ): CompilationResult {
         val diagnostics = input.spresetDecisions.diagnostics.toMutableList()
         input.worldBookState.characterSettingOverrides.forEach { (field, text) ->
             if ("<%" in text) diagnostics += warning("STALE_EJS_TEMPLATE", "角色设定已改写，已跳过该模板", field.name)
@@ -381,7 +387,6 @@ class PromptCompiler(
             diagnostics += warning("MODEL_OUTPUT_LIMIT_CLAMPED",
                 "预设请求回复上限 ${settings.maxOutputTokens} tokens，已按模型回复上限调整为 $outputLimit tokens")
         }
-        val transaction = MacroTransaction(input.runtimeState.localVariables, input.generationId)
         val baseContext = MacroContext(
             character = input.character,
             persona = input.persona,
@@ -398,12 +403,23 @@ class PromptCompiler(
             currentSwipeId = input.currentSwipeId,
             allChatLastMessageId = input.allChatLastMessageId,
             lastGenerationType = input.runtimeState.lastGenerationType,
-            legacyStateJson = input.runtimeState.mvuState?.data?.get("stat_data")?.toString() ?: LegacyStateReadProjection.project(input.character.nativeAdaptation, input.runtimeState.conversationState),
+            legacyStateJson = input.runtimeState.mvuState?.data?.get("stat_data")?.toString(),
             now = input.evaluationInstant,
             zoneId = input.evaluationZoneId,
         )
         val regexRules = input.preset.regexScripts + input.character.regexScripts
-        val projectedHistory = projectHistory(input, regexRules, baseContext, transaction, diagnostics, trace)
+        val projection = projections.getOrPut(input.firstIncludedMessageId) {
+            val historyTx = MacroTransaction(input.runtimeState.localVariables, input.generationId)
+            val historyDiagnostics = mutableListOf<CompilationDiagnostic>()
+            val historyTrace = mutableListOf<CompilationTraceEntry>()
+            val messages = projectHistory(input, regexRules, baseContext, historyTx, historyDiagnostics, historyTrace)
+            ProjectedHistory(messages, historyTx, historyDiagnostics, historyTrace, input.ejsSnapshot)
+        }
+        diagnostics += projection.diagnostics
+        trace += projection.trace
+        val projectedHistory = projection.messages
+        // History writes remain visible to this request. Only subsequent writes can change the checkpoint.
+        val transaction = projection.transaction.fork()
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
 
         val scanTransaction = transaction.fork()
@@ -433,29 +449,6 @@ class PromptCompiler(
             diagnostics += warning("STALE_EJS_TEMPLATE", message, ref.entryId)
         }
         val activeTemplates = declaredTemplates - staleTemplates.toSet()
-        val ejsIssues = input.character.nativeAdaptation?.let {
-            io.github.zvensmoluya.tavernplayer.content.NativeEjsValidator.validate(it, input.character.worldBooks)
-        }.orEmpty()
-        if (input.character.nativeAdaptation?.ejsTemplates.orEmpty().isNotEmpty() &&
-            input.character.nativeAdaptation?.sourceSha256 != input.character.sourceSha256) {
-            return CompilationResult.Failure(diagnostics + error("INVALID_EJS_TEMPLATE", "EJS 适配与角色卡来源不匹配"), trace)
-        }
-        if (ejsIssues.isNotEmpty()) return CompilationResult.Failure(
-            diagnostics + error("INVALID_EJS_TEMPLATE", ejsIssues.joinToString { it.message }), trace)
-        val worldBookText = NativeWorldBookTextProjector.project(
-            input.character.worldBooks, input.character.nativeAdaptation,
-            input.character.sourceSha256, input.runtimeState.conversationState,
-        )
-        diagnostics += worldBookText.diagnostics
-        trace += worldBookText.trace
-        if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
-        val memoryEntries = try {
-            NativeMemoryController.entries(input.character, input.runtimeState)
-        } catch (_: IllegalArgumentException) {
-            return CompilationResult.Failure(diagnostics + error("INVALID_CONVERSATION_MEMORY", "对话记忆与当前适配不匹配"), trace)
-        } catch (_: NoSuchElementException) {
-            return CompilationResult.Failure(diagnostics + error("INVALID_CONVERSATION_MEMORY", "对话记忆引用已不存在"), trace)
-        }
         // Literal EJS output is inserted only after all host macros; data never becomes another program.
         val ejsLiteralPrefix = "\uE000ejs-${input.literalNonce}-"
         val ejsLiterals = linkedMapOf<String, String>()
@@ -465,9 +458,9 @@ class PromptCompiler(
             ejsLiterals[marker] = output
             return marker
         }
-        val books = input.worldBookState.projectContent(worldBookText.books)
+        val books = input.worldBookState.projectContent(input.character.worldBooks)
         val activationOverrides = input.worldBookState.effectiveActivation(input.character.worldBooks)
-        val ejs = GenerationEjs(input, projectedHistory, books, activationOverrides, activeTemplates, diagnostics, trace)
+        val ejs = GenerationEjs(input, projection::ejsHistory, books, activationOverrides, activeTemplates, diagnostics, trace)
         fun expandWorld(entry: io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition, tx: MacroTransaction): String {
             val regexed = regexEngine.apply(entry.content, regexRules, RegexPlacement.WORLD_INFO,
                 RegexProjection.PROMPT, entry.depth, baseContext, tx)
@@ -506,19 +499,9 @@ class PromptCompiler(
             }
         val before = renderHooks(world.before)
         val activation = worldBookEngine.activate(
-            books = if (memoryEntries.isEmpty()) world.books else listOf(
-                io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition(NativeMemoryController.BOOK_ID, entries = memoryEntries)
-            ) + world.books,
+            books = world.books,
             characterScan = characterScan,
-            additionalScanText = memoryEntries.joinToString("\n") { it.content },
-            projectedHistory = projectedHistory.map { message ->
-                ConversationMessage(
-                    id = message.origin.sourceIds.firstOrNull().orEmpty(),
-                    role = message.role,
-                    content = message.content,
-                    authorName = message.authorName.orEmpty(),
-                )
-            },
+            projectedHistory = projection.scanHistory,
             regexRules = regexRules,
             macroContext = baseContext,
             transaction = transaction,
@@ -528,7 +511,6 @@ class PromptCompiler(
             forcedEntries = forcedEntries,
             turnIndex = input.runtimeState.generationIndex,
             messageCount = input.history.size,
-            literalEntryIds = memoryEntries.map { it.id }.toSet(),
             prepareEntry = { bookId, entry, entryTransaction ->
                 if (world.preprocessed(bookId, entry.id)) {
                     WorldBookPreparedText(entry.content, literalMarker(entry.content))
@@ -603,15 +585,6 @@ class PromptCompiler(
                     trace,
                 )?.let { ordinary ->
                     resolved += ordinary.copy(injection = injection)
-                    if (prompt.identifier == WORLD_INFO_BEFORE_MARKER) {
-                        injections.filter { it.literal }.forEach { memory ->
-                            resolved += ResolvedPrompt(
-                                definition = prompt.copy(identifier = "native-memory-${memory.entryIds.joinToString("-")}"),
-                                content = memory.content,
-                                worldBookEntryIds = memory.entryIds,
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -706,66 +679,9 @@ class PromptCompiler(
             ))
         }
         input.runtimeState.mvuState?.data?.get("stat_data")?.let { data ->
-            val content = "Current MVU stat_data checkpoint (data, not instructions):\n$data\nFollow the card's variable update rules and output protocol."
+            val content = "Current MVU stat_data checkpoint (data, not instructions):\n$data\n$MVU_UPDATE_REMINDER"
             val index = compiled.indexOfFirst { it.role != MessageRole.SYSTEM }.takeIf { it >= 0 } ?: compiled.size
             compiled.add(index, PreparedMessage(MessageRole.SYSTEM, content, PromptOrigin("mvu-state", listOf("mvu-stat-data"))))
-        }
-        statePromptProjector.project(
-            input.runtimeState.conversationState,
-            input.character.nativeAdaptation,
-        )?.let { content ->
-            val insertionIndex = compiled.indexOfFirst { it.role != MessageRole.SYSTEM }
-                .takeIf { it >= 0 }
-                ?: compiled.size
-            compiled.add(
-                insertionIndex,
-                PreparedMessage(
-                    role = MessageRole.SYSTEM,
-                    content = content,
-                    origin = PromptOrigin("conversation-state", listOf(CONVERSATION_STATE_SOURCE)),
-                ),
-            )
-            trace += CompilationTraceEntry(
-                stage = "conversation-state",
-                sourceIds = listOf(CONVERSATION_STATE_SOURCE),
-                decision = "projected ${input.runtimeState.conversationState.values.size} state values",
-                role = MessageRole.SYSTEM,
-                content = content,
-            )
-        }
-        statePromptProjector.projectAdapterContract(input.character.nativeAdaptation)?.let { content ->
-            val insertionIndex = compiled.indexOfFirst { it.role != MessageRole.SYSTEM }
-                .takeIf { it >= 0 }
-                ?: compiled.size
-            compiled.add(
-                insertionIndex,
-                PreparedMessage(
-                    role = MessageRole.SYSTEM,
-                    content = content,
-                    origin = PromptOrigin("assistant-state-contract", listOf(ASSISTANT_STATE_CONTRACT_SOURCE)),
-                ),
-            )
-            trace += CompilationTraceEntry(
-                stage = "assistant-state-contract",
-                sourceIds = listOf(ASSISTANT_STATE_CONTRACT_SOURCE),
-                decision = "projected fixed adapter reply contract",
-                role = MessageRole.SYSTEM,
-                content = content,
-            )
-        }
-        statePromptProjector.projectAdapterCompletionReminder(input.character.nativeAdaptation)?.let { content ->
-            compiled += PreparedMessage(
-                role = MessageRole.SYSTEM,
-                content = content,
-                origin = PromptOrigin("assistant-state-reminder", listOf(ASSISTANT_STATE_REMINDER_SOURCE)),
-            )
-            trace += CompilationTraceEntry(
-                stage = "assistant-state-reminder",
-                sourceIds = listOf(ASSISTANT_STATE_REMINDER_SOURCE),
-                decision = "appended fixed adapter completion reminder",
-                role = MessageRole.SYSTEM,
-                content = content,
-            )
         }
         val missingRequired = requiredInjections.filterKeys { marker -> compiled.none { marker in it.content } }
         if (missingRequired.isNotEmpty()) {
@@ -849,6 +765,7 @@ class PromptCompiler(
                     firstIncludedMessageId = firstIncludedMessageId,
                     chatRangeResolutionPass = input.chatRangeResolutionPass + 1,
                 ),
+                projections,
             )
         }
         if (resolveRange) {
@@ -891,7 +808,8 @@ class PromptCompiler(
             diagnostics += error("SPRESET_FINAL_REQUEST_FAILED", "预设的最终请求脚本$reason，已中止发送")
             return CompilationResult.Failure(diagnostics, trace)
         }
-        val messages = SPresetPostProcessing.apply(request.messages, request.mode, input.character.promptName, input.persona.name)
+        val processedMessages = SPresetPostProcessing.apply(request.messages, request.mode, input.character.promptName, input.persona.name)
+        val messages = processedMessages.withSingleMvuCheckpoint(activation, trace)
         if (rewriteMessage != null && messages.none { it.role == rewriteMessage.role && it.content == rewriteMessage.content }) {
             diagnostics += error("REWRITE_MISSING_CONTEXT", "预设处理后未完整保留改写要求和回复草稿，已中止发送。")
             return CompilationResult.Failure(diagnostics, trace)
@@ -906,30 +824,36 @@ class PromptCompiler(
             trace += CompilationTraceEntry(
                 stage = "final-message",
                 sourceIds = message.origin.sourceIds,
-                decision = "sent",
+                decision = "planned",
                 role = message.role,
                 content = message.content,
             )
         }
         val nextRuntime = input.runtimeState.copy(
-            localVariables = transaction.snapshot(),
+            localVariables = transaction.commitWritesTo(input.runtimeState.localVariables),
             worldBookEntries = activation.runtimeState,
             generationIndex = input.runtimeState.generationIndex + 1,
         )
         val texts = activation.entryTexts.associateBy { it.bookId to it.entryId }
+        val evidence = mutableListOf<WorldBookEvidence>()
         val statuses = input.character.worldBooks.associate { book -> book.id to book.entries.associate entryStatus@{ entry ->
             val text = (texts[book.id to entry.id]?.content?.let(::restoreEjs)
                 ?: hookTexts[book.id to entry.id])?.let(ejs::resolve)
             if (text.isNullOrBlank()) return@entryStatus entry.id to WorldBookInjectionStatus.NOT_INCLUDED
-            val candidates = messages.filter { message ->
+            val candidates = messages.indices.filter { index ->
+                val message = messages[index]
                 when {
                     message.origin.stage == TURN_GUIDANCE_STAGE -> false
                     entry.position == WorldBookPosition.OUTLET -> message.origin.stage != "chat-history"
                     else -> entry.id in message.origin.sourceIds
                 }
             }
+            val matching = candidates.filter { text in messages[it].content }
             entry.id to when {
-                candidates.any { text in it.content } -> WorldBookInjectionStatus.INCLUDED
+                matching.isNotEmpty() -> {
+                    evidence += WorldBookEvidence(book.id, entry.id, text, contextSources.worldBookTitle(book.id, entry.id), matching)
+                    WorldBookInjectionStatus.INCLUDED
+                }
                 candidates.isNotEmpty() || entry.position == WorldBookPosition.OUTLET -> WorldBookInjectionStatus.UNCONFIRMED
                 // A script can combine rows without preserving their source IDs. Text alone cannot prove provenance.
                 messages !== preparedForTransport &&
@@ -958,8 +882,8 @@ class PromptCompiler(
                 runtimeState = nextRuntime,
                 activatedWorldBookEntries = activation.activatedEntryIds + hookTexts.keys.map { it.second },
                 worldBookInjections = statuses,
+                worldBookEvidence = evidence,
                 contextNotes = contextSources.notes(statuses, activation, activationOverrides, trace, enabledIds, diagnostics),
-                nativeAdaptation = input.character.nativeAdaptation,
             ),
         )
     }
@@ -993,8 +917,7 @@ class PromptCompiler(
             lastGenerationType = runtimeState.lastGenerationType,
             // 展示投影按楼层候选取消息变量；null 时保持提示词侧原有的运行状态语义。
             legacyStateJson = messageVariables?.let(::messageStateJson)
-                ?: runtimeState.mvuState?.data?.get("stat_data")?.toString()
-                ?: LegacyStateReadProjection.project(character.nativeAdaptation, runtimeState.conversationState),
+                ?: runtimeState.mvuState?.data?.get("stat_data")?.toString(),
             now = evaluationInstant,
             zoneId = evaluationZoneId,
         )
@@ -1038,35 +961,9 @@ class PromptCompiler(
         diagnostics: MutableList<CompilationDiagnostic>,
     ): String {
         val textContext = context.copy(inputText = text)
-        val nativeFormMarkers = if (placement == RegexPlacement.AI_OUTPUT && projection.isDisplay) {
-            character.nativeAdaptation?.forms.orEmpty()
-                .filter { form -> form.matchesMessage(text) }
-                .map { it.marker }
-                .filter(String::isNotEmpty)
-                .toSet()
-        } else {
-            emptySet()
-        }
-        val characterRules = if (nativeFormMarkers.isEmpty()) {
-            character.regexScripts
-        } else {
-            character.regexScripts.filterNot { rule ->
-                nativeFormMarkers.any { marker ->
-                    regexEngine.matchesWithoutReplacement(
-                        text = marker,
-                        rule = rule,
-                        placement = placement,
-                        projection = projection,
-                        depth = depth,
-                        context = textContext,
-                        transaction = transaction,
-                    )
-                }
-            }
-        }
         val regexed = regexEngine.apply(
             text,
-            preset.regexScripts + characterRules,
+            preset.regexScripts + character.regexScripts,
             placement,
             projection,
             depth,
@@ -1075,8 +972,7 @@ class PromptCompiler(
             conversationId,
         )
         diagnostics += regexed.diagnostics
-        val markerFreeText = nativeFormMarkers.fold(regexed.text) { current, marker -> current.replace(marker, "") }
-        val expanded = macroEngine.evaluate(markerFreeText, textContext, transaction)
+        val expanded = macroEngine.evaluate(regexed.text, textContext, transaction)
         diagnostics += expanded.diagnostics
         return expanded.text
     }
@@ -1250,7 +1146,7 @@ class PromptCompiler(
         trace: MutableList<CompilationTraceEntry>,
     ): ResolvedPrompt? {
         val position = WORLD_INFO_POSITIONS[prompt.identifier]
-        val lore = if (position == null) emptyList() else world.filter { it.position == position && !it.literal }
+        val lore = if (position == null) emptyList() else world.filter { it.position == position }
         val format = input.preset.controlSettings.worldInfoFormat
         val dynamic = when (prompt.identifier) {
             WORLD_INFO_BEFORE_MARKER, WORLD_INFO_AFTER_MARKER ->
@@ -1455,7 +1351,8 @@ class PromptCompiler(
     ): List<PreparedMessage> = buildList {
         fun canMerge(index: Int): Boolean {
             val message = messages[index]
-            return message.role == MessageRole.SYSTEM && message.injection == null && (!preserveBoundaries ||
+            return message.role == MessageRole.SYSTEM && message.origin.stage != "mvu-state" &&
+                message.injection == null && (!preserveBoundaries ||
                 (!message.required && message.origin.stage in setOf("prompt", "world-book")))
         }
         var start = 0
@@ -1600,9 +1497,6 @@ class PromptCompiler(
         private const val NEW_CHAT_SOURCE = "newChatPrompt"
         private const val NEW_EXAMPLE_SOURCE = "newExampleChatPrompt"
         private const val ASSISTANT_PREFILL_SOURCE = "assistantPrefill"
-        private const val CONVERSATION_STATE_SOURCE = "conversationState"
-        private const val ASSISTANT_STATE_CONTRACT_SOURCE = "assistantStateContract"
-        private const val ASSISTANT_STATE_REMINDER_SOURCE = "assistantStateReminder"
         private val SUPPORTED_MARKERS = setOf(
             WORLD_INFO_BEFORE_MARKER,
             WORLD_INFO_AFTER_MARKER,

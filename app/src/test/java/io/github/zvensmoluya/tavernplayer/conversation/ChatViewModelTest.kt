@@ -110,14 +110,16 @@ class ChatViewModelTest {
                 1 -> {
                     emit(GenerationEvent.TextDelta("判定"))
                     emit(GenerationEvent.ReasoningSignature("first signature"))
-                    emit(GenerationEvent.Usage(GenerationUsage(100, 20, 120, reasoningTokens = 8)))
+                    emit(GenerationEvent.Usage(GenerationUsage(100, 20, 120, cachedTokens = 0,
+                        reasoningTokens = 8, cacheWriteTokens = 80)))
                     emit(GenerationEvent.ToolCalls(listOf(roll)))
                     emit(GenerationEvent.Finished("tool_calls"))
                 }
                 2 -> {
                     emit(GenerationEvent.Usage(GenerationUsage(inputTokens = 200)))
                     emit(GenerationEvent.TextDelta("结束。"))
-                    emit(GenerationEvent.Usage(GenerationUsage(200, 13, 213, reasoningTokens = 5)))
+                    emit(GenerationEvent.Usage(GenerationUsage(200, 13, 213, cachedTokens = 80,
+                        reasoningTokens = 5, cacheWriteTokens = 0)))
                     emit(GenerationEvent.Finished("stop"))
                 }
                 else -> {
@@ -158,6 +160,9 @@ class ChatViewModelTest {
             assertEquals(33L, candidate.outputTokens)
             assertEquals(333L, candidate.totalTokens)
             assertEquals(13L, candidate.reasoningTokens)
+            assertEquals(80L, candidate.cachedTokens)
+            assertEquals(80L, candidate.cacheWriteTokens)
+            assertEquals(listOf(0L, 80L), candidate.requestUsages.map { it.cachedTokens })
             assertNotNull(candidate.generationPlan!!.sentReasoning)
             val execution = candidate.generationPlan!!.nativeToolCall!!
             assertEquals(candidate.generationPlan!!.sentReasoning, execution.followUpReasoning)
@@ -177,6 +182,7 @@ class ChatViewModelTest {
             val original = vm.uiState.value.lastTrace!!.plan!!.nativeToolCall!!
             assertNotNull(original.followUpReasoning)
             assertEquals(13L, vm.uiState.value.lastTrace!!.usage!!.reasoningTokens)
+            assertEquals(listOf(80L, 0L), vm.uiState.value.lastTrace!!.requestUsages.map { it.cacheWriteTokens })
             assertEquals(plans[1].messages.last().injection!!.toolResults.single().content, original.result)
             vm.branchFromMessage(vm.uiState.value.messages.last().message.id)
             assertNotEquals(id, vm.uiState.value.conversationId)
@@ -1832,15 +1838,18 @@ class ChatViewModelTest {
     fun `failure before text keeps user and retry does not duplicate it`() = runTest {
         val outcomes = mutableListOf<ReplyResult>()
         var fail = true
-        val generator = FakeGenerator { connection, _ ->
+        val character = DemoConversationContent.character.copy(worldBooks = listOf(
+            WorldBookDefinition("world", entries = listOf(WorldBookEntryDefinition("entry", constant = true, content = "lore")))))
+        val generator = FakeGenerator { connection, plan ->
             flow {
-                emit(GenerationEvent.RequestPrepared(preview(connection)))
+                emit(GenerationEvent.RequestPrepared(GenerationRequestMapper.map(connection, plan).preview))
+                emit(GenerationEvent.Diagnostic("routing"))
                 if (fail) throw GatewayException.Network(IOException("offline"))
                 emit(GenerationEvent.TextDelta("现在可以了。"))
                 emit(GenerationEvent.Finished("stop"))
             }
         }
-        val viewModel = viewModel(generator, replies = ReplyTracker { _, result -> outcomes.add(result) })
+        val viewModel = viewModel(generator, character, replies = ReplyTracker { _, result -> outcomes.add(result) })
 
         viewModel.updateInput("你好")
         viewModel.send()
@@ -1851,6 +1860,9 @@ class ChatViewModelTest {
         assertEquals(listOf(MessageRole.ASSISTANT, MessageRole.USER), viewModel.uiState.value.messages.map { it.message.role })
         assertTrue(viewModel.uiState.value.retryAvailable)
         assertTrue(viewModel.uiState.value.lastTrace?.plan?.sentPassages.orEmpty().isEmpty())
+        val pending = viewModel.uiState.value.lastTrace!!.plan!!
+        assertEquals(WorldBookInjectionStatus.UNCONFIRMED, pending.worldBookInjections!!["world"]?.get("entry"))
+        assertTrue(pending.contextNotes.any { "尚未收到模型响应" in it.text })
 
         fail = false
         viewModel.retry()
@@ -1859,6 +1871,9 @@ class ChatViewModelTest {
         val state = viewModel.uiState.value
         assertEquals(1, state.messages.count { it.message.role == MessageRole.USER })
         assertEquals("现在可以了。", state.messages.last().message.content)
+        val sent = state.lastTrace!!.plan!!
+        assertEquals(WorldBookInjectionStatus.INCLUDED, sent.worldBookInjections!!["world"]?.get("entry"))
+        assertFalse(sent.contextNotes.any { "尚未收到模型响应" in it.text })
         assertFalse(state.retryAvailable)
     }
 
@@ -2324,6 +2339,266 @@ class ChatViewModelTest {
             assertTrue(plans.first().messages.any { "GLOBAL INSTRUCTION" in it.content })
             assertFalse(vm.uiState.value.character.worldBooks.any { it.id == "global-test" })
         } finally { androidx.lifecycle.ViewModelStore().apply { put("test", vm); clear() } }
+    }
+
+    private fun counterCard() = DemoConversationContent.character.copy(
+        description = "COUNTER={{incvar::probe}}",
+        worldBooks = listOf(WorldBookDefinition("world", entries = listOf(
+            WorldBookEntryDefinition(id = "cooling", constant = true, cooldown = 2, content = "COOLING_TEST"),
+        ))),
+    )
+
+    @Test fun `retry after an empty attempt reuses player state without advancing prompt macros or cooldowns`() = runTest {
+        for (failure in listOf("preflight", "offline", "rejected", "cancel", "reasoning", "blank")) {
+            val plans = mutableListOf<GenerationPlan>()
+            val vm = viewModel(FakeGenerator { connection, plan ->
+                plans += plan
+                flow {
+                    if (plans.size == 1 && failure == "preflight") throw GatewayException.Network(IOException("offline"))
+                    emit(GenerationEvent.RequestPrepared(preview(connection)))
+                    if (plans.size == 1) when (failure) {
+                        "offline" -> throw GatewayException.Network(IOException("offline"))
+                        "rejected" -> throw GatewayException.Protocol("context_length_exceeded")
+                        "cancel" -> awaitCancellation()
+                        "reasoning" -> emit(GenerationEvent.ReasoningDelta("thought"))
+                        "blank" -> emit(GenerationEvent.TextDelta("  "))
+                    } else emit(GenerationEvent.TextDelta("ok"))
+                    emit(GenerationEvent.Finished("stop"))
+                }
+            }, counterCard())
+            vm.updateInput("continue {{incvar::player}}")
+            vm.send()
+            if (failure == "cancel") vm.cancel()
+            assertTrue(failure, vm.uiState.value.retryAvailable)
+            vm.retry()
+            assertEquals(failure, 2, plans.size)
+            assertTrue(failure, plans.all { plan -> plan.messages.any { "COOLING_TEST" in it.content } })
+            assertEquals(failure, listOf(1, 1), plans.map { it.runtimeState.generationIndex })
+            for (key in listOf("probe", "player")) {
+                assertEquals(failure, listOf("1", "1"), plans.map { it.runtimeState.localVariables[key]?.text })
+            }
+            assertEquals("ok", vm.uiState.value.messages.last().message.content)
+        }
+    }
+
+    @Test fun `saved partials consume only prompt state and failed swipes preserve the selected head`() = runTest {
+        val root = Files.createTempDirectory("reply-checkpoint").toFile()
+        try {
+            ConversationRepository(root, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher).use { repo ->
+                val saved = repo.create(counterCard(), DemoConversationContent.persona, DemoConversationContent.preset)
+                val plans = mutableListOf<GenerationPlan>()
+                val generator = FakeGenerator { connection, plan ->
+                    plans += plan
+                    flow {
+                        emit(GenerationEvent.RequestPrepared(preview(connection)))
+                        when (plans.size) {
+                            1 -> throw GatewayException.Network(IOException("offline"))
+                            2 -> {
+                                emit(GenerationEvent.TextDelta("kept {{incvar::output}}"))
+                                throw GatewayException.Network(IOException("interrupted"))
+                            }
+                            3 -> emit(GenerationEvent.TextDelta("replacement {{incvar::output}}"))
+                            4 -> emit(GenerationEvent.TextDelta(" "))
+                            else -> throw GatewayException.Network(IOException("offline"))
+                        }
+                        emit(GenerationEvent.Finished("stop"))
+                    }
+                }
+                val vm = ChatViewModel(repository(), PromptCompiler(), generator, repo, FixedPresetSource(),
+                    projectionDispatcher = mainDispatcherRule.dispatcher)
+                vm.loadConversation(saved.id)
+                vm.updateInput("go {{incvar::player}}")
+                vm.send()
+                val player = repo.open(saved.id)!!
+                assertEquals(MessageRole.USER, player.turns.last().role)
+                assertEquals(player.turns.last().selected.runtimeStateAfter, player.runtimeState)
+                assertEquals("1", player.runtimeState.localVariables["player"]?.text)
+                assertEquals(0, player.runtimeState.generationIndex)
+                vm.retry()
+                val partial = repo.open(saved.id)!!
+                assertEquals(PersistedMessageStatus.PARTIAL, partial.turns.last().selected.status)
+                assertEquals(plans.last().runtimeState, partial.runtimeState)
+                assertNull(partial.runtimeState.localVariables["output"])
+                vm.regenerate()
+                assertEquals("1", repo.get(saved.id)!!.runtimeState.localVariables["output"]?.text)
+                vm.previousVariant()
+                repeat(2) {
+                    vm.regenerate()
+                    val restored = repo.open(saved.id)!!
+                    assertEquals(2, restored.turns.last().variants.size)
+                    assertEquals(partial.turns.last().selected.id, restored.turns.last().selected.id)
+                    assertEquals(partial.runtimeState, restored.runtimeState)
+                    assertFalse(vm.uiState.value.retryAvailable)
+                }
+                assertEquals(5, plans.size)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun `tool-only failure keeps its result outside future prompts and requires explicit regeneration`() = runTest {
+        val root = Files.createTempDirectory("tool-checkpoint").toFile()
+        try {
+            ConversationRepository(root, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher).use { repo ->
+                val saved = repo.create(counterCard(), DemoConversationContent.persona, DemoConversationContent.preset)
+                val plans = mutableListOf<GenerationPlan>()
+                val generator = FakeGenerator { connection, plan ->
+                    plans += plan
+                    flow {
+                        emit(GenerationEvent.RequestPrepared(preview(connection)))
+                        when (plans.size) {
+                            1 -> {
+                                emit(GenerationEvent.ToolCalls(listOf(roll)))
+                                emit(GenerationEvent.Finished("tool_calls"))
+                            }
+                            2 -> throw GatewayException.Network(IOException("offline"))
+                            else -> {
+                                emit(GenerationEvent.TextDelta("done"))
+                                emit(GenerationEvent.Finished("stop"))
+                            }
+                        }
+                    }
+                }
+                val vm = ChatViewModel(repository(), PromptCompiler(), generator, repo, FixedPresetSource(),
+                    projectionDispatcher = mainDispatcherRule.dispatcher)
+                vm.loadConversation(saved.id)
+                vm.setDiceToolEnabled(true)
+                vm.updateInput("roll")
+                vm.send()
+                val partial = repo.open(saved.id)!!
+                val candidate = partial.turns.last().selected
+                assertEquals(PersistedMessageStatus.PARTIAL, candidate.status)
+                assertNotNull(candidate.generationPlan?.nativeToolCall)
+                assertEquals(plans.first().runtimeState, partial.runtimeState)
+                assertTrue(partial.promptMessages().none { it.id == candidate.message.id })
+                assertFalse(vm.uiState.value.retryAvailable)
+                vm.retry()
+                assertEquals(2, plans.size)
+                vm.setDiceToolEnabled(false)
+                vm.regenerate()
+                assertEquals(3, plans.size)
+                assertEquals("done", vm.uiState.value.messages.last().message.content)
+                assertEquals(1, plans.last().runtimeState.generationIndex)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun `editing either role uses the same visible history as normal generation`() = runTest {
+        val root = Files.createTempDirectory("visible-history").toFile()
+        try {
+            ConversationRepository(root, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher).use { repo ->
+                for (mode in MessageEditMode.entries) {
+                    val saved = repo.create(DemoConversationContent.character.copy(firstMessage = "VISIBLE"),
+                        DemoConversationContent.persona, DemoConversationContent.preset)
+                    val actor = BrowserActor("page", saved.turns.first().id, saved.turns.first().selected.id)
+                    val args = kotlinx.serialization.json.Json.parseToJsonElement(
+                        """{"messages":[{"role":"assistant","message":"HIDDEN","is_hidden":true}]}"""
+                    ).jsonObject
+                    repo.save(BrowserConversation.apply(saved, actor, "messages.create", args))
+                    val plans = mutableListOf<GenerationPlan>()
+                    val generator = FakeGenerator { _, plan ->
+                        plans += plan
+                        flow {
+                            emit(GenerationEvent.TextDelta("ok"))
+                            emit(GenerationEvent.Finished("stop"))
+                        }
+                    }
+                    val vm = ChatViewModel(repository(), PromptCompiler(), generator, repo, FixedPresetSource(),
+                        projectionDispatcher = mainDispatcherRule.dispatcher)
+                    vm.loadConversation(saved.id)
+                    vm.updateInput("read-{{lastCharMessage}}")
+                    vm.send()
+                    assertTrue(plans.single().messages.any { "read-VISIBLE" in it.content })
+                    vm.editMessage(vm.uiState.value.messages.last().message.id, "reply-{{lastCharMessage}}", mode)
+                    assertEquals(mode.name, "reply-VISIBLE", vm.uiState.value.messages.last().message.content)
+                    val player = vm.uiState.value.messages.last { it.message.role == MessageRole.USER }
+                    vm.editMessage(player.message.id, "edit-{{lastCharMessage}}", mode)
+                    val current = repo.get(vm.uiState.value.conversationId!!)!!
+                    assertTrue(current.turns.any { it.selected.browserHidden && it.selected.message.content == "HIDDEN" })
+                    assertEquals("edit-VISIBLE", current.turns.last { it.role == MessageRole.USER }.selected.message.content)
+                    if (mode == MessageEditMode.TEXT_ONLY) assertEquals(1, plans.size) else {
+                        assertEquals(2, plans.size)
+                        assertTrue(plans.last().messages.any { "edit-VISIBLE" in it.content })
+                    }
+                    assertTrue(plans.all { plan -> plan.messages.none { "HIDDEN" in it.content } })
+                }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun `regenerate and rewrite without a saved checkpoint start at the player browser head`() = runTest {
+        val root = Files.createTempDirectory("regenerate-prefix").toFile()
+        try {
+            ConversationRepository(root, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher).use { repo ->
+                val saved = repo.create(DemoConversationContent.character.copy(description = "from-{{getvar::origin}}"),
+                    DemoConversationContent.persona, DemoConversationContent.preset)
+                fun state(origin: String) = ConversationRuntimeState(localVariables = mapOf("origin" to MacroValue(origin)))
+                val player = MessageVariant("player", ConversationMessage("user", MessageRole.USER, "go", "U"),
+                    runtimeStateAfter = state("old"), browserHead = state("before"))
+                val future = MessageVariant("future", ConversationMessage("answer", MessageRole.ASSISTANT, "draft", "A"),
+                    runtimeStateAfter = state("discarded"))
+                repo.save(saved.copy(runtimeState = future.runtimeStateAfter!!, turns = saved.turns + listOf(
+                    ConversationTurn("one", MessageRole.USER, listOf(player)),
+                    ConversationTurn("two", MessageRole.ASSISTANT, listOf(future)),
+                )))
+                val plans = mutableListOf<GenerationPlan>()
+                val generator = FakeGenerator { _, plan ->
+                    plans += plan
+                    flow {
+                        emit(GenerationEvent.TextDelta("answer"))
+                        emit(GenerationEvent.Finished("stop"))
+                    }
+                }
+                val vm = ChatViewModel(repository(), PromptCompiler(), generator, repo, FixedPresetSource(),
+                    projectionDispatcher = mainDispatcherRule.dispatcher)
+                vm.loadConversation(saved.id)
+                vm.regenerate()
+                vm.previousVariant()
+                vm.rewrite("answer", "rewrite")
+                assertEquals(2, plans.size)
+                assertTrue(plans.all { plan -> plan.messages.any { "from-before" in it.content } })
+                assertEquals("before", repo.get(saved.id)!!.runtimeState.localVariables["origin"]?.text)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun `failed and empty quiet generations leave the saved chat head untouched`() = runTest {
+        val root = Files.createTempDirectory("quiet-checkpoint").toFile()
+        try {
+            ConversationRepository(root, PromptCompiler(), ioDispatcher = mainDispatcherRule.dispatcher).use { repo ->
+                val saved = repo.create(counterCard(), DemoConversationContent.persona, DemoConversationContent.preset)
+                val plans = mutableListOf<GenerationPlan>()
+                val generator = FakeGenerator { connection, plan ->
+                    plans += plan
+                    flow {
+                        emit(GenerationEvent.RequestPrepared(preview(connection)))
+                        when (plans.size) {
+                            1 -> throw GatewayException.Network(IOException("offline"))
+                            2 -> emit(GenerationEvent.TextDelta(" "))
+                            else -> emit(GenerationEvent.TextDelta("ok"))
+                        }
+                        emit(GenerationEvent.Finished("stop"))
+                    }
+                }
+                val vm = ChatViewModel(repository(), PromptCompiler(), generator, repo, FixedPresetSource(),
+                    projectionDispatcher = mainDispatcherRule.dispatcher)
+                vm.loadConversation(saved.id)
+                awaitBrowserConversation(vm, saved.id)
+                suspend fun generate() = vm.invokeBrowser(BrowserActor("script"),
+                    vm.uiState.value.browserSnapshot.getValue("revision").jsonPrimitive.content, "generation.generate",
+                    JsonObject(mapOf("user_input" to JsonPrimitive("ask"))))
+                assertTrue(runCatching { generate() }.exceptionOrNull() is GatewayException.Network)
+                assertEquals(saved.runtimeState, repo.get(saved.id)!!.runtimeState)
+                generate()
+                assertEquals(saved.runtimeState, repo.get(saved.id)!!.runtimeState)
+                assertEquals(JsonPrimitive("ok"), generate()["value"])
+                val result = repo.get(saved.id)!!
+                assertEquals(3, plans.size)
+                assertTrue(plans.all { plan -> plan.messages.any { "COOLING_TEST" in it.content } })
+                assertEquals(plans.last().runtimeState, result.runtimeState)
+                assertEquals(result.runtimeState, result.turns.last().selected.nativeHead())
+                assertEquals(saved.turns.size, result.turns.size)
+            }
+        } finally { root.deleteRecursively() }
     }
 
     private fun viewModel(

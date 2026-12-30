@@ -10,11 +10,11 @@ class EjsPromptIntegrationTest {
     private val hash = "a".repeat(64)
     private fun input(template: String = source, budget: Int = 1000): NormalGenerationInput {
         val entry = WorldBookEntryDefinition("template", content = template, constant = true)
-        val adaptation = NativeAdaptation(sourceSha256 = hash, ejsTemplates = listOf(
-            NativeWorldBookReference("book", entry.id, NativeWorldBookTextSelectionValidator.sha256(template))))
+        val program = BrowserProgram(ejsTemplates = listOf(
+            NativeWorldBookReference("book", entry.id, BrowserProgramReader.sha256(template))))
         return NormalGenerationInput(
             character = CharacterAsset("card", sourceSha256 = hash, name = "Guide", description = "A guide.", firstMessage = "Go.",
-                nativeAdaptation = adaptation, worldBooks = listOf(WorldBookDefinition("book", tokenBudget = budget, entries = listOf(entry)))).snapshot(),
+                worldBooks = listOf(WorldBookDefinition("book", tokenBudget = budget, entries = listOf(entry)))).snapshot().copy(browserProgram = program),
             persona = Persona("p", "Traveler"),
             history = listOf(ConversationMessage("u", MessageRole.USER, "RAW_TEXT", "Traveler")),
             preset = BuiltInPresets.default,
@@ -67,9 +67,13 @@ class EjsPromptIntegrationTest {
         inactive.forEach { value ->
             assertTrue(PromptCompiler().compile(value.copy(ejsRenderer = { error("Inactive entry executed") })) is CompilationResult.Success)
         }
-        val changed = base.copy(character = base.character.copy(worldBooks = listOf(book.copy(entries = book.entries.map { it.copy(content = source + "changed") })) ))
-        assertTrue(PromptCompiler().compile(changed) is CompilationResult.Failure)
-        assertTrue(PromptCompiler().compile(base.copy(character = base.character.copy(sourceSha256 = "b".repeat(64)))) is CompilationResult.Failure)
+        val changed = book.copy(entries = book.entries.map { it.copy(content = source + "changed") })
+        val result = PromptCompiler().compile(base.copy(
+            character = base.character.copy(worldBooks = listOf(changed)),
+            ejsRenderer = { error("Changed template executed") },
+        )) as CompilationResult.Success
+        assertTrue(result.plan.diagnostics.any { it.code == "STALE_EJS_TEMPLATE" && it.sourceId == "template" })
+        assertTrue(result.plan.messages.none { "<%" in it.content || "changed" in it.content })
     }
 
     @Test fun `rendered world text and its macro effects survive tiny book budgets`() {
@@ -105,11 +109,11 @@ class EjsPromptIntegrationTest {
         val base = input("<%= 'rendered-key' %>")
         val original = base.character.worldBooks.single().entries.single()
         val loser = original.copy(group = "route", content = original.content + " loser-key")
-        val adaptation = base.character.nativeAdaptation!!.copy(ejsTemplates = listOf(
-            NativeWorldBookReference("book", loser.id, NativeWorldBookTextSelectionValidator.sha256(loser.content))))
+        val program = base.character.browserProgram!!.copy(ejsTemplates = listOf(
+            NativeWorldBookReference("book", loser.id, BrowserProgramReader.sha256(loser.content))))
         val winner = WorldBookEntryDefinition("winner", content = "winner-key", constant = true, group = "route", groupOverride = true)
         val ghost = WorldBookEntryDefinition("ghost", content = "ghost", keys = listOf("loser-key"))
-        val result = PromptCompiler().compile(base.copy(character = base.character.copy(nativeAdaptation = adaptation,
+        val result = PromptCompiler().compile(base.copy(character = base.character.copy(browserProgram = program,
             worldBooks = listOf(WorldBookDefinition("book", recursiveScanning = true, entries = listOf(loser, winner, ghost)))),
             ejsRenderer = { error("Losing template must not execute") })) as CompilationResult.Success
         assertEquals(listOf("winner"), result.plan.activatedWorldBookEntries)

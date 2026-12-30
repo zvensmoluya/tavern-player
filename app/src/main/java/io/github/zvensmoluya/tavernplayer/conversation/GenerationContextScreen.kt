@@ -15,6 +15,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.zvensmoluya.tavernplayer.connections.cacheSummary
+import io.github.zvensmoluya.tavernplayer.connections.tokenSummary
 import io.github.zvensmoluya.tavernplayer.presets.label
 import java.text.NumberFormat
 import java.util.Locale
@@ -264,15 +266,14 @@ private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
     }
     trace.usage?.let { usage ->
         item("usage") {
-            TraceBlock(
-                "Token 用量",
-                listOfNotNull(
-                    usage.inputTokens?.let { "输入 $it" },
-                    usage.outputTokens?.let { "输出 $it" },
-                    usage.totalTokens?.let { "合计 $it" },
-                    usage.cachedTokens?.let { "缓存 $it" },
-                ).joinToString(" · ").ifEmpty { "未报告" },
-            )
+            TraceBlock(if (trace.requestUsages.isEmpty()) "Token 用量" else "Token 用量（含续写）", usage.tokenSummary())
+            Text(usage.cacheSummary(), style = MaterialTheme.typography.bodySmall)
+        }
+        trace.requestUsages.forEachIndexed { index, report ->
+            item("usage-$index") {
+                TraceBlock(if (index == 0) "首次请求" else "续写请求", report.tokenSummary())
+                Text(report.cacheSummary(), style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
     trace.finishReason?.let { item("finish") { TraceBlock("Finish reason", it) } }
@@ -305,7 +306,7 @@ private fun ReasoningDetails(trace: GenerationTraceState) {
             }
             HorizontalDivider()
             val label = when {
-                plan?.sentReasoning == null && request != null -> "请求参数（尚未确认发送）"
+                plan?.sentReasoning == null && plan?.sentPassages.isNullOrEmpty() -> "请求参数（尚未确认发送）"
                 followUp != null -> "首次请求参数"
                 else -> "实际请求参数"
             }

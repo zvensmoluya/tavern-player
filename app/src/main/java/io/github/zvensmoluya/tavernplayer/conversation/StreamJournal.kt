@@ -9,7 +9,13 @@ import java.time.ZoneId
 
 @Serializable
 data class StreamContext(val generationId: String, val preset: PresetAsset, val modelId: String,
-    val evaluationInstant: String, val evaluationZone: String, val projectionVersion: Int = 1)
+    val evaluationInstant: String, val evaluationZone: String, val projectionVersion: Int = 1,
+    val priorSelection: Int? = null)
+
+/** A completed local tool call is durable even when its follow-up never produced any text. */
+internal fun MessageVariant.hasRetainedOutput(keepReasoning: Boolean): Boolean =
+    generationPlan?.nativeToolCall != null || message.content.isNotBlank() || message.sourceText.isNotBlank() ||
+        (keepReasoning && message.reasoning.any { it.text.isNotBlank() })
 
 /** Ordered wire events and a latest projection have independent durable watermarks. */
 internal class StreamJournal(val id: String, val variantId: String) {
@@ -45,6 +51,8 @@ private fun encodeStreamEvent(event: GenerationEvent): Pair<String, String> = wh
         event.value.inputTokens?.let { put("input", it) }; event.value.outputTokens?.let { put("output", it) }
         event.value.totalTokens?.let { put("total", it) }; event.value.cachedTokens?.let { put("cached", it) }
         event.value.reasoningTokens?.let { put("reasoning", it) }
+        event.value.cacheWriteTokens?.let { put("cacheWrite", it) }
+        if (event.requests.isNotEmpty()) put("requests", Json.encodeToJsonElement(event.requests))
     }.toString()
     is GenerationEvent.RequestPrepared -> "request" to buildJsonObject {
         put("protocol", event.preview.protocol.name); put("model", event.preview.model)
@@ -64,18 +72,23 @@ private fun encodeStreamEvent(event: GenerationEvent): Pair<String, String> = wh
 
 internal fun recoverConversation(record: ConversationRecord, streams: List<RecoveredStream>, compiler: PromptCompiler): ConversationRecord {
     val byVariant = streams.associateBy { it.progress.variantId }
+    val head = record.turns.lastOrNull()?.selected
+    var priorSelection: Int? = null
     val turns = record.turns.map { turn -> turn.copy(variants = turn.variants.map { variant ->
         val saved = byVariant[variant.id]
         if (saved == null) {
             if (variant.status == PersistedMessageStatus.STREAMING) variant.copy(status = PersistedMessageStatus.INTERRUPTED) else variant
         } else {
             val context = Json.decodeFromString<StreamContext>(saved.context)
+            if (variant.id == head?.id) priorSelection = context.priorSelection
             check(context.projectionVersion == 1) { "旧生成的投影版本不可用，原始事件和已保存正文仍保留" }
             val raw = StringBuilder()
             val reasoning = mutableListOf<Pair<StringBuilder, String?>>()
             var confirmation: String? = null
             var input = variant.inputTokens; var output = variant.outputTokens
             var total = variant.totalTokens; var cached = variant.cachedTokens; var reasoningTokens = variant.reasoningTokens
+            var cacheWrite = variant.cacheWriteTokens
+            var requests = variant.requestUsages
             var finishReason = variant.finishReason
             var expected = 1L
             saved.chunks.forEach { event ->
@@ -96,11 +109,16 @@ internal fun recoverConversation(record: ConversationRecord, streams: List<Recov
                     }
                     "finish" -> finishReason = Json.parseToJsonElement(event.payload).jsonPrimitive.contentOrNull
                     "usage" -> Json.parseToJsonElement(event.payload).jsonObject.let {
-                        input = it["input"]?.jsonPrimitive?.longOrNull ?: input
-                        output = it["output"]?.jsonPrimitive?.longOrNull ?: output
-                        total = it["total"]?.jsonPrimitive?.longOrNull ?: total
-                        cached = it["cached"]?.jsonPrimitive?.longOrNull ?: cached
-                        reasoningTokens = it["reasoning"]?.jsonPrimitive?.longOrNull ?: reasoningTokens
+                        // A two-request snapshot may explicitly have no total for a partially reported field.
+                        fun count(key: String, previous: Long?) =
+                            it[key]?.jsonPrimitive?.longOrNull ?: previous.takeUnless { _ -> "requests" in it }
+                        input = count("input", input)
+                        output = count("output", output)
+                        total = count("total", total)
+                        cached = count("cached", cached)
+                        cacheWrite = count("cacheWrite", cacheWrite)
+                        reasoningTokens = count("reasoning", reasoningTokens)
+                        requests = it["requests"]?.let { rows -> Json.decodeFromJsonElement<List<GenerationUsage>>(rows) }.orEmpty()
                     }
                 }
             }
@@ -110,13 +128,38 @@ internal fun recoverConversation(record: ConversationRecord, streams: List<Recov
                 character = record.promptCharacter, persona = record.persona, preset = context.preset, runtimeState = before,
                 history = record.copy(turns = record.turns.takeWhile { it.id != turn.id }).promptMessages(),
                 conversationId = record.id, generationId = context.generationId, modelId = context.modelId,
-                evaluationInstant = Instant.parse(context.evaluationInstant), evaluationZoneId = ZoneId.of(context.evaluationZone))
+                evaluationInstant = Instant.parse(context.evaluationInstant), evaluationZoneId = ZoneId.of(context.evaluationZone),
+                incomplete = true)
             variant.copy(status = PersistedMessageStatus.INTERRUPTED, inputTokens = input, outputTokens = output,
                 totalTokens = total, cachedTokens = cached, reasoningTokens = reasoningTokens, finishReason = finishReason,
+                cacheWriteTokens = cacheWrite, requestUsages = requests,
                 message = variant.message.copy(content = projected.storageText, sourceText = raw.toString(), stateConfirmation = confirmation,
                     reasoning = projected.storageReasoning.mapIndexed { index, value -> ReasoningBlock(value, reasoning.getOrNull(index)?.second) }),
                 runtimeStateAfter = record.runtimeState)
         }
     }) }
-    return record.copy(turns = turns)
+    val recovered = record.copy(turns = turns)
+    if (head?.status != PersistedMessageStatus.STREAMING || head.message.role != MessageRole.ASSISTANT ||
+        turns.getOrNull(turns.lastIndex - 1)?.role != MessageRole.USER) return recovered
+    val turn = turns.last()
+    val interrupted = turn.selected
+    if (interrupted.hasRetainedOutput(keepReasoning = true)) {
+        // Keep only the prompt checkpoint. No output macros, tool edits or MVU are replayed.
+        val runtime = interrupted.projectionRuntimeStateBefore ?: record.runtimeState
+        val variants = turn.variants.map { if (it.id == interrupted.id) it.copy(runtimeStateAfter = runtime) else it }
+        return recovered.copy(turns = turns.dropLast(1) + turn.copy(variants = variants), runtimeState = runtime)
+    }
+    // A crash can occur after saving the placeholder but before creating the stream log.
+    val alternatives = turn.variants.filterNot { it.id == interrupted.id }
+    if (alternatives.isEmpty()) return recovered.copy(
+        turns = turns.dropLast(1), runtimeState = interrupted.runtimeStateBefore ?: record.runtimeState,
+    )
+    val original = priorSelection?.takeIf { it in alternatives.indices }
+    val restored = original
+        ?: alternatives.indexOfLast { it.nativeHead() == record.runtimeState }.takeIf { it >= 0 }
+        ?: alternatives.lastIndex
+    return recovered.copy(
+        turns = turns.dropLast(1) + turn.copy(variants = alternatives, selectedVariantIndex = restored),
+        runtimeState = if (original != null) record.runtimeState else alternatives[restored].nativeHead() ?: record.runtimeState,
+    )
 }

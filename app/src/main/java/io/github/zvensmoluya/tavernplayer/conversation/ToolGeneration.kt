@@ -111,6 +111,7 @@ internal fun ConversationGenerator.streamMainReply(
                 confirmed = true
                 checkpoint(attempt.copy(followUpConfirmed = true, followUpReasoning = followUpReasoning), next.messages.last())
                 currentCoroutineContext().ensureActive()
+                if (event !is GenerationEvent.Usage) emit(first.usage.withContinuation(usage))
             }
             when (event) {
                 is GenerationEvent.ToolCalls -> invalid("续写再次请求了工具，未重复执行")
@@ -127,7 +128,7 @@ internal fun ConversationGenerator.streamMainReply(
                 }
                 is GenerationEvent.Usage -> {
                     usage = usage.updated(event.value)
-                    emit(GenerationEvent.Usage(first.usage.plusRequest(usage)))
+                    emit(first.usage.withContinuation(usage))
                 }
                 else -> emit(event)
             }
@@ -235,12 +236,16 @@ private class FirstResponse {
 private fun GenerationUsage.updated(value: GenerationUsage) = GenerationUsage(
     value.inputTokens ?: inputTokens, value.outputTokens ?: outputTokens, value.totalTokens ?: totalTokens,
     value.cachedTokens ?: cachedTokens, value.reasoningTokens ?: reasoningTokens,
+    value.cacheWriteTokens ?: cacheWriteTokens,
 )
 
-private fun GenerationUsage.plusRequest(other: GenerationUsage): GenerationUsage {
-    fun sum(a: Long?, b: Long?): Long? = if (a == null && b == null) null else (a ?: 0L) + (b ?: 0L)
-    return GenerationUsage(sum(inputTokens, other.inputTokens), sum(outputTokens, other.outputTokens),
-        sum(totalTokens, other.totalTokens), sum(cachedTokens, other.cachedTokens), sum(reasoningTokens, other.reasoningTokens))
+private fun GenerationUsage.withContinuation(other: GenerationUsage): GenerationEvent.Usage {
+    // A subtotal from one request is not a complete measure of both.
+    fun sum(a: Long?, b: Long?): Long? = if (a == null || b == null) null else a + b
+    val total = GenerationUsage(sum(inputTokens, other.inputTokens), sum(outputTokens, other.outputTokens),
+        sum(totalTokens, other.totalTokens), sum(cachedTokens, other.cachedTokens), sum(reasoningTokens, other.reasoningTokens),
+        sum(cacheWriteTokens, other.cacheWriteTokens))
+    return GenerationEvent.Usage(total, listOf(this, other))
 }
 
 private fun invalid(message: String): Nothing = throw GatewayException.Protocol(message)

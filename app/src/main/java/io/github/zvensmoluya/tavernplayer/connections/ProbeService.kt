@@ -7,25 +7,23 @@ import io.github.zvensmoluya.modelgateway.anthropic.AnthropicMessagesEvent
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicMessagesRequest
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicRole
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicUsage
+import io.github.zvensmoluya.modelgateway.anthropic.mergeAnthropicUsage
 import io.github.zvensmoluya.modelgateway.chat.ChatCompletionsEvent
 import io.github.zvensmoluya.modelgateway.chat.ChatCompletionsRequest
-import io.github.zvensmoluya.modelgateway.chat.ChatCompletionsUsage
 import io.github.zvensmoluya.modelgateway.chat.ChatMessage
 import io.github.zvensmoluya.modelgateway.chat.ChatRole
 import io.github.zvensmoluya.modelgateway.gemini.GeminiContent
 import io.github.zvensmoluya.modelgateway.gemini.GeminiContentRole
 import io.github.zvensmoluya.modelgateway.gemini.GeminiGenerateContentEvent
 import io.github.zvensmoluya.modelgateway.gemini.GeminiGenerateContentRequest
-import io.github.zvensmoluya.modelgateway.gemini.GeminiGenerateContentUsage
 import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionInputStep
 import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionsEvent
 import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionsRequest
-import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionsUsage
 import io.github.zvensmoluya.modelgateway.responses.ResponsesEvent
 import io.github.zvensmoluya.modelgateway.responses.ResponsesInputMessage
 import io.github.zvensmoluya.modelgateway.responses.ResponsesRequest
 import io.github.zvensmoluya.modelgateway.responses.ResponsesRole
-import io.github.zvensmoluya.modelgateway.responses.ResponsesUsage
+import io.github.zvensmoluya.tavernplayer.conversation.GenerationUsage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
@@ -34,18 +32,10 @@ data class ProbeInput(
     val user: String,
 )
 
-data class ProbeUsage(
-    val inputTokens: Long? = null,
-    val outputTokens: Long? = null,
-    val totalTokens: Long? = null,
-    val cachedTokens: Long? = null,
-    val reasoningTokens: Long? = null,
-)
-
 sealed interface ProbeEvent {
     data class Text(val delta: String) : ProbeEvent
     data class Reasoning(val delta: String) : ProbeEvent
-    data class Usage(val value: ProbeUsage) : ProbeEvent
+    data class Usage(val value: GenerationUsage) : ProbeEvent
     data class Finished(val reason: String?) : ProbeEvent
     data object Failed : ProbeEvent
     data class Diagnostic(val summary: String) : ProbeEvent
@@ -74,10 +64,16 @@ class ProbeService(
                     ProbeRequestMapper.chat(model, input),
                 ).collect { event -> emit(event.toProbeEvent()) }
 
-                ModelProtocol.ANTHROPIC_MESSAGES -> gateway.anthropicMessages.stream(
-                    target,
-                    ProbeRequestMapper.anthropic(model, input),
-                ).collect { event -> emit(event.toProbeEvent()) }
+                ModelProtocol.ANTHROPIC_MESSAGES -> {
+                    var usage: AnthropicUsage? = null
+                    gateway.anthropicMessages.stream(target, ProbeRequestMapper.anthropic(model, input)).collect { event ->
+                        if (event is AnthropicMessagesEvent.Usage) {
+                            val combined = mergeAnthropicUsage(usage, event.usage)
+                            usage = combined
+                            emit(ProbeEvent.Usage(combined.toGenerationUsage()))
+                        } else emit(event.toProbeEvent())
+                    }
+                }
 
                 ModelProtocol.GEMINI_INTERACTIONS -> gateway.geminiInteractions.stream(
                     target,
@@ -144,7 +140,7 @@ private fun ResponsesEvent.toProbeEvent(): ProbeEvent = when (this) {
     is ResponsesEvent.ToolCalls -> ProbeEvent.Diagnostic("收到工具调用，连接测试不会执行工具")
     is ResponsesEvent.TextDelta -> ProbeEvent.Text(text)
     is ResponsesEvent.ReasoningDelta -> ProbeEvent.Reasoning(text)
-    is ResponsesEvent.Usage -> ProbeEvent.Usage(usage.toProbeUsage())
+    is ResponsesEvent.Usage -> ProbeEvent.Usage(usage.toGenerationUsage())
     is ResponsesEvent.Finished -> ProbeEvent.Finished(status)
     is ResponsesEvent.Failed -> ProbeEvent.Failed
     is ResponsesEvent.Started -> ProbeEvent.Diagnostic("Responses stream 已建立")
@@ -156,7 +152,7 @@ private fun ChatCompletionsEvent.toProbeEvent(): ProbeEvent = when (this) {
     is ChatCompletionsEvent.ToolCalls -> ProbeEvent.Diagnostic("收到工具调用，连接测试不会执行工具")
     is ChatCompletionsEvent.TextDelta -> ProbeEvent.Text(text)
     is ChatCompletionsEvent.ReasoningDelta -> ProbeEvent.Reasoning(text)
-    is ChatCompletionsEvent.Usage -> ProbeEvent.Usage(usage.toProbeUsage())
+    is ChatCompletionsEvent.Usage -> ProbeEvent.Usage(usage.toGenerationUsage())
     is ChatCompletionsEvent.Finished -> ProbeEvent.Finished(reason)
     is ChatCompletionsEvent.Started -> ProbeEvent.Diagnostic("Chat stream 已建立")
     is ChatCompletionsEvent.Unknown -> ProbeEvent.Diagnostic("收到未识别的 Chat 事件")
@@ -167,7 +163,7 @@ private fun AnthropicMessagesEvent.toProbeEvent(): ProbeEvent = when (this) {
     is AnthropicMessagesEvent.TextDelta -> ProbeEvent.Text(text)
     is AnthropicMessagesEvent.ThinkingDelta -> ProbeEvent.Reasoning(text)
     is AnthropicMessagesEvent.SignatureDelta -> ProbeEvent.Diagnostic("收到 Anthropic thinking signature")
-    is AnthropicMessagesEvent.Usage -> ProbeEvent.Usage(usage.toProbeUsage())
+    is AnthropicMessagesEvent.Usage -> ProbeEvent.Usage(usage.toGenerationUsage())
     is AnthropicMessagesEvent.Finished -> ProbeEvent.Finished(reason)
     is AnthropicMessagesEvent.Failed -> ProbeEvent.Failed
     is AnthropicMessagesEvent.Started -> ProbeEvent.Diagnostic("Anthropic stream 已建立")
@@ -180,7 +176,7 @@ private fun GeminiInteractionsEvent.toProbeEvent(): ProbeEvent = when (this) {
     is GeminiInteractionsEvent.TextDelta -> ProbeEvent.Text(text)
     is GeminiInteractionsEvent.ThoughtDelta -> ProbeEvent.Reasoning(text)
     is GeminiInteractionsEvent.Signature -> ProbeEvent.Diagnostic("收到 Gemini thought signature")
-    is GeminiInteractionsEvent.Usage -> ProbeEvent.Usage(usage.toProbeUsage())
+    is GeminiInteractionsEvent.Usage -> ProbeEvent.Usage(usage.toGenerationUsage())
     is GeminiInteractionsEvent.Finished -> ProbeEvent.Finished(status)
     is GeminiInteractionsEvent.Failed -> ProbeEvent.Failed
     is GeminiInteractionsEvent.Started -> ProbeEvent.Diagnostic("Interactions stream 已建立")
@@ -196,49 +192,7 @@ private fun GeminiGenerateContentEvent.toProbeEvent(): ProbeEvent = when (this) 
     is GeminiGenerateContentEvent.TextDelta -> ProbeEvent.Text(text)
     is GeminiGenerateContentEvent.ThoughtDelta -> ProbeEvent.Reasoning(text)
     is GeminiGenerateContentEvent.Signature -> ProbeEvent.Diagnostic("收到 Gemini thought signature")
-    is GeminiGenerateContentEvent.Usage -> ProbeEvent.Usage(usage.toProbeUsage())
+    is GeminiGenerateContentEvent.Usage -> ProbeEvent.Usage(usage.toGenerationUsage())
     is GeminiGenerateContentEvent.Finished -> ProbeEvent.Finished(reason)
     is GeminiGenerateContentEvent.Unknown -> ProbeEvent.Diagnostic("收到未识别的 GenerateContent 事件")
 }
-
-internal fun ResponsesUsage.toProbeUsage() = ProbeUsage(
-    inputTokens = inputTokens,
-    outputTokens = outputTokens,
-    totalTokens = totalTokens,
-    cachedTokens = cachedInputTokens,
-    reasoningTokens = reasoningOutputTokens,
-)
-
-internal fun ChatCompletionsUsage.toProbeUsage() = ProbeUsage(
-    inputTokens = promptTokens,
-    outputTokens = completionTokens,
-    totalTokens = totalTokens,
-    cachedTokens = cachedPromptTokens,
-    reasoningTokens = reasoningCompletionTokens,
-)
-
-internal fun AnthropicUsage.toProbeUsage() = ProbeUsage(
-    inputTokens = inputTokens,
-    outputTokens = outputTokens,
-    totalTokens = sumPresent(inputTokens, outputTokens),
-    cachedTokens = sumPresent(cacheCreationInputTokens, cacheReadInputTokens),
-)
-
-internal fun GeminiInteractionsUsage.toProbeUsage() = ProbeUsage(
-    inputTokens = totalInputTokens,
-    outputTokens = totalOutputTokens,
-    totalTokens = totalTokens,
-    cachedTokens = totalCachedTokens,
-    reasoningTokens = totalThoughtTokens,
-)
-
-internal fun GeminiGenerateContentUsage.toProbeUsage() = ProbeUsage(
-    inputTokens = promptTokenCount,
-    outputTokens = candidatesTokenCount,
-    totalTokens = totalTokenCount,
-    cachedTokens = cachedContentTokenCount,
-    reasoningTokens = thoughtsTokenCount,
-)
-
-private fun sumPresent(vararg values: Long?): Long? =
-    values.filterNotNull().takeIf { it.isNotEmpty() }?.sum()

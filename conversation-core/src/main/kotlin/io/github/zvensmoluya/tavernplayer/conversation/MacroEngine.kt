@@ -45,6 +45,8 @@ class MacroTransaction(
     seed: String = "preview",
 ) {
     private val variables = initial.toMutableMap()
+    // A fork reads its parent's variables, but only tracks writes made inside the fork.
+    private val writes = mutableSetOf<String>()
     private var seedHash = stableHash(seed)
     private var randomIndex = 0L
 
@@ -62,10 +64,14 @@ class MacroTransaction(
     internal fun get(name: String): MacroValue? = variables[name]
 
     internal fun set(name: String, value: MacroValue) {
-        if (name.isNotBlank()) variables[name] = value
+        if (name.isNotBlank()) {
+            writes += name
+            variables[name] = value
+        }
     }
 
     internal fun delete(name: String) {
+        writes += name
         variables.remove(name)
     }
 
@@ -79,7 +85,19 @@ class MacroTransaction(
     internal fun commitFrom(other: MacroTransaction) {
         variables.clear()
         variables.putAll(other.variables)
+        writes += other.writes
         randomIndex = other.randomIndex
+    }
+
+    /** Ignore changes inherited from history projection, even if history deleted an existing key. */
+    internal fun commitWritesTo(checkpoint: Map<String, MacroValue>): Map<String, MacroValue> {
+        if (writes.isEmpty()) return checkpoint
+        return checkpoint.toMutableMap().apply {
+            for (name in writes) {
+                val value = variables[name]
+                if (value == null) remove(name) else put(name, value)
+            }
+        }
     }
 
     private fun stableHash(value: String): Long {
@@ -140,10 +158,11 @@ class MacroEngine {
         text: String,
         context: MacroContext,
         transaction: MacroTransaction,
+        onRootState: ((String) -> Unit)? = null,
     ): MacroEvaluation {
         if (text.isEmpty()) return MacroEvaluation(text, emptyList())
         val diagnostics = mutableListOf<CompilationDiagnostic>()
-        val expanded = resolveDocument(text, context, transaction, diagnostics, 0)
+        val expanded = resolveDocument(text, context, transaction, diagnostics, 0, onRootState)
         val postProcessed = TRIM_MARKER.replace(expanded, "")
         val bounded = if (postProcessed.length > MAX_OUTPUT_CHARS) {
             diagnostics += warning("MACRO_OUTPUT_LIMIT", "Macro 展开结果超过 1 MiB，已截断")
@@ -160,12 +179,13 @@ class MacroEngine {
         transaction: MacroTransaction,
         diagnostics: MutableList<CompilationDiagnostic>,
         depth: Int,
+        onRootState: ((String) -> Unit)? = null,
     ): String {
         if (depth >= MAX_DEPTH) {
             diagnostics += warning("MACRO_DEPTH_LIMIT", "Macro 嵌套超过 $MAX_DEPTH 层，剩余内容保持原文")
             return source
         }
-        var current = resolveScopedIf(SCOPED_COMMENT.replace(source, ""), context, transaction, diagnostics, depth)
+        var current = resolveScopedIf(SCOPED_COMMENT.replace(source, ""), context, transaction, diagnostics, depth, onRootState)
         repeat(MAX_DEPTH - depth) {
             var resolvedAny = false
             val next = buildString {
@@ -186,16 +206,22 @@ class MacroEngine {
                     }
                     val replacement = resolveToken(token, match.value, context, transaction, diagnostics, depth + 1)
                     if (replacement != match.value) resolvedAny = true
+                    val start = length
                     if (parsed.name.equals("format_message_variable", true) && replacement != match.value) {
                         // Upstream counts the whole expanded prefix on the original source line,
                         // including newlines produced by an earlier formatted macro.
                         val prefixLength = length - sourceLineOutputStart
                         append(replacement.replace("\n", "\n" + " ".repeat(prefixLength)))
                     } else append(replacement)
+                    // Record only a rendered root in the document, never a condition, argument or subpath.
+                    if (onRootState != null && replacement != match.value && parsed.arguments.singleOrNull() == "stat_data" &&
+                        (parsed.name.equals("get_message_variable", true) || parsed.name.equals("format_message_variable", true))) {
+                        onRootState(substring(start))
+                    }
                 }
                 append(current, cursor, current.length)
             }
-            val scoped = resolveScopedIf(next, context, transaction, diagnostics, depth)
+            val scoped = resolveScopedIf(next, context, transaction, diagnostics, depth, onRootState)
             if (scoped != next) resolvedAny = true
             current = scoped
             if (!resolvedAny) return current
@@ -210,13 +236,14 @@ class MacroEngine {
         transaction: MacroTransaction,
         diagnostics: MutableList<CompilationDiagnostic>,
         depth: Int,
+        onRootState: ((String) -> Unit)?,
     ): String {
         var current = source
         repeat(MAX_DEPTH - depth) {
             val opening = current.findScopedIfOpening() ?: return current
             if (opening.first > 0) {
                 val prefix = current.substring(0, opening.first)
-                val resolvedPrefix = resolveDocument(prefix, context, transaction, diagnostics, depth + 1)
+                val resolvedPrefix = resolveDocument(prefix, context, transaction, diagnostics, depth + 1, onRootState)
                 if (resolvedPrefix != prefix) {
                     current = resolvedPrefix + current.substring(opening.first)
                     return@repeat
@@ -289,7 +316,7 @@ class MacroEngine {
             } else {
                 ""
             }
-            val replacement = resolveDocument(chosen, context, transaction, diagnostics, depth + 1).trim()
+            val replacement = resolveDocument(chosen, context, transaction, diagnostics, depth + 1, onRootState).trim()
             current = current.replaceRange(opening.first, close.last + 1, replacement)
         }
         return current

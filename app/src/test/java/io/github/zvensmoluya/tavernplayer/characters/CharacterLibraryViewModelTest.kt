@@ -1,5 +1,6 @@
 package io.github.zvensmoluya.tavernplayer.characters
 
+import androidx.lifecycle.viewModelScope
 import io.github.zvensmoluya.tavernplayer.conversation.ConversationRepository
 import io.github.zvensmoluya.tavernplayer.conversation.MainDispatcherRule
 import io.github.zvensmoluya.tavernplayer.conversation.Persona
@@ -13,10 +14,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -198,6 +202,17 @@ class CharacterLibraryViewModelTest {
             assertEquals(1, presetCalls.get())
         } finally {
             clear(viewModel)
+            conversations.close()
+            writer.close()
+        }
+    }
+
+    private val imports = mutableListOf<Harness>()
+
+    @After fun closeImports() {
+        imports.forEach {
+            clear(it.viewModel)
+            it.conversationRepository.close()
         }
     }
 
@@ -223,7 +238,7 @@ class CharacterLibraryViewModelTest {
             presetRepository = presets,
             personaSource = personaSource,
             worldBooks = worldBooks,
-        )
+        ).also(imports::add)
     }
 
     private fun fixture(
@@ -262,8 +277,12 @@ class CharacterLibraryViewModelTest {
     }
 
 
-    private fun clear(viewModel: androidx.lifecycle.ViewModel) =
+    private fun clear(viewModel: androidx.lifecycle.ViewModel) {
+        // Room and Shelf use real dispatchers. Wait for cancellation before resetting Main.
+        val job = viewModel.viewModelScope.coroutineContext.job
         androidx.lifecycle.ViewModelStore().apply { put("test", viewModel); clear() }
+        runBlocking { withTimeout(5_000) { job.join() } }
+    }
     private class MutablePersonaSource(initial: Persona) : DefaultPersonaSource {
         override val persona = MutableStateFlow(initial)
     }

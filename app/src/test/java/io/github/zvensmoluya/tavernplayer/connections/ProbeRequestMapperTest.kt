@@ -8,6 +8,7 @@ import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionInputStep
 import io.github.zvensmoluya.modelgateway.gemini.GeminiInteractionsUsage
 import io.github.zvensmoluya.modelgateway.responses.ResponsesUsage
 import io.github.zvensmoluya.modelgateway.responses.ResponsesRole
+import io.github.zvensmoluya.tavernplayer.conversation.GenerationUsage
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +16,18 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ProbeRequestMapperTest {
+    @Test fun cacheCreationIsNotAHitAndMissingValuesAreUnknown() {
+        val raw = buildJsonObject {}
+        val report = AnthropicUsage(100, 50, 800, 0, raw).toGenerationUsage()
+        assertEquals(GenerationUsage(900, 50, 950, cachedTokens = 0, cacheWriteTokens = 800), report)
+        assertEquals("缓存读取 0 · 缓存写入 800", report.cacheSummary())
+        val partial = AnthropicUsage(null, 50, 100, null, raw).toGenerationUsage()
+        assertEquals(GenerationUsage(outputTokens = 50, cacheWriteTokens = 100), partial)
+        assertEquals("缓存读取 未报告 · 缓存写入 100", partial.cacheSummary())
+        val missing = ChatCompletionsUsage(900, 50, 950, null, null, raw).toGenerationUsage()
+        assertEquals("缓存读取 未报告 · 缓存写入 未报告", missing.cacheSummary())
+    }
+
     @Test
     fun `probe maps five native requests with fixed output limit and explicit storage policy`() {
         val input = ProbeInput(system = "system", user = "user")
@@ -51,24 +64,24 @@ class ProbeRequestMapperTest {
         val raw = buildJsonObject {}
 
         assertEquals(
-            ProbeUsage(1, 2, 3, 4, 5),
-            ResponsesUsage(1, 2, 3, 4, 5, raw).toProbeUsage(),
+            GenerationUsage(1, 2, 3, 4, 5),
+            ResponsesUsage(1, 2, 3, 4, 5, raw).toGenerationUsage(),
         )
         assertEquals(
-            ProbeUsage(6, 7, 13, 8, 9),
-            ChatCompletionsUsage(6, 7, 13, 8, 9, raw).toProbeUsage(),
+            GenerationUsage(6, 7, 13, 8, 9),
+            ChatCompletionsUsage(6, 7, 13, 8, 9, raw).toGenerationUsage(),
         )
         assertEquals(
-            ProbeUsage(inputTokens = 10, outputTokens = 11, totalTokens = 21, cachedTokens = 25),
-            AnthropicUsage(10, 11, 12, 13, raw).toProbeUsage(),
+            GenerationUsage(inputTokens = 35, outputTokens = 11, totalTokens = 46, cachedTokens = 13, cacheWriteTokens = 12),
+            AnthropicUsage(10, 11, 12, 13, raw).toGenerationUsage(),
         )
         assertEquals(
-            ProbeUsage(14, 15, 29, 16, 17),
-            GeminiInteractionsUsage(14, 15, 29, 16, 17, 18, raw).toProbeUsage(),
+            GenerationUsage(14, 15, 29, 16, 17),
+            GeminiInteractionsUsage(14, 15, 29, 16, 17, 18, raw).toGenerationUsage(),
         )
         assertEquals(
-            ProbeUsage(19, 20, 39, 21, 22),
-            GeminiGenerateContentUsage(19, 20, 39, 21, 22, 23, raw).toProbeUsage(),
+            GenerationUsage(19, 20, 39, 21, 22),
+            GeminiGenerateContentUsage(19, 20, 39, 21, 22, 23, raw).toGenerationUsage(),
         )
     }
 }

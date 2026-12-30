@@ -107,6 +107,11 @@ class EjsCommunityPresetTest {
                 } else emptyList()
                 for (protocol in ModelProtocol.entries) {
                     val mapped = GenerationRequestMapper.map(connection(protocol), plan)
+                    val sent = plan.requestSnapshot(mapped.preview, confirmed = true)
+                    val statuses = sent.worldBookInjections!!.getValue("book")
+                    for (entry in listOf("before", "after")) {
+                        assertEquals("$label $protocol $entry", WorldBookInjectionStatus.INCLUDED, statuses[entry])
+                    }
                     val preview = listOfNotNull(mapped.preview.systemInstruction) + mapped.preview.messages.map { it.content }
                     assertTrue("$label $protocol", preview.none { "<%" in it } &&
                         outputs.all { output -> preview.any { output in it } })
