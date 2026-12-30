@@ -53,6 +53,22 @@ class PlaymateReadingTest {
         assertFalse(result.nativeToolsEnabled)
     }
 
+    @Test fun `shared text chat instructions reflect available story without rewriting the question`() {
+        val question = input.history.last().copy(content = "你看这个！")
+        for (story in listOf(input.playmateReading!!.story, emptyList())) {
+            val request = input.copy(
+                history = input.history.dropLast(1) + question,
+                playmateReading = PlaymateReading(story = story),
+            )
+            val messages = (compiler.compile(request) as CompilationResult.Success).plan.messages
+            val instruction = messages.single { it.origin == PromptOrigin("playmate", listOf("instructions")) }
+            assertTrue("纯文字聊天" in instruction.content && "不能发送图片或附件" in instruction.content)
+            assertEquals(story.isNotEmpty(), "最近聊的话题和最新剧情" in instruction.content)
+            assertEquals(story.isEmpty(), "没有可读的剧情" in instruction.content)
+            assertEquals(question.content, messages.last { it.origin.stage == "chat-history" }.content)
+        }
+    }
+
     @Test fun `player floors belong to the side chat partner even under a different in-game name`() {
         val floor = "第15楼 · 玩家（旅人）\n我对店主说：「别再来找我了。」"
         val request = input.copy(

@@ -122,16 +122,21 @@ class PlaymateGeneratorTest {
     @Test fun `provider budget can trim early floors without generating twice`() {
         var validations = 0
         val fake = object : FakeGenerator(flowOf(GenerationEvent.TextDelta("嗯"), GenerationEvent.Finished("length"))) {
-            override suspend fun validateTokens(connection: StoredConnection, plan: GenerationPlan) =
-                ProviderTokenValidation(if (++validations == 1) 4100 else 1200, TokenCountQuality.EXACT, "test")
+            override suspend fun validateTokens(connection: StoredConnection, plan: GenerationPlan): ProviderTokenValidation {
+                val first = ++validations == 1
+                assertEquals(first, plan.messages.any { "过去过去" in it.content })
+                return ProviderTokenValidation(if (first) 4100 else 1200, TokenCountQuality.EXACT, "test")
+            }
         }
-        val input = request.copy(story = listOf("过去".repeat(200)) + request.story)
+        val input = request.copy(story = listOf("过去".repeat(25)) + request.story)
         val result = runBlocking { PlaymateGenerator(fake).generate(input) {} }
         assertEquals(2, validations)
         assertEquals(1, fake.streams)
         assertTrue(fake.plan.messages.none { "过去过去" in it.content })
         assertTrue(fake.plan.messages.any { "门铃响了。" in it.content })
-        assertTrue(fake.plan.messages.any { "白发红瞳" in it.content })
+        val persona = fake.plan.messages.single { it.origin.sourceIds == listOf("persona") }.content
+        assertTrue("你叫小白，是 Tavern Player 里白发红瞳的看板娘" in persona)
+        assertTrue("你和旅人是很要好的朋友" in persona)
         assertEquals("嗯", result.text)
         assertEquals(ReplyIssue.OUTPUT_LIMIT.label(), result.warning)
     }
