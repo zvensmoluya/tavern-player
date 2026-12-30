@@ -61,7 +61,7 @@ class QuickJsEjsRuntime(
         }
     }
 
-    /** One cache per generation, shared by provider re-clips, never by cards or message branches. */
+    /** Share template results across evaluation passes within a single generation. */
     suspend fun compile(
         compiler: GenerationPlanner,
         input: NormalGenerationInput,

@@ -3,28 +3,27 @@ package io.github.zvensmoluya.tavernplayer.conversation
 import io.github.zvensmoluya.tavernplayer.content.SPresetMessageInjection
 
 /**
- * Bind after resolving prompt order, conditions and depth, before any merging or trimming.
+ * Bind after resolving prompt order, conditions and depth, before merging.
  * One unit owns its parallel calls and all their replies. No added tool-role chat turns.
  */
-internal fun List<BudgetMessage>.bindStructuredMessages(
+internal fun List<PreparedMessage>.bindStructuredMessages(
     diagnostics: MutableList<CompilationDiagnostic>,
     trace: MutableList<CompilationTraceEntry>,
-): List<BudgetMessage> {
-    if (none { it.full.injection != null }) return this
+): List<PreparedMessage> {
+    if (none { it.injection != null }) return this
     val seen = mutableSetOf<String>()
-    val output = mutableListOf<BudgetMessage>()
+    val output = mutableListOf<PreparedMessage>()
     var index = 0
     while (index < size) {
-        val candidate = get(index++)
-        val message = candidate.full
+        val message = get(index++)
         val injection = message.injection
         if (injection == null) {
-            output += candidate
+            output += message
             continue
         }
 
         val sources = message.origin.sourceIds.toMutableList()
-        fun reject(reason: String): List<BudgetMessage> {
+        fun reject(reason: String): List<PreparedMessage> {
             diagnostics += CompilationDiagnostic(
                 DiagnosticSeverity.ERROR, "SPRESET_MESSAGE_PAIR_INVALID",
                 "预设结构化消息$reason，请检查条目开关、顺序和调用 ID", sources.firstOrNull(),
@@ -37,7 +36,7 @@ internal fun List<BudgetMessage>.bindStructuredMessages(
         val results = injection.toolResults.toMutableList()
         // A separate results-only prompt is valid only immediately after its call.
         while (results.size < calls.size && index < size) {
-            val next = get(index).full
+            val next = get(index)
             val companion = next.injection ?: break
             if (next.required || next.content.isNotBlank() || !companion.onlyResults()) break
             results += companion.toolResults
@@ -57,7 +56,7 @@ internal fun List<BudgetMessage>.bindStructuredMessages(
             injection = injection.copy(toolResults = paired),
             origin = message.origin.copy(sourceIds = sources),
         )
-        output += BudgetMessage(bound, candidate.optionalWorldIds)
+        output += bound
         trace += CompilationTraceEntry("spreset-message-injection", sources,
             "calls=${calls.size} results=${paired.size} reasoning=${injection.reasoning.isNotEmpty()}", bound.role)
     }

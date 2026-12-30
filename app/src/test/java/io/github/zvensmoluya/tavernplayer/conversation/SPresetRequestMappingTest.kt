@@ -27,7 +27,7 @@ class SPresetRequestMappingTest {
             PreparedMessage(MessageRole.ASSISTANT, "", origin, injection = data),
             PreparedMessage(MessageRole.USER, "last", origin),
         ),
-        maxOutputTokens = 256, declaredContextTokens = 8192, assistantPrefill = "", presetId = "test",
+        maxOutputTokens = 256, assistantPrefill = "", presetId = "test",
         presetName = "test", diagnostics = emptyList(), trace = emptyList(),
         tools = listOf(PresetToolDefinition("roll", "die", schema)), toolChoice = "roll",
     )
@@ -57,7 +57,6 @@ class SPresetRequestMappingTest {
             assertEquals(plan.tools, mapped.preview.tools)
             assertEquals("roll", mapped.preview.structuredMessages.single().injection!!.toolResults.single().name)
             assertEquals(listOf("first", "last"), mapped.preview.messages.map { it.content }.filter { it.isNotEmpty() })
-            assertTrue(mapped.conservativeInputTokens() > json.toString().toByteArray().size)
         }
         assertEquals("", data.toolResults.single().name)
     }

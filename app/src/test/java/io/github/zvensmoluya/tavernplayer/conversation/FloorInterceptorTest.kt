@@ -23,7 +23,7 @@ class FloorInterceptorTest {
             PreparedMessage(MessageRole.SYSTEM, "Instructions", PromptOrigin("system", emptyList())),
             PreparedMessage(MessageRole.USER, "Take the train", PromptOrigin("chat", emptyList()), required = true),
         ),
-        maxOutputTokens = 512, declaredContextTokens = 8192, assistantPrefill = "", presetId = "p",
+        maxOutputTokens = 512, assistantPrefill = "", presetId = "p",
         presetName = "Test", diagnostics = emptyList(), trace = emptyList(),
     )
     private val connection = StoredConnection(
@@ -106,7 +106,7 @@ class FloorInterceptorTest {
             FloorInterceptor.capture(script(fixture), args)!!.prepare(plan, connection.protocol, "test", "openai")
         }
         val result = prepare("request.messages[0].content = 'Intro ' + request.messages[0].content; request.max_output_tokens = 1;")
-        assertTrue(FloorInterceptor.insertedText(result))
+        assertEquals("floor-text", result.trace.last().stage)
         assertFalse(FloorInterceptor.applied(result))
         assertEquals("Intro Instructions", result.messages.first().content)
         assertEquals(plan.messages.last(), result.messages.last())
@@ -235,7 +235,7 @@ class FloorInterceptorTest {
         val compiled = (PromptCompiler().compile(input) as CompilationResult.Success).plan
         val actual = adapter.prepare(compiled, connection.protocol, connection.selectedModel, "openrouter")
         assertTrue(FloorInterceptor.applied(actual))
-        assertTrue(GenerationRequestMapper.map(connection, actual).conservativeInputTokens() > 0)
+        assertTrue(GenerationRequestMapper.map(connection, actual).preview.structuredMessages.isNotEmpty())
         val textOnly = FloorInterceptor.capture(script, buildJsonObject {
             putJsonObject("settings") {
                 put("toolTransport", false)
@@ -251,7 +251,7 @@ class FloorInterceptorTest {
         assertTrue(withMarker.messages.any { "{{LATEST_USER_INPUT}}" in it.content })
         val inserted = textOnly.prepare(withMarker, connection.protocol, connection.selectedModel, "openrouter")
         assertFalse(FloorInterceptor.applied(inserted))
-        assertTrue(FloorInterceptor.insertedText(inserted))
+        assertEquals("floor-text", inserted.trace.last().stage)
         assertTrue(inserted.tools.isEmpty())
         assertTrue(inserted.messages.any { it.content.startsWith("Intro\n\n") })
         assertTrue(inserted.messages.any { "Action" in it.content && "read" in it.content })

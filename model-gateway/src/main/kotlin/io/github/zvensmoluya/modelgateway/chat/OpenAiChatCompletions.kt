@@ -8,8 +8,10 @@ import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.ToolCallStream
 import io.github.zvensmoluya.modelgateway.ToolReplay
+import io.github.zvensmoluya.modelgateway.eventTypeOrError
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
+import io.github.zvensmoluya.modelgateway.providerErrorMessage
 import io.github.zvensmoluya.modelgateway.putToolOptions
 import io.github.zvensmoluya.modelgateway.string
 import io.github.zvensmoluya.modelgateway.toolArguments
@@ -265,7 +267,9 @@ private fun parse(data: String, calls: ToolCallStream<ChatCompletionsEvent>): Li
     } catch (error: Exception) {
         throw GatewayException.Protocol("Malformed Chat Completions event JSON", error)
     }
-    raw.obj("error")?.let { throw GatewayException.Protocol(it.string("message") ?: "Chat stream error") }
+    if (raw.eventTypeOrError() == "error") {
+        throw GatewayException.Protocol(raw.providerErrorMessage() ?: "Chat stream error")
+    }
     val choices = raw["choices"] as? JsonArray
     val firstChoice = choices?.firstOrNull() as? JsonObject
     val delta = firstChoice?.obj("delta")

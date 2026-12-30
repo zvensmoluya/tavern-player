@@ -119,7 +119,6 @@ internal class ContextSources(
         val skipped = trace.filter { it.stage == "world-book" || it.stage == "world-book-group" }.mapNotNull { event ->
             val id = event.sourceIds.singleOrNull() ?: return@mapNotNull null
             val reason = when {
-                event.decision.startsWith("dropped") && "budget" in event.decision -> "超出世界书预算"
                 event.decision.startsWith("failed probability") -> "本轮概率判定未通过"
                 event.decision.startsWith("cooldown=") -> "条目冷却中"
                 event.decision.startsWith("delay:") -> "未达到条目要求的消息数"
@@ -128,7 +127,6 @@ internal class ContextSources(
             }
             id to reason
         }.toMap()
-        val clipped = trace.filter { it.stage == "context-budget" }.flatMap { it.sourceIds }.toSet()
         val skippedPrompts = trace.filter {
             it.stage == "prompt-order" && it.decision != "included" && it.decision != "SPreset metadata skipped"
         }.associate { event ->
@@ -172,7 +170,6 @@ internal class ContextSources(
             val reason = when {
                 !effective.isEntryEnabled(bookId, entry.id, entry.enabled) -> "已停用"
                 entry.id !in activated && uniqueIds[entry.id] == 1 && entry.id in skipped -> skipped.getValue(entry.id)
-                key in evaluated && uniqueIds[entry.id] == 1 && entry.id in clipped -> "超出上下文预算"
                 key in evaluated && issue != null -> "已触发，$issue"
                 status == WorldBookInjectionStatus.UNCONFIRMED -> "无法确认是否加入"
                 key in evaluated -> "已触发，最终消息中未找到对应内容"

@@ -11,7 +11,7 @@ import kotlinx.serialization.json.*
 
 private const val OUTPUT_STAGE = "reply-output"
 
-/** Applied only to the main reply, after preset processing and before provider budget validation. */
+/** Applied only to the main reply, after preset processing and before protocol mapping. */
 internal fun GenerationPlan.withReplyOutput(connection: StoredConnection, outputPreprocessing: Boolean): GenerationPlan {
     val mode = connection.replyOutputMode
     if (mode == ReplyOutputMode.STANDARD || connection.protocol != ModelProtocol.OPENAI_RESPONSES) return this

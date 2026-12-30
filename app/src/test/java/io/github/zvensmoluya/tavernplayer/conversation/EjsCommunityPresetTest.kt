@@ -53,9 +53,9 @@ class EjsCommunityPresetTest {
                 val preset = original.copy(promptOrder = original.promptOrder.map { entry ->
                     if (entry.identifier in ids) entry.copy(enabled = true) else entry
                 })
-                val probes = listOf("lore-before-718", "lore-after-718", "personality-718", "scenario-718")
-                val card = CharacterAsset("card", "A", personality = probes[2], scenario = probes[3]).copy(
-                    worldBooks = listOf(WorldBookDefinition("book", entries = listOf(
+                val probes = listOf("lore-before-718", "lore-after-718", "personality-718", "scenario-718", "description-718")
+                val card = CharacterAsset("card", "A", description = probes[4], personality = probes[2], scenario = probes[3]).copy(
+                    worldBooks = listOf(WorldBookDefinition("book", tokenBudget = 0, entries = listOf(
                         WorldBookEntryDefinition("before", constant = true, content = probes[0]),
                         WorldBookEntryDefinition("after", constant = true, content = probes[1], position = WorldBookPosition.AFTER_CHARACTER),
                     ))),
@@ -73,7 +73,7 @@ class EjsCommunityPresetTest {
                         is CompilationResult.Success -> result.plan
                         is CompilationResult.Failure -> error("$label ${result.diagnostics.map { it.code }}")
                     }
-                val plan = compile(input)
+                val plan = compile(input.copy(modelContextTokens = 32))
                 assertEquals(label, active.size, evaluations)
                 val outputs = ids.mapIndexedNotNull { index, id ->
                     val text = cache.entries.single { it.key.sourceId == "prompt:$id" }.value.text.trim()
@@ -113,17 +113,14 @@ class EjsCommunityPresetTest {
                     val body = mapped.body()
                     assertTrue("$label $protocol", "<%" !in body)
                     for (probe in probes) {
-                        assertTrue("$label $protocol $probe", preview.any { probe in it } && probe in body)
+                        assertEquals("$label $protocol $probe", 1, body.split(probe).size - 1)
+                        assertTrue("$label $protocol $probe", preview.any { probe in it })
                     }
                     if (scenes.isNotEmpty()) {
                         val bodies = scenes.map { GenerationRequestMapper.map(connection(protocol), it).body() }
                         assertTrue("$label $protocol", bodies.all { "scene-probe-718" in it && "<%" !in it })
                         assertTrue("$label $protocol", bodies.last().length > bodies.first().length + 100)
                     }
-                }
-                if (active.size > 1) {
-                    compile(input.copy(maxInputTokens = requireNotNull(plan.tokenAccounting).inputTokens))
-                    assertEquals("Reclip replayed templates", active.size, evaluations)
                 }
             }
         }

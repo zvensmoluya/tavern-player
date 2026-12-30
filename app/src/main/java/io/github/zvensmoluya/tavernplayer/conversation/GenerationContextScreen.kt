@@ -191,7 +191,6 @@ private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
                     call.followUpStarted -> "已尝试发送，尚未确认模型收到请求"
                     else -> "未发起额外请求"
                 })
-                call.followUpInputTokens?.let { append("\n续写输入计数 · $it Token") }
                 call.followUpMaxOutputTokens?.let { append("\n续写回复上限 · $it Token") }
             })
         }
@@ -209,16 +208,6 @@ private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
             TraceBlock(
                 title = "${diagnostic.severity}: ${diagnostic.code}",
                 content = diagnostic.message,
-            )
-        }
-    }
-    trace.plan?.tokenAccounting?.let { accounting ->
-        item("token-accounting") {
-            TraceBlock(
-                title = "Context 与 Token",
-                content = "context=${accounting.contextLimit ?: "未声明"} input=${accounting.inputTokens} " +
-                    "reservedOutput=${accounting.reservedOutputTokens} quality=${accounting.quality} " +
-                    "counter=${accounting.tokenizer}",
             )
         }
     }

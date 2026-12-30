@@ -45,21 +45,23 @@ class ReplyTracker(private val onResult: (String, ReplyResult) -> Unit = { _, _ 
 
 // Transport EOF alone cannot confirm that the provider finished writing the reply.
 internal fun replyIssue(reason: String?, error: Throwable? = null): ReplyIssue? = when (error) {
+    is GatewayException if error.isContextLimit -> ReplyIssue.CONTEXT_LIMIT
     is GatewayException.Network -> if (error.cause is InterruptedIOException) ReplyIssue.TIMEOUT else ReplyIssue.DISCONNECTED
     is GatewayException.ResponseTooLarge -> ReplyIssue.SIZE_LIMIT
     is GatewayException.Protocol -> ReplyIssue.PROTOCOL
     null -> when (reason?.lowercase()) {
         "completed", "stop", "end_turn", "stop_sequence" -> null
-        "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded" -> ReplyIssue.OUTPUT_LIMIT
+        "length", "max_tokens", "max_output_tokens" -> ReplyIssue.OUTPUT_LIMIT
         "content_filter", "safety", "recitation", "blocklist", "prohibited_content", "spii", "refusal" -> ReplyIssue.FILTERED
         null, "" -> ReplyIssue.MISSING_END
-        else -> ReplyIssue.EARLY_END
+        else -> if (GatewayException.isContextLimitReason(reason)) ReplyIssue.CONTEXT_LIMIT else ReplyIssue.EARLY_END
     }
     else -> ReplyIssue.PROCESSING
 }
 
 internal fun ReplyIssue.label() = when (this) {
     ReplyIssue.OUTPUT_LIMIT -> "已达到模型输出上限"
+    ReplyIssue.CONTEXT_LIMIT -> "已超出模型上下文容量，请减少发送内容或切换模型后重试"
     ReplyIssue.FILTERED -> "模型服务限制了输出"
     ReplyIssue.EARLY_END -> "模型服务提前结束生成"
     ReplyIssue.MISSING_END -> "未收到结束信号，回复可能不完整"

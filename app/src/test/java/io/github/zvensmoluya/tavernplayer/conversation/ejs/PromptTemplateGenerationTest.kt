@@ -88,7 +88,7 @@ class PromptTemplateGenerationTest {
         }
     }
 
-    @Test fun loreBudgetCountsTheActualOutletAtSelection() = runBlocking {
+    @Test fun loreResolvesTheActualOutletAtSelectionRegardlessOfBookBudget() = runBlocking {
         val entry = WorldBookEntryDefinition("lore", constant = true,
             content = "<% injectPrompt('lore', 'X') %><%- getPromptsInjected('lore') %>")
         val base = input("worldInfoBefore" to "", "later" to "<% injectPrompt('lore', 'too late') %>",
@@ -132,13 +132,14 @@ class PromptTemplateGenerationTest {
         fails("<%= 1 %> {{user}}", "EJS_CODE_TRANSFORMED", "<%= 2 %>")
     }
 
-    @Test fun discardedLoreCannotSupplyDefinitionsAndOutputSetsTheBudget() = runBlocking {
-        val entry = WorldBookEntryDefinition("cost", constant = true, content = "<% define('lost',1) %>discard")
-        val base = input("test" to "<% if(false) { %>" + "discard ".repeat(1000) + "<% } %><%= typeof lost %>",
+    @Test fun loreStillSuppliesTextAndDefinitionsWhenBookBudgetIsTiny() = runBlocking {
+        val entry = WorldBookEntryDefinition("lore", constant = true, content = "<% define('value',1) %>retained")
+        val base = input("test" to "<% if(false) { %>" + "discard ".repeat(1000) + "<% } %><%= typeof value %>",
             entries = listOf(entry))
         val book = base.character.worldBooks.single().copy(tokenBudget = 1)
-        val result = compile(base.copy(character = base.character.copy(worldBooks = listOf(book)), maxInputTokens = 48))
-        assertEquals(listOf("undefined", "gate"), result.messages.map { it.content })
-        assertTrue(result.tokenAccounting!!.inputTokens <= 48)
+        val result = compile(base.copy(character = base.character.copy(worldBooks = listOf(book)), modelContextTokens = 48))
+        assertTrue(result.messages.any { "retained" in it.content })
+        assertTrue(result.messages.any { "number" in it.content })
+        assertTrue(result.messages.none { "discard" in it.content })
     }
 }

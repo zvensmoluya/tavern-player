@@ -100,10 +100,10 @@ class NativeWorldBookTextProjectorTest {
         assertEquals("INVALID_TEXT_SELECTION_STATE", missingState.diagnostics.single().code)
     }
 
-    @Test fun `worldbook budget counts selected text rather than discarded template content`() {
+    @Test fun `source selection still excludes discarded text with a zero book budget`() {
         val largeSource = source + "UNSELECTED_SOURCE ".repeat(2000)
         val selected = selection.copy(sourceContentSha256 = NativeWorldBookTextSelectionValidator.sha256(largeSource))
-        val limitedBook = book.copy(tokenBudget = 128, entries = listOf(entry.copy(content = largeSource)))
+        val limitedBook = book.copy(tokenBudget = 0, entries = listOf(entry.copy(content = largeSource)))
         val card = character.copy(worldBooks = listOf(limitedBook),
             nativeAdaptation = adaptation.copy(worldBookTextSelections = listOf(selected)))
         val result = compile("day", card)
@@ -120,17 +120,16 @@ class NativeWorldBookTextProjectorTest {
         assertTrue(projected.trace.isEmpty())
     }
 
-    @Test fun `source budget exemption cannot exceed the full request context limit`() {
-        val exempt = WorldBookEntryDefinition("large", constant = true, content = "unbounded lore ".repeat(8000),
-            extensions = kotlinx.serialization.json.JsonObject(mapOf("ignore_budget" to JsonPrimitive(true))))
-        val result = compile("day", character.copy(worldBooks = listOf(book.copy(entries = book.entries + exempt))), contextTokens = 8192)
-        when (result) {
-            is CompilationResult.Failure -> assertTrue(result.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" })
-            is CompilationResult.Success -> {
-                val accounting = checkNotNull(result.plan.tokenAccounting)
-                assertTrue(accounting.inputTokens + accounting.reservedOutputTokens <= requireNotNull(accounting.contextLimit))
-                assertTrue(result.plan.trace.any { it.stage == "context-budget" && "world-book" in it.decision })
-            }
+    @Test fun `large entries and selected recursive lore coexist regardless of source budget flags`() {
+        for (ignore in listOf(true, false)) {
+            val large = WorldBookEntryDefinition("large", constant = true, content = "unbounded lore ".repeat(8000).trimEnd(),
+                extensions = kotlinx.serialization.json.JsonObject(mapOf("ignore_budget" to JsonPrimitive(ignore))))
+            val card = character.copy(worldBooks = listOf(book.copy(entries = book.entries + large)))
+            val result = compile("day", card, contextTokens = 8192) as CompilationResult.Success
+            val text = result.plan.messages.joinToString("\n") { it.content }
+            assertTrue(large.content in text)
+            assertTrue("DAY_RECURSION_RESULT" in text)
+            assertFalse("NIGHT_RECURSION_RESULT" in text)
         }
     }
 }

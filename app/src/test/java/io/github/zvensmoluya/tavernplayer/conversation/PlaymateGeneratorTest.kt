@@ -119,20 +119,13 @@ class PlaymateGeneratorTest {
         }
     }
 
-    @Test fun `provider budget can trim early floors without generating twice`() {
-        var validations = 0
-        val fake = object : FakeGenerator(flowOf(GenerationEvent.TextDelta("嗯"), GenerationEvent.Finished("length"))) {
-            override suspend fun validateTokens(connection: StoredConnection, plan: GenerationPlan): ProviderTokenValidation {
-                val first = ++validations == 1
-                assertEquals(first, plan.messages.any { "过去过去" in it.content })
-                return ProviderTokenValidation(if (first) 4100 else 1200, TokenCountQuality.EXACT, "test")
-            }
-        }
-        val input = request.copy(story = listOf("过去".repeat(25)) + request.story)
+    @Test fun `playmate sends the selected story intact even beyond declared context`() {
+        val fake = FakeGenerator(flowOf(GenerationEvent.TextDelta("嗯"), GenerationEvent.Finished("length")))
+        val early = "过去".repeat(5000)
+        val input = request.copy(story = listOf(early) + request.story)
         val result = runBlocking { PlaymateGenerator(fake).generate(input) {} }
-        assertEquals(2, validations)
         assertEquals(1, fake.streams)
-        assertTrue(fake.plan.messages.none { "过去过去" in it.content })
+        assertTrue(fake.plan.messages.any { early in it.content })
         assertTrue(fake.plan.messages.any { "门铃响了。" in it.content })
         val persona = fake.plan.messages.single { it.origin.sourceIds == listOf("persona") }.content
         assertTrue("你叫小白，是 Tavern Player 里白发红瞳的看板娘" in persona)

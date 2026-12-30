@@ -515,7 +515,7 @@ class ChatScreenTest {
         )
         var record by mutableStateOf(roll)
         compose.setContent {
-            val plan = GenerationPlan(emptyList(), 512, null, "", "demo", "Demo",
+            val plan = GenerationPlan(emptyList(), 512, "", "demo", "Demo",
                 diagnostics = emptyList(), trace = emptyList(), nativeToolCall = record)
             TavernPlayerTheme {
                 GenerationContextScreen(GenerationTraceState(plan = plan), null, { null }, {})
@@ -526,9 +526,8 @@ class ChatScreenTest {
         compose.onNodeWithText("2 枚 6 面骰 · 3、4").assertIsDisplayed()
         compose.onNodeWithText("技术详情").performClick()
         compose.onNodeWithText("未发起额外请求").assertIsDisplayed()
-        compose.runOnIdle { record = roll.copy(followUpStarted = true, followUpInputTokens = 120, followUpMaxOutputTokens = 512) }
+        compose.runOnIdle { record = roll.copy(followUpStarted = true, followUpMaxOutputTokens = 512) }
         compose.onNodeWithText("尚未确认模型收到请求", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("续写输入计数 · 120 Token", substring = true).assertIsDisplayed()
         compose.onNodeWithText("续写回复上限 · 512 Token", substring = true).assertIsDisplayed()
         compose.runOnIdle { record = record.copy(followUpConfirmed = true) }
         compose.onNodeWithText("已收到模型的续写响应", substring = true).assertIsDisplayed()
@@ -542,7 +541,7 @@ class ChatScreenTest {
             displayName = "查阅", formattedMessage = "找到一条记录",
         ))
         compose.setContent {
-            val plan = GenerationPlan(emptyList(), 512, null, "", "demo", "Demo",
+            val plan = GenerationPlan(emptyList(), 512, "", "demo", "Demo",
                 diagnostics = emptyList(), trace = emptyList(), nativeToolCall = record)
             TavernPlayerTheme {
                 GenerationContextScreen(GenerationTraceState(plan = plan), null, { null }, {})
@@ -563,7 +562,7 @@ class ChatScreenTest {
     @Test
     fun `saved context details load when the player opens the sheet`() {
         val warning = CompilationDiagnostic(DiagnosticSeverity.WARNING, "SAVED", "历史警告")
-        val plan = GenerationPlan(emptyList(), 512, null, "", "demo", "Demo",
+        val plan = GenerationPlan(emptyList(), 512, "", "demo", "Demo",
             diagnostics = listOf(warning), trace = emptyList())
         val trace = GenerationTraceState(plan = plan.copy(diagnostics = emptyList(), deferredPartsVariantId = "selected"))
         val reads = mutableListOf<String>()
@@ -587,7 +586,7 @@ class ChatScreenTest {
 
     @Test fun `reasoning details distinguish preset script request and missing usage`() {
         var trace by mutableStateOf(GenerationTraceState(
-            plan = GenerationPlan(emptyList(), 512, null, "", "p", "Demo",
+            plan = GenerationPlan(emptyList(), 512, "", "p", "Demo",
                 diagnostics = emptyList(), trace = emptyList(),
                 presetReasoningEffort = PresetReasoningEffort.HIGH,
                 generationSettings = PresetGenerationSettings(reasoningEffort = PresetReasoningEffort.LOW),
@@ -617,8 +616,8 @@ class ChatScreenTest {
     fun `trace sheet shows compilation provider usage and finish data`() {
         val warning = CompilationDiagnostic(
             severity = DiagnosticSeverity.WARNING,
-            code = "CONTEXT_BUDGET_NOT_ENFORCED",
-            message = "本阶段未执行 token 裁剪。",
+            code = "FLOOR_INTERCEPTOR_SKIPPED",
+            message = "本轮已跳过预设面板。",
         )
         val prepared = PreparedMessage(
             role = MessageRole.SYSTEM,
@@ -629,7 +628,6 @@ class ChatScreenTest {
             plan = GenerationPlan(
                 messages = listOf(prepared),
                 maxOutputTokens = 512,
-                declaredContextTokens = 8_192,
                 assistantPrefill = "",
                 presetId = "demo",
                 presetName = "Demo",
@@ -668,7 +666,7 @@ class ChatScreenTest {
         compose.onNodeWithText("未加入条目").performClick()
         compose.onNodeWithText("世界书 · 雪原").assertIsDisplayed()
         compose.onNodeWithText("技术详情").performClick()
-        compose.onNodeWithText("WARNING: CONTEXT_BUDGET_NOT_ENFORCED").assertIsDisplayed()
+        compose.onNodeWithText("WARNING: FLOOR_INTERCEPTOR_SKIPPED").assertIsDisplayed()
         compose.onNodeWithTag("traceSheet").performScrollToNode(hasText("Provider 映射"))
         compose.onNodeWithText("Provider 映射").assertExists()
         compose.onNodeWithTag("traceSheet").performScrollToNode(

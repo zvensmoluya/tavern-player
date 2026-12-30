@@ -3,12 +3,16 @@
 import io.github.zvensmoluya.tavernplayer.content.ejsProgramTemplates
 import io.github.zvensmoluya.tavernplayer.content.ejsSourceSha256
 import io.github.zvensmoluya.tavernplayer.content.SPresetMessageInjection
-import io.github.zvensmoluya.tavernplayer.content.PresetTools
 import io.github.zvensmoluya.tavernplayer.content.consumesToolCalls
 import io.github.zvensmoluya.tavernplayer.content.RegexPlacement
 import io.github.zvensmoluya.tavernplayer.content.RegexDefinition
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationTrigger
 import io.github.zvensmoluya.tavernplayer.content.PresetNamesBehavior
+import io.github.zvensmoluya.tavernplayer.content.CHARACTER_FIELD_MARKERS
+import io.github.zvensmoluya.tavernplayer.content.CHARACTER_SETTING_MARKERS
+import io.github.zvensmoluya.tavernplayer.content.CHAR_DESCRIPTION_MARKER
+import io.github.zvensmoluya.tavernplayer.content.CHAR_PERSONALITY_MARKER
+import io.github.zvensmoluya.tavernplayer.content.SCENARIO_MARKER
 import io.github.zvensmoluya.tavernplayer.content.WORLD_INFO_AFTER_MARKER
 import io.github.zvensmoluya.tavernplayer.content.WORLD_INFO_BEFORE_MARKER
 import io.github.zvensmoluya.tavernplayer.content.WorldBookPosition
@@ -35,7 +39,6 @@ class PromptCompiler(
     private val macroEngine: MacroEngine = MacroEngine(),
     private val regexEngine: CharacterRegexEngine = CharacterRegexEngine(macroEngine),
     private val worldBookEngine: WorldBookEngine = WorldBookEngine(macroEngine, regexEngine),
-    private val contextBudgeter: ContextBudgeter = ContextBudgeter(),
     private val statePromptProjector: ConversationStatePromptProjector = ConversationStatePromptProjector(),
 ) : GenerationPlanner {
     fun expandConversationText(
@@ -370,8 +373,14 @@ class PromptCompiler(
         )
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
 
-        val contextLimit = contextBudgeter.contextLimit(input)
-        val outputLimit = contextBudgeter.outputLimit(input)
+        // Context declarations feed preset macros only. The provider decides whether the input fits.
+        val settings = input.preset.generationSettings
+        val contextLimit = listOfNotNull(settings.maxContextTokens, input.modelContextTokens).minOrNull()
+        val outputLimit = minOf(settings.maxOutputTokens, input.modelOutputTokens ?: Int.MAX_VALUE)
+        if (outputLimit < settings.maxOutputTokens) {
+            diagnostics += warning("MODEL_OUTPUT_LIMIT_CLAMPED",
+                "预设请求回复上限 ${settings.maxOutputTokens} tokens，已按模型回复上限调整为 $outputLimit tokens")
+        }
         val transaction = MacroTransaction(input.runtimeState.localVariables, input.generationId)
         val baseContext = MacroContext(
             character = input.character,
@@ -519,7 +528,6 @@ class PromptCompiler(
             forcedEntries = forcedEntries,
             turnIndex = input.runtimeState.generationIndex,
             messageCount = input.history.size,
-            inputBudgetTokens = contextLimit?.let { (it - outputLimit).coerceAtLeast(0) },
             literalEntryIds = memoryEntries.map { it.id }.toSet(),
             prepareEntry = { bookId, entry, entryTransaction ->
                 if (world.preprocessed(bookId, entry.id)) {
@@ -536,11 +544,6 @@ class PromptCompiler(
         diagnostics += activation.diagnostics
         trace += activation.trace
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
-        trace += CompilationTraceEntry(
-            stage = "world-book-budget",
-            sourceIds = activation.activatedEntryIds,
-            decision = "used=${activation.usedBudgetTokens} budget=${activation.budgetTokens ?: "undeclared"}",
-        )
         // 强制内容先沿原位置编排，但不再被后续 Macro 当作程序处理。
         // 即使预设关闭了目标 marker / outlet，也补入必选消息，不能静默丢失。
         val requiredPrefix = "\uE000required-world-${input.literalNonce}-"
@@ -568,10 +571,10 @@ class PromptCompiler(
         val spreset = input.preset.sPreset
         // Check the preset itself, not the filtered order. A disabled or conditional slot is still configured.
         val missingSlots = WORLD_INFO_POSITIONS.filter { (id, position) ->
-            injections.any { it.position == position && !it.literal && !it.required } &&
+            injections.any { it.position == position && !it.required } &&
                 input.preset.promptOrder.none { it.identifier == id }
         }.keys
-        val placement = ordered.withWorldInfoFallbacks(missingSlots, trace)
+        val placement = ordered.withCharacterFields(input, enabledIds, trace).withWorldInfoFallbacks(missingSlots, trace)
         placement.forEach { prompt ->
             // orderPrompts uses a copy as a placeholder for disabled main. Never activate that binding.
             val injection = spreset.messageInjections[prompt.identifier]?.takeIf {
@@ -600,7 +603,7 @@ class PromptCompiler(
                     trace,
                 )?.let { ordinary ->
                     resolved += ordinary.copy(injection = injection)
-                    if (prompt.identifier == WORLD_INFO_BEFORE_MARKER && prompt.identifier !in missingSlots) {
+                    if (prompt.identifier == WORLD_INFO_BEFORE_MARKER) {
                         injections.filter { it.literal }.forEach { memory ->
                             resolved += ResolvedPrompt(
                                 definition = prompt.copy(identifier = "native-memory-${memory.entryIds.joinToString("-")}"),
@@ -654,7 +657,7 @@ class PromptCompiler(
         fun restoreEjs(text: String): String = literalPattern.replace(text) { ejsLiterals.getValue(it.value) }
         val requiredPattern = Regex(Regex.escape(requiredPrefix) + "[0-9]+\uE001")
         fun restoreContent(text: String): String = restoreEjs(requiredPattern.replace(text) { requiredInjections.getValue(it.value).content })
-        // 同一深度的内容在消息中仍按原顺序合并。保留各段来源，等必选标记还原后再决定哪些能裁。
+        // 同一深度的内容在消息中仍按原顺序合并。还原必选标记后再合并各段正文与来源。
         val depthGroups = java.util.IdentityHashMap<PreparedMessage, List<PreparedMessage>>()
         val injectedHistory = injectAbsolute(projectedHistory, absolute, trace, depthGroups)
         val historyCollection = buildList {
@@ -799,21 +802,15 @@ class PromptCompiler(
         val body = compiled.flatMap { message ->
             val parts = depthGroups[message]
             when {
-                parts == null -> listOf(BudgetMessage(prepare(message)))
-                parts.any { it.injection != null } -> parts.map { BudgetMessage(prepare(it)) }
-                else -> listOf(mergeMessages(parts.map { BudgetMessage(prepare(it)) }, depth = true))
+                parts == null -> listOf(prepare(message))
+                parts.any { it.injection != null } -> parts.map(::prepare)
+                else -> listOf(mergeMessages(parts.map(::prepare), depth = true))
             }
         }
-        val bound = (before.map { BudgetMessage(prepare(it)) } + body + after.map { BudgetMessage(prepare(it)) })
-            .filterNot { it.full.content.isBlank() && it.full.injection == null && it.full.origin.stage in setOf("prompt", "world-book") }
+        val bound = (before.map(::prepare) + body + after.map(::prepare))
+            .filterNot { it.content.isBlank() && it.injection == null && it.origin.stage in setOf("prompt", "world-book") }
             .bindStructuredMessages(diagnostics, trace)
-        val prepared = if (world.inject.isEmpty()) bound else {
-            // Preserve each original cut point, including the no-world alternative of a mixed depth group.
-            val originals = java.util.IdentityHashMap<PreparedMessage, BudgetMessage>()
-            bound.forEach { originals[it.full] = it }
-            injectEjsMessages(bound.map { it.full }, world.inject, diagnostics, trace) { renderHook(it) }
-                .map { originals[it] ?: BudgetMessage(prepare(it)) }
-        }
+        val prepared = injectEjsMessages(bound, world.inject, diagnostics, trace, ::prepare) { renderHook(it) }
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
         val declarations = input.preset.outputTools
         val nativeTools = buildList {
@@ -826,7 +823,7 @@ class PromptCompiler(
                 "本轮由预设将工具调用转为正文，已暂停本地掷骰")
         }
         val squash = spreset.chatSquash
-        val shouldSquash = squash.enabled && SPresetChatSquash.matches(prepared.map { it.full }, squash)
+        val shouldSquash = squash.enabled && SPresetChatSquash.matches(prepared, squash)
         val processHistory = shouldSquash || (!squash.enabled && squash.squashedPostScriptEnable)
         val shouldProject = processHistory || spreset.finalRequestProcessing.enabled || !spreset.forcedPostProcessing.isNullOrEmpty() ||
             declarations.definitions.isNotEmpty() || nativeTools.isNotEmpty()
@@ -841,40 +838,47 @@ class PromptCompiler(
         val prefill = ejs.resolve(restoreContent(expandedPrefill))
         if (diagnostics.hasErrors()) return CompilationResult.Failure(diagnostics, trace)
 
-        val projectionDiagnostics = mutableListOf<CompilationDiagnostic>()
-        var finalRequest: SPresetRequest? = null
-        var projectionState: MacroTransaction? = null
-        fun projectHistoryForRequest(messages: List<PreparedMessage>): List<PreparedMessage> {
-            if (!processHistory) return messages
-            if (projectionDiagnostics.any { it.code == "SPRESET_CHAT_SQUASH_SKIPPED" }) {
-                return messages
-            }
-            // Budget probes must not advance the final variable/random state.
-            projectionDiagnostics.clear()
-            val probe = transaction.fork()
-            val output = SPresetChatSquash.apply(messages, squash, projectionDiagnostics, input.spresetPostScript) {
-                expand(it, "spreset-affix", macroContext, probe, projectionDiagnostics)
-            }
-            projectionState = probe.takeUnless { output === messages }
-            return output
+        val firstHistory = preparedForTransport.firstOrNull { it.origin.stage == "chat-history" }
+        val firstIncludedMessageId = firstHistory?.let { message ->
+            input.history.indexOfFirst { it.id in message.origin.sourceIds }.takeIf { it >= 0 }
         }
-        fun project(messages: List<PreparedMessage>): List<PreparedMessage> {
-            val history = projectHistoryForRequest(messages)
-            val draft = SPresetRequest(history, input.preset.generationSettings, outputLimit, spreset.stopStrings,
+        val resolveRange = firstIncludedMessageId != input.firstIncludedMessageId && input.usesFirstIncludedMessageIdMacro()
+        if (resolveRange && input.chatRangeResolutionPass < MAX_CHAT_RANGE_RESOLUTION_PASSES) {
+            return compilePrompts(
+                input.copy(
+                    firstIncludedMessageId = firstIncludedMessageId,
+                    chatRangeResolutionPass = input.chatRangeResolutionPass + 1,
+                ),
+            )
+        }
+        if (resolveRange) {
+            diagnostics += CompilationDiagnostic(
+                DiagnosticSeverity.WARNING,
+                "CHAT_RANGE_DID_NOT_STABILIZE",
+                "firstIncludedMessageId 在 $MAX_CHAT_RANGE_RESOLUTION_PASSES 次编排后仍未稳定",
+            )
+        }
+        trace += CompilationTraceEntry(
+            stage = "chat-range",
+            sourceIds = emptyList(),
+            decision = "firstIncludedMessageId=${firstIncludedMessageId ?: ""}",
+        )
+
+        val history = if (processHistory) {
+            // A skipped transformation must not advance random state or write its variables.
+            val tx = transaction.fork()
+            SPresetChatSquash.apply(preparedForTransport, squash, diagnostics, input.spresetPostScript) {
+                expand(it, "spreset-affix", macroContext, tx, diagnostics)
+            }.also { if (it !== preparedForTransport) transaction.commitFrom(tx) }
+        } else preparedForTransport
+        val request = try {
+            val draft = SPresetRequest(history, settings, outputLimit, spreset.stopStrings,
                 spreset.forcedPostProcessing, declarations.definitions, declarations.choice, spreset.consumesToolCalls)
             val processed = if (spreset.finalRequestProcessing.enabled) {
                 input.spresetFinalRequest?.process(draft) ?: throw SPresetRequestFailure()
             } else draft
-            val formatted = SPresetPostProcessing.apply(processed.messages, processed.mode, input.character.promptName, input.persona.name)
-            // Preset scripts cannot add, remove or force an executable tool.
-            finalRequest = if (nativeTools.isNotEmpty()) processed.copy(messages = formatted, tools = nativeTools,
-                toolChoice = "auto") else processed.copy(messages = formatted)
-            return formatted
-        }
-        val budget = try {
-            contextBudgeter.budgetCompiled(preparedForTransport, input, if (shouldProject) ::project else null) {
-                finalRequest?.takeIf { it.tools.isNotEmpty() }?.let { PresetTools(it.tools, it.toolChoice) }
-            }
+            // A preset may transform the text, but may not change the player's executable tools.
+            if (nativeTools.isNotEmpty()) processed.copy(tools = nativeTools, toolChoice = "auto") else processed
         } catch (failure: SPresetRequestFailure) {
             val reason = when (failure.reason) {
                 SPresetRequestFailure.Reason.DISABLED_PARAMETER -> "尝试写入已关闭的生成参数"
@@ -887,55 +891,17 @@ class PromptCompiler(
             diagnostics += error("SPRESET_FINAL_REQUEST_FAILED", "预设的最终请求脚本$reason，已中止发送")
             return CompilationResult.Failure(diagnostics, trace)
         }
-        val request = finalRequest
-        val messages = request?.messages ?: budget.messages
-        diagnostics += projectionDiagnostics
-        diagnostics += budget.diagnostics
-        trace += budget.trace
-        val firstIncludedMessageId = input.history.indexOfFirst { historyMessage ->
-            budget.messages.any { message ->
-                message.origin.stage == "chat-history" && historyMessage.id in message.origin.sourceIds
-            }
-        }.takeIf { it >= 0 }
-        if (
-            input.usesFirstIncludedMessageIdMacro() &&
-            firstIncludedMessageId != input.firstIncludedMessageId &&
-            input.chatRangeResolutionPass < MAX_CHAT_RANGE_RESOLUTION_PASSES
-        ) {
-            return compilePrompts(
-                input.copy(
-                    firstIncludedMessageId = firstIncludedMessageId,
-                    chatRangeResolutionPass = input.chatRangeResolutionPass + 1,
-                ),
-            )
-        }
-        if (input.usesFirstIncludedMessageIdMacro() && firstIncludedMessageId != input.firstIncludedMessageId) {
-            diagnostics += CompilationDiagnostic(
-                DiagnosticSeverity.WARNING,
-                "CHAT_RANGE_DID_NOT_STABILIZE",
-                "firstIncludedMessageId 在 $MAX_CHAT_RANGE_RESOLUTION_PASSES 次预算后仍未稳定",
-            )
-        }
-        trace += CompilationTraceEntry(
-            stage = "chat-range",
-            sourceIds = emptyList(),
-            decision = "firstIncludedMessageId=${firstIncludedMessageId ?: ""}",
-        )
-        budget.failure?.let {
-            diagnostics += it
-            return CompilationResult.Failure(diagnostics, trace)
-        }
+        val messages = SPresetPostProcessing.apply(request.messages, request.mode, input.character.promptName, input.persona.name)
         if (rewriteMessage != null && messages.none { it.role == rewriteMessage.role && it.content == rewriteMessage.content }) {
             diagnostics += error("REWRITE_MISSING_CONTEXT", "预设处理后未完整保留改写要求和回复草稿，已中止发送。")
             return CompilationResult.Failure(diagnostics, trace)
         }
-        projectionState?.let {
-            transaction.commitFrom(it)
+        if (history !== preparedForTransport) {
             val stage = if (shouldSquash) "spreset-chat-squash" else "spreset-post-script"
-            trace += CompilationTraceEntry(stage, emptyList(), "${budget.messages.size} -> ${messages.size}")
+            trace += CompilationTraceEntry(stage, emptyList(), "${preparedForTransport.size} -> ${messages.size}")
         }
         if (spreset.finalRequestProcessing.enabled) trace += CompilationTraceEntry("spreset-final-request", emptyList(), "applied")
-        request?.mode?.takeIf { it.isNotEmpty() }?.let { trace += CompilationTraceEntry("spreset-post-processing", emptyList(), it) }
+        request.mode?.takeIf { it.isNotEmpty() }?.let { trace += CompilationTraceEntry("spreset-post-processing", emptyList(), it) }
         messages.forEach { message ->
             trace += CompilationTraceEntry(
                 stage = "final-message",
@@ -951,9 +917,10 @@ class PromptCompiler(
             generationIndex = input.runtimeState.generationIndex + 1,
         )
         val texts = activation.entryTexts.associateBy { it.bookId to it.entryId }
-        val statuses = input.character.worldBooks.associate { book -> book.id to book.entries.associate { entry ->
+        val statuses = input.character.worldBooks.associate { book -> book.id to book.entries.associate entryStatus@{ entry ->
             val text = (texts[book.id to entry.id]?.content?.let(::restoreEjs)
                 ?: hookTexts[book.id to entry.id])?.let(ejs::resolve)
+            if (text.isNullOrBlank()) return@entryStatus entry.id to WorldBookInjectionStatus.NOT_INCLUDED
             val candidates = messages.filter { message ->
                 when {
                     message.origin.stage == TURN_GUIDANCE_STAGE -> false
@@ -962,31 +929,33 @@ class PromptCompiler(
                 }
             }
             entry.id to when {
-                text.isNullOrBlank() -> WorldBookInjectionStatus.NOT_INCLUDED
                 candidates.any { text in it.content } -> WorldBookInjectionStatus.INCLUDED
-                candidates.isEmpty() && entry.position != WorldBookPosition.OUTLET -> WorldBookInjectionStatus.NOT_INCLUDED
-                else -> WorldBookInjectionStatus.UNCONFIRMED
+                candidates.isNotEmpty() || entry.position == WorldBookPosition.OUTLET -> WorldBookInjectionStatus.UNCONFIRMED
+                // A script can combine rows without preserving their source IDs. Text alone cannot prove provenance.
+                messages !== preparedForTransport &&
+                    preparedForTransport.any { entry.id in it.origin.sourceIds && text in it.content } &&
+                    messages.any { it.origin.stage.startsWith("spreset-") && text in it.content } ->
+                    WorldBookInjectionStatus.UNCONFIRMED
+                else -> WorldBookInjectionStatus.NOT_INCLUDED
             }
         } }
         return CompilationResult.Success(
             GenerationPlan(
                 messages = messages,
-                maxOutputTokens = request?.outputLimit ?: budget.report.reservedOutputTokens,
-                declaredContextTokens = budget.report.contextLimit,
+                maxOutputTokens = request.outputLimit,
                 assistantPrefill = prefill,
                 presetId = input.preset.id,
                 presetName = input.preset.name,
                 presetContentSha256 = input.preset.contentSha256,
-                generationSettings = request?.settings ?: input.preset.generationSettings,
+                generationSettings = request.settings,
                 presetReasoningEffort = input.preset.generationSettings.effectiveReasoningEffort,
-                stopStrings = request?.stop ?: spreset.stopStrings,
-                tools = request?.tools.orEmpty(),
-                toolChoice = request?.toolChoice,
+                stopStrings = request.stop,
+                tools = request.tools,
+                toolChoice = request.toolChoice,
                 nativeToolsEnabled = nativeTools.isNotEmpty(),
                 diagnostics = diagnostics.distinctBy { Triple(it.code, it.sourceId, it.message) },
                 trace = trace.map { it.copy(content = it.content?.let(::restoreContent)?.let(ejs::resolve)) },
                 runtimeState = nextRuntime,
-                tokenAccounting = budget.report,
                 activatedWorldBookEntries = activation.activatedEntryIds + hookTexts.keys.map { it.second },
                 worldBookInjections = statuses,
                 contextNotes = contextSources.notes(statuses, activation, activationOverrides, trace, enabledIds, diagnostics),
@@ -1149,8 +1118,8 @@ class PromptCompiler(
         trace: MutableList<CompilationTraceEntry>,
     ): List<PromptDefinition> = buildList {
         preset.promptOrder.forEach { entry ->
-            val prompt = definitions[entry.identifier] ?: if (entry.identifier in WORLD_INFO_POSITIONS) {
-                if (entry.enabled) trace += trace("world-info-fallback", entry.identifier,
+            val prompt = definitions[entry.identifier] ?: if (entry.identifier in CHARACTER_SETTING_MARKERS) {
+                if (entry.enabled) trace += trace(fallbackStage(entry.identifier), entry.identifier,
                     "预设顺序中有此位置但缺少定义，本轮沿用原顺序和开关")
                 PromptDefinition(entry.identifier, marker = true, systemPrompt = true)
             } else null
@@ -1179,12 +1148,67 @@ class PromptCompiler(
                 add(prompt)
                 trace += trace("prompt-order", prompt.identifier, "included")
             } else if (prompt.identifier == MAIN_MARKER) {
-                add(prompt.copy(content = ""))
+                add(prompt.copy(content = "", forbidOverrides = true))
                 trace += trace("prompt-order", prompt.identifier, "disabled main placeholder")
             } else {
                 trace += trace("prompt-order", prompt.identifier, "disabled or trigger did not match")
             }
         }
+    }
+
+    private fun fallbackStage(id: String) =
+        if (id in WORLD_INFO_POSITIONS) "world-info-fallback" else "character-field-fallback"
+
+    private fun PromptDefinition.characterOverride(character: CharacterSnapshot, enabledIds: Set<String>): String? {
+        if (forbidOverrides || identifier !in enabledIds) return null
+        return when (identifier) {
+            MAIN_MARKER -> character.systemPrompt
+            JAILBREAK_MARKER -> character.postHistoryInstructions
+            else -> null
+        }?.takeIf { it.isNotBlank() }
+    }
+
+    /** Fill only absent fields. An enabled custom prompt may already place a field using its macro. */
+    private fun List<PromptDefinition>.withCharacterFields(
+        input: NormalGenerationInput,
+        enabledIds: Set<String>,
+        trace: MutableList<CompilationTraceEntry>,
+    ): List<PromptDefinition> {
+        val missing = CHARACTER_FIELD_MARKERS.filter { id ->
+            input.preset.promptOrder.none { it.identifier == id } && when (id) {
+                CHAR_DESCRIPTION_MARKER -> input.character.description.isNotBlank()
+                CHAR_PERSONALITY_MARKER -> input.character.personality.isNotBlank()
+                else -> input.character.scenario.isNotBlank()
+            }
+        }
+        if (missing.isEmpty()) return this
+        val customSources = filterNot { it.identifier in SUPPORTED_MARKERS }.flatMap { prompt ->
+            val replacement = prompt.characterOverride(input.character, enabledIds)
+            when {
+                replacement == null -> listOf(prompt.content)
+                ORIGINAL_MACRO.containsMatchIn(replacement) -> listOf(replacement, prompt.content)
+                else -> listOf(replacement)
+            }
+        }
+        val result = toMutableList()
+        for (id in missing) {
+            if (customSources.any(FIELD_MACROS.getValue(id)::containsMatchIn)) continue
+            val rank = CHARACTER_FIELD_MARKERS.indexOf(id)
+            val previous = result.indexOfLast { it.injectionPosition == InjectionPosition.RELATIVE &&
+                CHARACTER_FIELD_MARKERS.indexOf(it.identifier) in 0 until rank }
+            val next = result.indexOfFirst { it.injectionPosition == InjectionPosition.RELATIVE &&
+                CHARACTER_FIELD_MARKERS.indexOf(it.identifier) > rank }
+            val index = when {
+                previous >= 0 -> previous + 1
+                next >= 0 -> next
+                else -> result.indexOfFirst { it.injectionPosition == InjectionPosition.RELATIVE &&
+                    it.identifier in setOf(WORLD_INFO_AFTER_MARKER, DIALOGUE_EXAMPLES_MARKER, CHAT_HISTORY_MARKER)
+                }.takeIf { it >= 0 } ?: result.size
+            }
+            trace += trace(fallbackStage(id), id, "预设顺序缺少 $id，本轮按角色字段顺序补入")
+            result.add(index, PromptDefinition(id, marker = true, systemPrompt = true))
+        }
+        return result
     }
 
     /** Local placement only. Never run unused definitions, their bindings or their position overrides. */
@@ -1198,7 +1222,7 @@ class PromptCompiler(
             val before = id == WORLD_INFO_BEFORE_MARKER
             val character = result.indices.filter { index ->
                 val prompt = result[index]
-                prompt.injectionPosition == InjectionPosition.RELATIVE && prompt.identifier in CHARACTER_MARKERS
+                prompt.injectionPosition == InjectionPosition.RELATIVE && prompt.identifier in CHARACTER_FIELD_MARKERS
             }
             val index = when {
                 character.isNotEmpty() -> if (before) character.first() else character.last() + 1
@@ -1245,28 +1269,15 @@ class PromptCompiler(
             )
             else -> prompt.content
         }
-        var candidate = dynamic
-        var expansionContext = context
         val nested = input.preset.sPreset.macroNest
-        fun original(replacement: String): String {
+        val replacement = prompt.characterOverride(input.character, enabledIds)
+        val candidate = replacement ?: dynamic
+        val expansionContext = if (replacement == null) context else {
             val text = expand(prompt.content, prompt.identifier, context, transaction, diagnostics, nested)
-            return if (ORIGINAL_MACRO.containsMatchIn(replacement))
+            val original = if (ORIGINAL_MACRO.containsMatchIn(replacement))
                 ejs.evaluate("original:${prompt.identifier}", prompt.content, text) else text
-        }
-        if (
-            prompt.identifier == MAIN_MARKER && prompt.identifier in enabledIds &&
-            input.character.systemPrompt.isNotBlank() && !prompt.forbidOverrides
-        ) {
-            candidate = input.character.systemPrompt
-            expansionContext = context.copy(original = original(candidate))
-            trace += trace("character-override", prompt.identifier, "main overridden by Character Snapshot")
-        } else if (
-            prompt.identifier == JAILBREAK_MARKER && prompt.identifier in enabledIds &&
-            input.character.postHistoryInstructions.isNotBlank() && !prompt.forbidOverrides
-        ) {
-            candidate = input.character.postHistoryInstructions
-            expansionContext = context.copy(original = original(candidate))
-            trace += trace("character-override", prompt.identifier, "post-history instruction applied")
+            trace += trace("character-override", prompt.identifier, "overridden by character")
+            context.copy(original = original)
         }
         val expanded = expand(candidate, prompt.identifier, expansionContext, transaction, diagnostics, nested)
         val content = when {
@@ -1413,45 +1424,37 @@ class PromptCompiler(
         }
     }
 
-    private fun mergeMessages(parts: List<BudgetMessage>, depth: Boolean): BudgetMessage {
+    private fun mergeMessages(messages: List<PreparedMessage>, depth: Boolean): PreparedMessage {
         val separator = if (depth) "\n" else "\n\n"
-        fun merge(messages: List<PreparedMessage>): PreparedMessage {
-            if (!depth && messages.size == 1) return messages.single()
-            val sources = mutableListOf<ContextSource>()
-            val content = buildString {
-                for (message in messages) {
-                    if (message.content.isBlank()) continue
-                    if (isNotEmpty()) append(separator)
-                    for (source in message.sources) sources += source.copy(offset = source.offset + length)
-                    append(message.content)
-                }
+        val sources = mutableListOf<ContextSource>()
+        val content = buildString {
+            for (message in messages) {
+                if (message.content.isBlank()) continue
+                if (isNotEmpty()) append(separator)
+                for (source in message.sources) sources += source.copy(offset = source.offset + length)
+                append(message.content)
             }
-            val stage = when {
-                !depth -> "system-squash"
-                messages.all { it.origin.stage == "world-book" } -> "world-book"
-                else -> "depth-injection"
-            }
-            return messages.first().copy(
-                content = content,
-                sources = sources,
-                required = messages.any { it.required },
-                origin = PromptOrigin(stage, messages.flatMap { it.origin.sourceIds }),
-            )
         }
-        val full = merge(parts.map { it.full })
-        val optionalIds = parts.flatMap { it.optionalWorldIds.orEmpty() }
-        if (optionalIds.isEmpty()) return BudgetMessage(full)
-        val retained = parts.mapNotNull { it.withoutOptionalWorld }.takeIf { it.isNotEmpty() }?.let(::merge)
-        return BudgetMessage(full, optionalIds, retained)
+        val stage = when {
+            !depth -> "system-squash"
+            messages.all { it.origin.stage == "world-book" } -> "world-book"
+            else -> "depth-injection"
+        }
+        return messages.first().copy(
+            content = content,
+            sources = sources,
+            required = messages.any { it.required },
+            origin = PromptOrigin(stage, messages.flatMap { it.origin.sourceIds }),
+        )
     }
 
     private fun squashSystemMessages(
-        messages: List<BudgetMessage>,
+        messages: List<PreparedMessage>,
         trace: MutableList<CompilationTraceEntry>,
         preserveBoundaries: Boolean,
-    ): List<BudgetMessage> = buildList {
+    ): List<PreparedMessage> = buildList {
         fun canMerge(index: Int): Boolean {
-            val message = messages[index].full
+            val message = messages[index]
             return message.role == MessageRole.SYSTEM && message.injection == null && (!preserveBoundaries ||
                 (!message.required && message.origin.stage in setOf("prompt", "world-book")))
         }
@@ -1460,7 +1463,7 @@ class PromptCompiler(
             var end = start + 1
             if (canMerge(start)) {
                 while (end < messages.size && canMerge(end)) {
-                    trace += CompilationTraceEntry("system-squash", messages[end].full.origin.sourceIds,
+                    trace += CompilationTraceEntry("system-squash", messages[end].origin.sourceIds,
                         "merged with preceding system message", MessageRole.SYSTEM)
                     end++
                 }
@@ -1478,7 +1481,7 @@ class PromptCompiler(
 
     private fun formatTemplate(template: String, placeholder: String, content: String): String = when {
         content.isBlank() -> ""
-        template.isEmpty() -> content
+        template.isBlank() -> content
         else -> template.replace(placeholder, content, ignoreCase = true)
     }
 
@@ -1583,13 +1586,14 @@ class PromptCompiler(
             WORLD_INFO_BEFORE_MARKER to WorldBookPosition.BEFORE_CHARACTER,
             WORLD_INFO_AFTER_MARKER to WorldBookPosition.AFTER_CHARACTER,
         )
-        private const val CHAR_DESCRIPTION_MARKER = "charDescription"
-        private const val CHAR_PERSONALITY_MARKER = "charPersonality"
-        private const val SCENARIO_MARKER = "scenario"
         private const val PERSONA_DESCRIPTION_MARKER = "personaDescription"
-        private val CHARACTER_MARKERS = setOf(CHAR_DESCRIPTION_MARKER, CHAR_PERSONALITY_MARKER, SCENARIO_MARKER)
         private const val DIALOGUE_EXAMPLES_MARKER = "dialogueExamples"
         private const val CHAT_HISTORY_MARKER = "chatHistory"
+        private val FIELD_MACROS = mapOf(
+            CHAR_DESCRIPTION_MARKER to Regex("""\{\{\s*(?:char)?description\s*}}""", RegexOption.IGNORE_CASE),
+            CHAR_PERSONALITY_MARKER to Regex("""\{\{\s*(?:char)?personality\s*}}""", RegexOption.IGNORE_CASE),
+            SCENARIO_MARKER to Regex("""\{\{\s*(?:char)?scenario\s*}}""", RegexOption.IGNORE_CASE),
+        )
         private val ORIGINAL_MACRO = Regex("""\{\{\s*original\b""", RegexOption.IGNORE_CASE)
         private const val JAILBREAK_MARKER = "jailbreak"
         private const val CHARACTER_DEPTH_SOURCE = "characterDepthPrompt"

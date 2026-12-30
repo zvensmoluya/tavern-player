@@ -82,7 +82,7 @@ class PlaymateGenerator(
         val connection = request.connection
         val (input, plan) = withContext(Dispatchers.Default) {
             val prepared = prepare(request)
-            prepared to compile(prepared, connection)
+            prepared to compile(prepared)
         }
         val raw = StringBuilder()
         var mapped: ProviderRequestPreview? = null
@@ -190,33 +190,16 @@ class PlaymateGenerator(
         ).withPresetScripts(request.connection, "normal")
     }
 
-    private suspend fun compile(input: NormalGenerationInput, connection: StoredConnection): GenerationPlan {
-        val cache = mutableMapOf<EjsTemplateRequest, EjsResult>()
-        var localLimit: Int? = null
-        repeat(MAX_PROVIDER_RECLIPS + 1) {
-            val compiled = ejsRuntime.compile(compiler, input.copy(maxInputTokens = localLimit), cache)
-            val plan = when (compiled) {
-                is CompilationResult.Success -> compiled.plan
-                is CompilationResult.Failure -> error(
-                    compiled.diagnostics.firstOrNull { it.severity == DiagnosticSeverity.ERROR }?.message
-                        ?: "玩伴请求编排失败",
-                )
-            }
-            val checked = generator.validateTokens(connection, plan)
-            currentCoroutineContext().ensureActive()
-            val context = plan.declaredContextTokens ?: return plan
-            checkNotNull(checked) { "无法确认玩伴请求的上下文长度" }
-            val overflow = checked.inputTokens.toLong() + plan.maxOutputTokens - context
-            if (overflow <= 0L) return plan
-            val count = checkNotNull(plan.tokenAccounting).inputTokens
-            localLimit = (count - overflow - PROVIDER_RECLIP_SAFETY_TOKENS).coerceAtLeast(0).toInt()
+    private suspend fun compile(input: NormalGenerationInput): GenerationPlan =
+        when (val compiled = ejsRuntime.compile(compiler, input, mutableMapOf())) {
+            is CompilationResult.Success -> compiled.plan
+            is CompilationResult.Failure -> error(
+                compiled.diagnostics.firstOrNull { it.severity == DiagnosticSeverity.ERROR }?.message
+                    ?: "玩伴请求编排失败",
+            )
         }
-        error("玩伴请求超过上下文容量，请减少分享内容或调整玩伴预设。")
-    }
 
     companion object {
         private const val PREVIEW_INTERVAL_NANOS = 50_000_000L
-        private const val MAX_PROVIDER_RECLIPS = 3
-        private const val PROVIDER_RECLIP_SAFETY_TOKENS = 16
     }
 }

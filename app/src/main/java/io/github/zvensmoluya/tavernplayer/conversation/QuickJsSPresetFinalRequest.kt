@@ -11,7 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 
-/** One generation, including budget probes. The script sees ST fields, never the HTTP envelope. */
+/** One instance per generation. The script sees ST fields, never the HTTP envelope. */
 internal class QuickJsSPresetFinalRequest(
     private val script: String,
     private val source: String,

@@ -117,38 +117,6 @@ class GatewayTransport(
         }
     }
 
-    suspend fun postJson(
-        target: ConnectionTarget,
-        url: HttpUrl,
-        jsonBody: String,
-        headers: Map<String, String> = emptyMap(),
-    ): String {
-        target.validate()
-        val credential = resolveAndAuthorize(target, url)
-        return withHttpCall { callRef, requestJob ->
-            val request = buildRequest(
-                target,
-                url,
-                credential,
-                headers + ("Accept" to "application/json"),
-                method = "POST",
-                jsonBody = jsonBody,
-            )
-            val response = executeFollowingRedirects(request, target, credential, callRef, requestJob)
-            response.use {
-                requireSuccess(it, credential)
-                try {
-                    LimitedSource(it.body.source(), maxResponseBytes).buffer().readUtf8()
-                } catch (error: LimitExceededException) {
-                    throw GatewayException.ResponseTooLarge(maxResponseBytes)
-                } catch (error: IOException) {
-                    currentCoroutineContext().ensureActive()
-                    throw GatewayException.Network(error)
-                }
-            }
-        }
-    }
-
     // Keep cancellation attached until the response body has been consumed, including redirects.
     private suspend fun <T> withHttpCall(block: suspend (AtomicReference<Call?>, Job) -> T): T = coroutineScope {
         val callRef = AtomicReference<Call?>()

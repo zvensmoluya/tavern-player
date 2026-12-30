@@ -52,7 +52,6 @@ object NativeMemoryController {
                 PreparedMessage(MessageRole.USER, evidence.toString(), PromptOrigin("conversation-memory-evidence", listOf(memoryId))),
             ),
             maxOutputTokens = outputLimit,
-            declaredContextTokens = mainPlan.tokenAccounting?.contextLimit ?: mainPlan.declaredContextTokens,
             assistantPrefill = "", presetId = mainPlan.presetId, presetName = mainPlan.presetName,
             generationSettings = PresetGenerationSettings(maxOutputTokens = outputLimit, temperature = 0.2,
                 reasoningEffort = PresetReasoningEffort.LOW),

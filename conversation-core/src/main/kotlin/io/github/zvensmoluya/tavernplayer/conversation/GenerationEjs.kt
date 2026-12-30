@@ -86,21 +86,10 @@ internal class GenerationEjs(
         return render(source, expanded, buffer, allowInjection)
     }
 
-    /** A dropped world entry must not publish its definitions or injected text. */
+    /** Resolve lore outlets in activation order, before later entries can change them. */
     fun worldEntry(source: String, original: String, expanded: String, literal: (String) -> String): WorldBookPreparedText {
-        val oldDefines = defines
-        val oldInjections = injections
-        // Lore has its own budget. Freeze its outlets at selection so later writes cannot
-        // enlarge an already accepted entry or make it vanish after charging for it.
         val output = resolve(evaluate(source, original, expanded))
-        val nextDefines = defines
-        val nextInjections = injections
-        defines = oldDefines
-        injections = oldInjections
-        return WorldBookPreparedText(output, literal(output), recursionText = expanded) {
-            defines = nextDefines
-            injections = nextInjections
-        }
+        return WorldBookPreparedText(output, literal(output), recursionText = expanded)
     }
 
     /** Resolve forward references only inside this generation. Bound both nesting and expansion. */

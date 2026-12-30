@@ -15,12 +15,11 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Pattern
 import java.util.regex.PatternSyntaxException
 
-/** A prepared entry is budgeted by its final text; promptText can defer literal insertion. */
+/** promptText can defer literal insertion, while recursionText supplies the next scan. */
 data class WorldBookPreparedText(
     val content: String,
     val promptText: String = content,
     val recursionText: String = content,
-    val onAccepted: (() -> Unit)? = null,
 )
 
 data class WorldBookCharacterScan(
@@ -58,15 +57,12 @@ data class WorldBookActivationResult(
     val runtimeState: Map<String, WorldBookEntryRuntimeState>,
     val diagnostics: List<CompilationDiagnostic>,
     val trace: List<CompilationTraceEntry>,
-    val usedBudgetTokens: Int,
-    val budgetTokens: Int?,
     val entryTexts: List<WorldBookEntryText> = emptyList(),
 )
 
 class WorldBookEngine(
     private val macroEngine: MacroEngine = MacroEngine(),
     private val regexEngine: CharacterRegexEngine = CharacterRegexEngine(macroEngine),
-    private val tokenAccounting: DefaultTokenAccounting = DefaultTokenAccounting(),
     private val keyRegexExecutionStrategy: RegexExecutionStrategy = KEY_REGEX_EXECUTION,
 ) {
     fun activate(
@@ -82,21 +78,16 @@ class WorldBookEngine(
         forcedBooks: Set<String> = emptySet(),
         forcedEntries: Map<String, Set<String>> = emptyMap(),
         turnIndex: Int,
-        inputBudgetTokens: Int?,
         messageCount: Int = projectedHistory.size,
         literalEntryIds: Set<String> = emptySet(),
         prepareEntry: (String, WorldBookEntryDefinition, MacroTransaction) -> WorldBookPreparedText? = { _, _, _ -> null },
     ): WorldBookActivationResult {
         if (books.isEmpty()) {
-            return WorldBookActivationResult(emptyList(), emptyList(), previousState, emptyList(), emptyList(), 0, 0)
+            return WorldBookActivationResult(emptyList(), emptyList(), previousState, emptyList(), emptyList())
         }
         val diagnostics = mutableListOf<CompilationDiagnostic>()
         val trace = mutableListOf<CompilationTraceEntry>()
         val states = previousState.mapValues { (_, state) -> state.advance() }.toMutableMap()
-        val globalBudget = inputBudgetTokens?.let { (it.toLong() * DEFAULT_BUDGET_PERCENT / 100).coerceAtLeast(0).toInt() }
-        // Unknown context has no percentage-derived cap; explicit book budgets still apply.
-        val accountingBudget = globalBudget ?: Int.MAX_VALUE
-        var remainingGlobal = accountingBudget
         val activated = mutableListOf<WorldBookEntryDefinition>()
 
         val preparedContent = java.util.IdentityHashMap<WorldBookEntryDefinition, String>()
@@ -112,9 +103,6 @@ class WorldBookEngine(
             if (!activationOverrides.isBookEnabled(book.id) && forcedEntries[book.id].isNullOrEmpty()) {
                 return@forEach
             }
-            val bookBudget = (book.tokenBudget ?: remainingGlobal).coerceAtMost(remainingGlobal).coerceAtLeast(0)
-            var remainingBook = bookBudget
-            var budgetOverflowed = false
             activateBook(
                 book,
                 characterScan,
@@ -128,55 +116,30 @@ class WorldBookEngine(
                 activationOverrides,
                 forcedBooks,
                 forcedEntries[book.id].orEmpty(),
-                hasBudgetOverflowed = { budgetOverflowed },
             ) { originalEntry ->
-                val preparationTransaction = transaction.fork()
-                val prepared = prepareEntry(book.id, originalEntry, preparationTransaction)
+                val prepared = prepareEntry(book.id, originalEntry, transaction)
                 val content = prepared?.content ?: if (originalEntry.id in literalEntryIds) originalEntry.content else {
-                    macroEngine.evaluate(originalEntry.content, macroContext, preparationTransaction).also {
+                    macroEngine.evaluate(originalEntry.content, macroContext, transaction).also {
                         diagnostics += it.diagnostics
                     }.text
                 }
                 val entry = originalEntry.copy(content = content)
                 sourceBooks[entry] = book.id
-                val cost = estimateTokens(entry.content, macroContext.modelId)
-                val required = entry.id in forcedEntries[book.id].orEmpty()
-                if (required || entry.ignoreBudget || cost <= remainingBook) {
-                    prepared?.onAccepted?.invoke()
-                    transaction.commitFrom(preparationTransaction)
-                    if (prepared != null) {
-                        preparedContent[entry] = prepared.promptText
-                    }
-                    activated += entry
-                    remainingBook -= cost
-                    remainingGlobal -= cost
-                    val stateKey = runtimeStateKey(book.id, entry.id)
-                    val old = states[stateKey] ?: WorldBookEntryRuntimeState()
-                    states[stateKey] = if (old.stickyRemaining > 0) {
-                        old.copy(lastActivatedTurn = turnIndex)
-                    } else {
-                        old.copy(
-                            stickyRemaining = if (entry.sticky > 0) entry.sticky + 1 else 0,
-                            cooldownRemaining = entry.cooldown + if (entry.sticky > 0 || entry.cooldown == 0) 0 else 1,
-                            lastActivatedTurn = turnIndex,
-                        )
-                    }
-                    trace += CompilationTraceEntry(
-                        stage = "world-book",
-                        sourceIds = listOf(entry.id),
-                        decision = "activated cost=$cost remaining=$remainingGlobal" +
-                            if (entry.ignoreBudget) "; world-book budget bypassed by source entry" else "",
-                    )
-                    prepared?.recursionText ?: content
+                if (prepared != null) preparedContent[entry] = prepared.promptText
+                activated += entry
+                val stateKey = runtimeStateKey(book.id, entry.id)
+                val old = states[stateKey] ?: WorldBookEntryRuntimeState()
+                states[stateKey] = if (old.stickyRemaining > 0) {
+                    old.copy(lastActivatedTurn = turnIndex)
                 } else {
-                    budgetOverflowed = true
-                    trace += CompilationTraceEntry(
-                        stage = "world-book",
-                        sourceIds = listOf(entry.id),
-                        decision = "dropped by world-book budget cost=$cost remaining=$remainingBook",
+                    old.copy(
+                        stickyRemaining = if (entry.sticky > 0) entry.sticky + 1 else 0,
+                        cooldownRemaining = entry.cooldown + if (entry.sticky > 0 || entry.cooldown == 0) 0 else 1,
+                        lastActivatedTurn = turnIndex,
                     )
-                    null
                 }
+                trace += trace(entry, "activated")
+                prepared?.recursionText ?: content
             }
         }
 
@@ -221,8 +184,6 @@ class WorldBookEngine(
             runtimeState = states,
             diagnostics = diagnostics.distinctBy { it.code to it.sourceId },
             trace = trace,
-            usedBudgetTokens = accountingBudget - remainingGlobal,
-            budgetTokens = globalBudget,
             entryTexts = evaluated.map { (entry, text) -> WorldBookEntryText(sourceBooks.getValue(entry), entry.id, text) },
         )
     }
@@ -240,8 +201,7 @@ class WorldBookEngine(
         activationOverrides: WorldBookActivationOverrides,
         forcedBooks: Set<String>,
         forcedEntries: Set<String>,
-        hasBudgetOverflowed: () -> Boolean,
-        acceptEntry: (WorldBookEntryDefinition) -> String?,
+        activateEntry: (WorldBookEntryDefinition) -> String,
     ) {
         val result = linkedMapOf<String, WorldBookEntryDefinition>()
         val failedProbability = mutableSetOf<String>()
@@ -312,10 +272,6 @@ class WorldBookEngine(
             val grouped = required + selectGroups(BookActivationCandidates(automatic, scores), stickyIds, result.values, transaction, trace)
             val recursiveTexts = mutableListOf<String>()
             grouped.forEach { entry ->
-                if (hasBudgetOverflowed() && !entry.ignoreBudget && entry.id !in forcedEntries) {
-                    trace += trace(entry, "dropped after world-book budget overflow")
-                    return@forEach
-                }
                 // 「必定生效」跳过概率；其余条目照常判定。
                 if (entry.id !in forcedEntries && entry.id !in stickyIds && book.id !in forcedBooks && entry.useProbability && entry.probability < 100 &&
                     transaction.nextInt(100) >= entry.probability) {
@@ -323,11 +279,11 @@ class WorldBookEngine(
                     trace += trace(entry, "failed probability=${entry.probability}; not rerolled in this generation")
                     return@forEach
                 }
-                val recursiveText = acceptEntry(entry) ?: return@forEach
+                val recursiveText = activateEntry(entry)
                 result[entry.id] = entry
                 if (!entry.preventRecursion) recursiveTexts += recursiveText
             }
-            if (hasBudgetOverflowed() || book.recursiveScanning != true) break
+            if (book.recursiveScanning != true) break
             val recursiveContent = recursiveTexts.joinToString("\n")
             if (recursiveContent.isBlank()) break
             recursiveScan += "\n$recursiveContent"
@@ -502,8 +458,6 @@ class WorldBookEngine(
         else -> this
     }
 
-    private fun estimateTokens(text: String, modelId: String): Int = tokenAccounting.countText(text, modelId).tokens
-
     private fun matchesPatternWithinBudget(
         pattern: Pattern,
         scan: String,
@@ -547,7 +501,6 @@ class WorldBookEngine(
 
     companion object {
         private const val DEFAULT_SCAN_DEPTH = 2
-        private const val DEFAULT_BUDGET_PERCENT = 25
         private const val REGEX_TIMEOUT_MILLIS = 250L
         private val REGEX_THREAD_COUNTER = AtomicInteger()
         private val REGEX_EXECUTOR = ThreadPoolExecutor(

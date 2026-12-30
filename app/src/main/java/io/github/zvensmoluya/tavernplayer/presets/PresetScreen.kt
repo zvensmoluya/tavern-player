@@ -986,25 +986,6 @@ private fun GenerationParameterPage(
                     }
                 }
             }
-            item("context") {
-                EditorSection("本地上下文预算") {
-                    BooleanControl(
-                        "限制 Context",
-                        settings.maxContextTokens != null,
-                        editable,
-                    ) { enabled ->
-                        actions.updateDraft {
-                            it.withGeneration { copy(maxContextTokens = if (enabled) maxContextTokens ?: 32_768 else null) }
-                        }
-                    }
-                    settings.maxContextTokens?.let { limit ->
-                        RequiredIntField("Context 上限", limit, editable) { value ->
-                            actions.updateDraft { it.withGeneration { copy(maxContextTokens = value.coerceAtLeast(1)) } }
-                        }
-                    }
-                    StatusText("这是播放器的本地裁剪预算，不会作为模型请求字段发送。")
-                }
-            }
             item("done") {
                 TextButton(
                     modifier = Modifier.fillMaxWidth().testTag("closeRequestParameters"),

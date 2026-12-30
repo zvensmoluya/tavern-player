@@ -73,6 +73,7 @@ internal fun injectEjsMessages(
     hooks: List<EjsWorldHook>,
     diagnostics: MutableList<CompilationDiagnostic>,
     trace: MutableList<CompilationTraceEntry>,
+    prepare: (PreparedMessage) -> PreparedMessage = { it },
     render: (EjsWorldHook) -> String,
 ): List<PreparedMessage> {
     if (hooks.isEmpty()) return messages
@@ -143,5 +144,10 @@ internal fun injectEjsMessages(
             }
         }
     }
-    return insert(insert(messages, placements), searches)
+    val placed = insert(insert(messages, placements), searches)
+    if (placed === messages) return messages
+    // Resolve newly rendered entries only, after search anchors have matched the original text.
+    val originals = java.util.IdentityHashMap<PreparedMessage, Unit>()
+    messages.forEach { originals[it] = Unit }
+    return placed.map { if (it in originals) it else prepare(it) }
 }

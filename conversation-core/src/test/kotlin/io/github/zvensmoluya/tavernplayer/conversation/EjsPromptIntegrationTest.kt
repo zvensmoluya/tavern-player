@@ -72,15 +72,16 @@ class EjsPromptIntegrationTest {
         assertTrue(PromptCompiler().compile(base.copy(character = base.character.copy(sourceSha256 = "b".repeat(64)))) is CompilationResult.Failure)
     }
 
-    @Test fun `world budget measures rendered output and does not commit dropped entry macros`() {
+    @Test fun `rendered world text and its macro effects survive tiny book budgets`() {
         val small = input("<% if (false) { %>" + "discard ".repeat(2000) + "<% } %>small", budget = 50)
         val accepted = PromptCompiler().compile(small.copy(ejsRenderer = { EjsResult("small") })) as CompilationResult.Success
         assertTrue("template" in accepted.plan.activatedWorldBookEntries)
-        val large = input("{{setvar::dropped::yes}}<%= 'expand' %>", budget = 10)
-        val dropped = PromptCompiler().compile(large.copy(ejsRenderer = { EjsResult("expanded ".repeat(2000)) })) as CompilationResult.Success
-        assertFalse("template" in dropped.plan.activatedWorldBookEntries)
-        assertFalse("dropped" in dropped.plan.runtimeState.localVariables)
-        assertFalse(dropped.plan.messages.any { "expanded" in it.content })
+        val large = input("{{incvar::visits}}<%= 'expand' %>", budget = 0)
+        val text = "expanded ".repeat(2000).trimEnd()
+        val result = PromptCompiler().compile(large.copy(ejsRenderer = { EjsResult(text) })) as CompilationResult.Success
+        assertTrue("template" in result.plan.activatedWorldBookEntries)
+        assertEquals("1", result.plan.runtimeState.localVariables["visits"]?.text)
+        assertEquals(1, result.plan.messages.count { text in it.content })
     }
 
     @Test fun `macro-generated EJS is rejected before execution`() {

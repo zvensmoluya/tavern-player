@@ -84,7 +84,7 @@ class QuickJsEjsRuntimeTest {
         }
     }
 
-    @Test fun providerReclipsReuseOnlyIdenticalInputsWithinTheGeneration() = runBlocking {
+    @Test fun evaluationPassesReuseOnlyIdenticalInputsWithinTheGeneration() = runBlocking {
         var calls = 0
         val runtime = QuickJsEjsRuntime(loadBundle = { calls++; bundle() })
         val request = EjsRuntimeContract.request("<%= getvar('stat_data.score') %>")
@@ -100,7 +100,7 @@ class QuickJsEjsRuntimeTest {
             emptyList(), DemoConversationContent.preset)
         val cache = mutableMapOf<EjsTemplateRequest, EjsResult>()
         runtime.compile(planner, input, cache)
-        runtime.compile(planner, input.copy(maxInputTokens = 2000), cache)
+        runtime.compile(planner, input, cache)
         assertEquals(1, calls)
         score = 4
         runtime.compile(planner, input, cache)
@@ -137,9 +137,7 @@ class QuickJsEjsRuntimeTest {
         val input = NormalGenerationInput(snapshot, Persona("p", "Traveler"),
             listOf(ConversationMessage("u", MessageRole.USER, "Continue.", "Traveler")), BuiltInPresets.default,
             runtimeState = ConversationRuntimeState(mvuState = MvuStateSnapshot("a".repeat(64), "b".repeat(64), initial)),
-            // The original constant entries consume more than the 64K context's world-book share.
-            // This test exercises all templates; budget overflow has separate core coverage.
-            modelContextTokens = 131072)
+            modelContextTokens = 128)
         val runtime = QuickJsEjsRuntime(loadBundle = { bundle() })
         val result = runtime.compile(PromptCompiler(), input, mutableMapOf())
         assertTrue(result.toString(), result is CompilationResult.Success)

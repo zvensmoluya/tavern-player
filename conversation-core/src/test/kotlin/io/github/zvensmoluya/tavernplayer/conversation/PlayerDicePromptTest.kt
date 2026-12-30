@@ -25,37 +25,35 @@ class PlayerDicePromptTest {
     private fun compile(input: NormalGenerationInput) =
         (PromptCompiler().compile(input) as CompilationResult.Success).plan
 
-    @Test fun optInAddsOnlyDiceAndChargesTheDeclarationWithoutPersistingPermission() {
+    @Test fun optInAddsOnlyDiceWithoutChangingMessagesOrPersistingPermission() {
         val request = input()
         val off = compile(request)
         assertFalse(off.nativeToolsEnabled)
         assertTrue(off.tools.isEmpty())
         assertNull(off.toolChoice)
 
-        val enabled = request.copy(diceToolEnabled = true)
+        val enabled = request.copy(diceToolEnabled = true, modelContextTokens = 1)
         val on = compile(enabled)
         assertTrue(on.nativeToolsEnabled)
         assertEquals(listOf(PlayerDiceTool.definition), on.tools)
         assertEquals("auto", on.toolChoice)
         assertEquals(off.messages, on.messages)
-        val total = on.tokenAccounting!!.inputTokens
-        assertTrue(total > off.tokenAccounting!!.inputTokens)
-        assertTrue(PromptCompiler().compile(enabled.copy(maxInputTokens = total - 1)) is CompilationResult.Failure)
+        assertEquals(off.maxOutputTokens, on.maxOutputTokens)
         assertFalse(Json.decodeFromString<GenerationPlan>(Json.encodeToString(on)).nativeToolsEnabled)
     }
 
     @Test fun nativeDeclarationIsAddedAfterThePresetScript() {
-        var called = false
+        var calls = 0
         val request = input("""
             "extensions":{"SPreset":{"FinalRequestProcessing":{"enabled":true,"script":"x => x"}}},
         """)
         val plan = compile(request.copy(diceToolEnabled = true, spresetFinalRequest = SPresetFinalRequest {
-            called = true
+            calls++
             assertTrue(it.tools.isEmpty())
             assertNull(it.toolChoice)
             it.copy(toolChoice = "none")
         }))
-        assertTrue(called)
+        assertEquals(1, calls)
         assertEquals(listOf(PlayerDiceTool.definition), plan.tools)
         assertEquals("auto", plan.toolChoice)
     }

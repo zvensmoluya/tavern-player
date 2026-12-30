@@ -142,7 +142,6 @@ class WorldBookEngineTest {
             transaction = MacroTransaction(seed = "attempt"),
             previousState = emptyMap(),
             turnIndex = 0,
-            inputBudgetTokens = 10_000,
         )
 
         assertEquals(setOf("first-book:shared", "second-book:shared"), result.runtimeState.keys)
@@ -225,35 +224,39 @@ class WorldBookEngineTest {
     }
 
     @Test
-    fun `world book budget drops entries without blocking activation diagnostics`() {
+    fun `large entries are injected in full alongside later entries regardless of source token budget`() {
+        val content = "渡船人记得每一条水路。".repeat(15_000)
         val book = WorldBookDefinition(
             id = "book",
-            tokenBudget = 5,
             entries = listOf(
-                entry("small", constant = true, content = "a"),
-                entry("large", constant = true, content = "this is too large"),
+                entry("large", constant = true, content = content),
+                entry("small", constant = true, content = "end"),
             ),
         )
-        val result = activate(book, emptyList(), budget = 100)
-
-        assertEquals(listOf("small"), result.activatedEntryIds)
-        assertTrue(result.trace.any { it.sourceIds == listOf("large") && it.decision.contains("dropped") })
+        val result = activate(book, emptyList())
+        assertEquals(listOf("large", "small"), result.activatedEntryIds)
+        assertEquals(content + "\nend", result.injections.single().content)
+        for (limit in listOf(-1, 0, 5)) {
+            assertEquals(result, activate(book.copy(tokenBudget = limit), emptyList()))
+        }
     }
 
     @Test
-    fun `source ignore budget entries activate after exhaustion but still consume the reported budget`() {
-        val exempt = entry("exempt", constant = true, content = "required source rule").copy(
-            extensions = kotlinx.serialization.json.JsonObject(mapOf("ignore_budget" to kotlinx.serialization.json.JsonPrimitive(true))))
-        val book = WorldBookDefinition("book", tokenBudget = 0,
-            entries = listOf(entry("ordinary", constant = true, content = "ordinary"), exempt))
-        val result = activate(book, emptyList(), budget = 0)
-        assertEquals(listOf("exempt"), result.activatedEntryIds)
-        assertTrue(result.usedBudgetTokens > requireNotNull(result.budgetTokens))
-        assertTrue(result.trace.any { it.sourceIds == listOf("exempt") && "bypassed" in it.decision })
-        assertTrue(activate(book, emptyList(), overrides = WorldBookActivationOverrides(books = mapOf("book" to false)), budget = 0).injections.isEmpty())
-        assertTrue(activate(book.copy(entries = listOf(exempt.copy(enabled = false))), emptyList(), budget = 0).injections.isEmpty())
-        val stringFlag = exempt.copy(extensions = kotlinx.serialization.json.JsonObject(mapOf("ignore_budget" to kotlinx.serialization.json.JsonPrimitive("true"))))
-        assertTrue(activate(book.copy(entries = listOf(stringFlag)), emptyList(), budget = 0).injections.isEmpty())
+    fun `ignore budget metadata never forces an entry or bypasses activation rules`() {
+        val flagged = entry("flagged", constant = true, content = "source rule").copy(
+            extensions = JsonObject(mapOf("ignore_budget" to JsonPrimitive(true))),
+        )
+        val book = WorldBookDefinition("book", tokenBudget = 0, entries = listOf(
+            entry("ordinary", constant = true, content = "ordinary"),
+            flagged,
+            flagged.copy(id = "disabled", enabled = false),
+            flagged.copy(id = "unmatched", constant = false, keys = listOf("missing")),
+            flagged.copy(id = "unlikely", probability = 0),
+        ))
+        val result = activate(book, emptyList())
+        assertEquals(listOf("ordinary", "flagged"), result.activatedEntryIds)
+        assertFalse(result.injections.single().required)
+        assertTrue(activate(book, emptyList(), overrides = WorldBookActivationOverrides(books = mapOf("book" to false))).injections.isEmpty())
     }
 
     @Test
@@ -350,23 +353,23 @@ class WorldBookEngineTest {
     }
 
     @Test
-    fun `overflow stops ordinary entries and recursion while budget exempt entries remain eligible`() {
+    fun `large entries can seed recursion without changing probability and timing checks`() {
         val book = WorldBookDefinition("book", tokenBudget = 12, recursiveScanning = true, entries = listOf(
-            entry("seed", constant = true, content = "next-key").copy(insertionOrder = 900),
-            entry("large", constant = true, content = "too large ".repeat(100)).copy(insertionOrder = 800),
-            entry("small", constant = true, content = "x").copy(probability = 0),
-            entry("exempt", constant = true, content = "required").copy(extensions = JsonObject(mapOf("ignore_budget" to JsonPrimitive(true)))),
-            entry("recursive", keys = listOf("next-key"), content = "x"),
+            entry("large", constant = true, content = "large ".repeat(100) + "next-key").copy(insertionOrder = 800),
+            entry("small", constant = true, content = "x"),
+            entry("unlikely", constant = true, content = "no").copy(probability = 0),
+            entry("recursive", keys = listOf("next-key"), content = "follow-up").copy(cooldown = 2),
         ))
         val result = activate(book, emptyList())
-        assertEquals(listOf("seed", "exempt"), result.activatedEntryIds)
-        assertTrue(result.trace.any { it.sourceIds == listOf("small") && "overflow" in it.decision })
-        assertFalse(result.trace.any { it.sourceIds == listOf("small") && "probability" in it.decision })
+        assertEquals(listOf("large", "small", "recursive"), result.activatedEntryIds)
+        assertEquals(1, result.trace.count { it.sourceIds == listOf("unlikely") && it.decision.startsWith("failed probability") })
+        val next = activate(book, emptyList(), state = result.runtimeState, turn = 1)
+        assertEquals(listOf("large", "small"), next.activatedEntryIds)
     }
 
     @Test
-    fun `static macros are budgeted and seed recursion once before display regex`() {
-        val book = WorldBookDefinition("book", recursiveScanning = true, entries = listOf(
+    fun `static macros seed recursion once before display regex even with zero source budget`() {
+        val book = WorldBookDefinition("book", tokenBudget = 0, recursiveScanning = true, entries = listOf(
             entry("seed", constant = true, content = "{{incvar::visits}}{{user}}"),
             entry("next", keys = listOf("Traveler"), content = "found"),
             entry("wrong", keys = listOf("DISPLAY_ONLY"), content = "wrong"),
@@ -376,28 +379,11 @@ class WorldBookEngineTest {
             books = listOf(book), projectedHistory = emptyList(),
             regexRules = listOf(RegexDefinition("display", "display", "Traveler", "DISPLAY_ONLY", placements = setOf(RegexPlacement.WORLD_INFO), promptOnly = true)),
             macroContext = MacroContext(CharacterAsset("card", name = "Guide").snapshot(), Persona("p", "Traveler")),
-            transaction = transaction, previousState = emptyMap(), turnIndex = 0, inputBudgetTokens = 10_000,
+            transaction = transaction, previousState = emptyMap(), turnIndex = 0,
         )
         assertEquals(listOf("seed", "next"), result.activatedEntryIds)
         assertTrue(result.injections.single().content.contains("DISPLAY_ONLY"))
         assertEquals("1", transaction.snapshot()["visits"]?.text)
-        val large = WorldBookDefinition("large", tokenBudget = 20, entries = listOf(entry("expanded", constant = true, content = "{{user}}")))
-        val dropped = engine.activate(books = listOf(large), projectedHistory = emptyList(), regexRules = emptyList(),
-            macroContext = MacroContext(CharacterAsset("card", name = "Guide").snapshot(), Persona("p", "name ".repeat(200))),
-            transaction = MacroTransaction(seed = "large"), previousState = emptyMap(), turnIndex = 0, inputBudgetTokens = 10_000)
-        assertTrue(dropped.activatedEntryIds.isEmpty())
-    }
-
-    @Test
-    fun `unknown context admits large entries but respects explicit book budgets`() {
-        val content = "x".repeat(150_000)
-        val book = WorldBookDefinition("book", entries = listOf(entry("large", constant = true, content = content)))
-        val unlimited = activate(book, emptyList(), budget = null)
-        assertEquals(listOf("large"), unlimited.activatedEntryIds)
-        assertEquals(null, unlimited.budgetTokens)
-        assertEquals(content, unlimited.injections.single().content)
-        val limited = activate(book.copy(tokenBudget = 100), emptyList(), budget = null)
-        assertTrue(limited.activatedEntryIds.isEmpty())
     }
 
     @Test
@@ -430,7 +416,6 @@ class WorldBookEngineTest {
         overrides: WorldBookActivationOverrides = WorldBookActivationOverrides(),
         forced: Set<String> = emptySet(),
         turn: Int = 0,
-        budget: Int? = 10_000,
         characterScan: WorldBookCharacterScan = WorldBookCharacterScan(),
         target: WorldBookEngine = engine,
     ) = target.activate(
@@ -448,7 +433,6 @@ class WorldBookEngineTest {
         activationOverrides = overrides,
         forcedBooks = forced,
         turnIndex = turn,
-        inputBudgetTokens = budget,
     )
 
     private fun entry(

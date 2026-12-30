@@ -85,37 +85,33 @@ class PlaymateReadingTest {
         assertEquals("我是不是太狠了？", messages.single { it.origin.stage == "chat-history" }.content)
     }
 
-    @Test fun `context cuts old floors before the latest story and preserves shared entries and question`() {
+    @Test fun `all selected floors reach the playmate with shared entries and question`() {
+        val old = "old".repeat(3000)
         val base = input.copy(playmateReading = input.playmateReading!!.copy(
-            story = listOf("old".repeat(3000), "current"),
+            story = listOf(old, "current"),
         ))
-        val compiled = compiler.compile(base.copy(maxInputTokens = 2048)) as CompilationResult.Success
+        val compiled = compiler.compile(base.copy(modelContextTokens = 10)) as CompilationResult.Success
         val prompt = compiled.plan.messages.joinToString("\n") { it.content }
-        assertFalse("oldold" in prompt)
+        assertTrue(old in prompt)
         assertTrue("current" in prompt && "设定：路灯" in prompt && "你也看见茶杯了？" in prompt)
-        val overflow = compiler.compile(base.copy(maxInputTokens = 10)) as CompilationResult.Failure
-        assertTrue(overflow.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" && "玩伴" in it.message })
+        assertEquals(input.history.map { it.content }, compiled.plan.messages.filter { it.origin.stage == "chat-history" }.map { it.content })
     }
 
-    @Test fun `independent settings are required and survive preset processing and context cuts`() {
+    @Test fun `independent settings remain protected and complete after preset processing`() {
+        val longNote = "word ".repeat(6000).trimEnd()
         val reading = input.playmateReading!!.copy(
-            story = listOf("old".repeat(3000), "last"),
             builtInPersona = "{{char}}爱看热闹。",
-            chatInstructions = "只对{{user}}说话。{{incvar::test}}",
+            chatInstructions = "只对{{user}}说话。{{incvar::test}} $longNote",
         )
-        val trimmed = input.copy(playmateReading = reading, maxInputTokens = 2048)
-        val plan = (compiler.compile(trimmed) as CompilationResult.Success).plan
-        assertFalse(plan.messages.any { "oldold" in it.content })
+        val request = input.copy(playmateReading = reading, modelContextTokens = 2048)
+        val plan = (compiler.compile(request) as CompilationResult.Success).plan
         val settings = plan.messages.filter { it.origin.stage == "playmate" &&
             it.origin.sourceIds.single() in setOf("persona", "chat-instructions") }
         assertEquals(2, settings.size)
         assertTrue(settings.all { it.required && it.isSPresetProtected && it.role == MessageRole.SYSTEM })
         assertTrue("白爱看热闹" in settings.first().content)
-        assertTrue("只对阿青说话。{{incvar::test}}" in settings.last().content)
+        assertTrue("只对阿青说话。{{incvar::test}} $longNote" in settings.last().content)
         assertFalse("test" in plan.runtimeState.localVariables)
-        val overflow = trimmed.copy(playmateReading = reading.copy(chatInstructions = "word ".repeat(6000)))
-        val failed = compiler.compile(overflow) as CompilationResult.Failure
-        assertTrue(failed.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" })
     }
 
     @Test fun `missing history or a blank question cannot become a request to continue the story`() {

@@ -3,7 +3,6 @@ package io.github.zvensmoluya.tavernplayer.conversation
 import io.github.zvensmoluya.modelgateway.GatewayException
 import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
-import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetToolCall
 import io.github.zvensmoluya.tavernplayer.content.PresetToolResult
 import io.github.zvensmoluya.tavernplayer.content.SPresetMessageInjection
@@ -12,7 +11,6 @@ import kotlin.random.Random
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -95,10 +93,9 @@ internal fun ConversationGenerator.streamMainReply(
         checkpoint(execution, null)
         currentCoroutineContext().ensureActive()
         val next = withContext(dispatcher) {
-            first.continuation(this@streamMainReply, connection, plan, requested, execution)
+            first.continuation(connection, plan, requested, execution)
         }
-        val attempt = execution.copy(followUpStarted = true, followUpInputTokens = next.tokenAccounting?.inputTokens,
-            followUpMaxOutputTokens = next.maxOutputTokens)
+        val attempt = execution.copy(followUpStarted = true, followUpMaxOutputTokens = next.outputLimitFor(connection.protocol))
         checkpoint(attempt, null)
         currentCoroutineContext().ensureActive()
         var confirmed = false
@@ -207,8 +204,8 @@ private class FirstResponse {
         )
     }
 
-    suspend fun continuation(
-        generator: ConversationGenerator, connection: StoredConnection, plan: GenerationPlan,
+    fun continuation(
+        connection: StoredConnection, plan: GenerationPlan,
         call: GeneratedToolCall, execution: NativeToolCallRecord,
     ): GenerationPlan {
         val turn = PreparedMessage(
@@ -220,33 +217,17 @@ private class FirstResponse {
                 listOf(PresetToolResult(call.id, call.name, execution.result)),
             ),
         )
-        // Some providers omit usage on tool turns. Estimate the generated payload conservatively
-        // without treating opaque provider signatures as visible generated text.
-        val totalOutput = usage.inputTokens?.let { input -> usage.totalTokens?.minus(input) }
-        val output = maxOf(usage.outputTokens ?: 0L, totalOutput ?: 0L)
-            .takeIf { it > 0 } ?: (text.toString() + reasoning + call.name + call.arguments).toByteArray().size.toLong()
-        if (output >= plan.maxOutputTokens) invalid("本轮回复预算已用完，工具执行后未发起续写")
-        val remaining = plan.maxOutputTokens - output.toInt()
-        val envelope = Json.encodeToString(PreparedMessage.serializer(), turn)
-        val extraBytes = envelope.toByteArray().size.toLong() +
-            (turn.toolReplay?.toString()?.toByteArray()?.size ?: 0)
-        val accounting = plan.tokenAccounting?.let {
-            it.copy(inputTokens = (it.inputTokens + extraBytes).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                reservedOutputTokens = remaining, quality = TokenCountQuality.ESTIMATED, tokenizer = "tool-replay-estimate")
+        // An omitted output limit stays omitted. Deduct only usage reported for this reply.
+        val remaining = plan.outputLimitFor(connection.protocol)?.let { limit ->
+            val totalOutput = usage.inputTokens?.let { input -> usage.totalTokens?.minus(input) }
+            val output = maxOf(usage.outputTokens ?: 0L, totalOutput ?: 0L, 0L)
+            if (output >= limit) invalid("本轮回复已达到输出上限，工具执行后未发起续写")
+            limit - output.toInt()
         }
-        val next = plan.copy(
+        return plan.copy(
             messages = plan.messages + turn, assistantPrefill = "", toolChoice = "none",
-            maxOutputTokens = remaining, tokenAccounting = accounting,
-            generationSettings = plan.generationSettings.withEnabled(PresetGenerationParameter.OUTPUT_LIMIT, true),
+            maxOutputTokens = remaining ?: plan.maxOutputTokens,
         )
-        val checked = generator.validateTokens(connection, next)
-        val input = checked?.inputTokens ?: accounting?.inputTokens ?: invalid("无法核对续写上下文，已停止生成")
-        val limit = plan.declaredContextTokens?.let { minOf(remaining, it - input) } ?: remaining
-        if (limit <= 0) invalid("工具结果超出本轮上下文容量，未发起续写")
-        return next.copy(maxOutputTokens = limit, tokenAccounting = TokenAccountingReport(
-            input, plan.declaredContextTokens, limit, checked?.quality ?: TokenCountQuality.ESTIMATED,
-            checked?.counter ?: "tool-replay-estimate",
-        ))
     }
 }
 

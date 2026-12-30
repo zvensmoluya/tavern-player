@@ -5,7 +5,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.serialization.json.JsonElement
 import java.util.concurrent.CancellationException
 
-/** One instance per generation, shared with re-clips. The compiler runs on the projection dispatcher. */
+/** One instance per generation. The compiler runs on the projection dispatcher. */
 internal class QuickJsSPresetPostScript(private val script: String) : SPresetPostScript {
     private val results = mutableMapOf<JsonElement, JsonElement?>()
     private var remainingChars = 8 * 1024 * 1024

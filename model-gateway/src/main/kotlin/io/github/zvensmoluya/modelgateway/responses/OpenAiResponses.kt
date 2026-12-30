@@ -9,8 +9,10 @@ import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.OpenRouterClient
 import io.github.zvensmoluya.modelgateway.ToolCallStream
 import io.github.zvensmoluya.modelgateway.ToolReplay
+import io.github.zvensmoluya.modelgateway.eventTypeOrError
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
+import io.github.zvensmoluya.modelgateway.providerErrorMessage
 import io.github.zvensmoluya.modelgateway.putToolOptions
 import io.github.zvensmoluya.modelgateway.string
 import io.github.zvensmoluya.modelgateway.toolArguments
@@ -276,7 +278,7 @@ private fun parse(data: String, calls: ToolCallStream<ResponsesEvent>, previewFu
         calls.add(index, item.string("call_id"), item.string("name"), item["arguments"].toolArguments(),
             itemId = item.string("id"), open = item.string("status") == "incomplete")
     }
-    return when (val type = raw.string("type")) {
+    return when (val type = raw.eventTypeOrError()) {
         "response.created", "response.in_progress" -> listOf(
             ResponsesEvent.Started(raw.obj("response")?.string("id"), raw),
         )
@@ -302,7 +304,7 @@ private fun parse(data: String, calls: ToolCallStream<ResponsesEvent>, previewFu
         }
         "response.failed", "error" -> {
             calls.abort()
-            val message = raw.obj("response")?.obj("error")?.string("message") ?: raw.obj("error")?.string("message")
+            val message = raw.obj("response")?.providerErrorMessage() ?: raw.providerErrorMessage()
             listOf(ResponsesEvent.Failed(message, raw))
         }
         "response.output_item.added", "response.output_item.done" -> {

@@ -193,15 +193,12 @@ class ChatViewModelTest {
         }
     }
 
-    @Test fun `stop during continuation validation retains the roll and prevents sending`() = runTest {
+    @Test fun `stop while waiting for continuation retains the roll without confirming a reply`() = runTest {
         var requests = 0
         val generator = object : ConversationGenerator {
-            override suspend fun validateTokens(connection: StoredConnection, plan: GenerationPlan): ProviderTokenValidation? {
-                if (plan.toolChoice == "none") awaitCancellation()
-                return null
-            }
             override fun stream(connection: StoredConnection, plan: GenerationPlan) = flow {
                 requests++
+                if (plan.toolChoice == "none") awaitCancellation()
                 emit(GenerationEvent.TextDelta("前文"))
                 emit(GenerationEvent.ToolCalls(listOf(roll)))
                 emit(GenerationEvent.Finished("stop"))
@@ -217,10 +214,12 @@ class ChatViewModelTest {
         assertTrue(vm.uiState.value.diceToolEnabled)
         vm.cancel()
         val stopped = vm.uiState.value
-        assertEquals(1, requests)
+        assertEquals(2, requests)
         assertEquals(ChatMessageStatus.CANCELLED, stopped.messages.last().status)
         assertNull(stopped.toolProgress)
-        assertFalse(stopped.lastTrace!!.plan!!.nativeToolCall!!.followUpStarted)
+        val record = checkNotNull(stopped.lastTrace!!.plan!!.nativeToolCall)
+        assertTrue(record.followUpStarted)
+        assertFalse(record.followUpConfirmed)
     }
 
     @Test fun `another tool call on the continuation never starts a third request`() = runTest {
@@ -276,6 +275,8 @@ class ChatViewModelTest {
                     3 -> throw GatewayException.Network(java.net.SocketTimeoutException())
                     4 -> throw GatewayException.Network(IOException("reset"))
                     5 -> emit(GenerationEvent.Finished("content_filter"))
+                    6 -> emit(GenerationEvent.Finished("model_context_window_exceeded"))
+                    7 -> throw GatewayException.Protocol("context_length_exceeded")
                     else -> emit(GenerationEvent.Finished("stop"))
                 }
             } }, repo, FixedPresetSource(), projectionDispatcher = mainDispatcherRule.dispatcher,
@@ -285,7 +286,7 @@ class ChatViewModelTest {
             vm.send()
             assertEquals("max_output_tokens", vm.uiState.value.lastTrace?.finishReason)
             val issues = listOf(ReplyIssue.OUTPUT_LIMIT, ReplyIssue.MISSING_END, ReplyIssue.TIMEOUT,
-                ReplyIssue.DISCONNECTED, ReplyIssue.FILTERED)
+                ReplyIssue.DISCONNECTED, ReplyIssue.FILTERED, ReplyIssue.CONTEXT_LIMIT, ReplyIssue.CONTEXT_LIMIT)
             issues.forEachIndexed { index, issue ->
                 assertEquals(ReplyResult.PARTIAL, outcomes.last())
                 assertEquals(ChatMessageStatus.PARTIAL, vm.uiState.value.messages.last().status)
@@ -294,7 +295,7 @@ class ChatViewModelTest {
                 assertNull(vm.uiState.value.message)
                 vm.regenerate()
             }
-            assertEquals(6, outcomes.size)
+            assertEquals(issues.size + 1, outcomes.size)
             assertEquals(ReplyResult.COMPLETE, outcomes.last())
             val variants = repo.open(saved.id)!!.turns.last().variants
             assertEquals(issues, variants.dropLast(1).map { it.replyIssue })
@@ -357,17 +358,12 @@ class ChatViewModelTest {
         directory.deleteRecursively()
     }
 
-    @Test fun `stop during token validation leaves the user turn retryable and never starts the stream`() = runTest {
+    @Test fun `stop before the first response leaves the user turn retryable without duplicating it`() = runTest {
         val release = CompletableDeferred<Unit>()
-        var validations = 0
         var streams = 0
         val generator = object : ConversationGenerator {
-            override suspend fun validateTokens(connection: StoredConnection, plan: GenerationPlan): ProviderTokenValidation? {
-                if (++validations == 1) withContext(NonCancellable) { release.await() }
-                return null
-            }
             override fun stream(connection: StoredConnection, plan: GenerationPlan) = flow {
-                streams++
+                if (++streams == 1) withContext(NonCancellable) { release.await() }
                 emit(GenerationEvent.TextDelta("Reply"))
                 emit(GenerationEvent.Finished("stop"))
             }
@@ -375,19 +371,19 @@ class ChatViewModelTest {
         val vm = viewModel(generator)
         vm.updateInput("Question")
         vm.send()
-        assertEquals(1, validations)
+        assertEquals(1, streams)
         assertEquals(GenerationPhase.ACTIVE, vm.uiState.value.generationPhase)
         vm.cancel()
         vm.cancel()
         vm.retry()
         assertEquals(GenerationPhase.STOPPING, vm.uiState.value.generationPhase)
         release.complete(Unit)
-        assertEquals(0, streams)
+        assertEquals(1, streams)
         assertEquals(GenerationPhase.IDLE, vm.uiState.value.generationPhase)
         assertEquals("已停止生成", vm.uiState.value.message)
         assertTrue(vm.uiState.value.retryAvailable)
         vm.retry()
-        assertEquals(1, streams)
+        assertEquals(2, streams)
         assertEquals(1, vm.uiState.value.messages.count { it.message.role == MessageRole.USER })
         assertEquals(ChatMessageStatus.COMPLETE, vm.uiState.value.messages.last().status)
     }
@@ -501,6 +497,7 @@ class ChatViewModelTest {
         val template = "snapshot=<%= generateType %>|<%= getLocalVar('score') %>|<%= getMessageVar('score') %>|" +
             "<%= getMessageVar('score', {withMsg:{id:0}, defaults:'-'}) %>|<%= lastMessageId %>"
         val source = """{
+            "openai_max_context":8,
             "prompts":[{"identifier":"snapshot","role":"system","content":"$template"},{"identifier":"chatHistory","marker":true}],
             "prompt_order":[{"character_id":100001,"order":[{"identifier":"snapshot"},{"identifier":"chatHistory"}]}]
         }"""
@@ -956,7 +953,7 @@ class ChatViewModelTest {
             fun branch(name: String) = created.runtimeState.copy(localVariables = mapOf(name to MacroValue("visited")))
             val firstBranch = branch("first")
             val secondBranch = branch("second")
-            fun savedPlan(text: String) = GenerationPlan(emptyList(), 512, null, "", "p", "预设",
+            fun savedPlan(text: String) = GenerationPlan(emptyList(), 512, "", "p", "预设",
                 diagnostics = emptyList(), trace = emptyList(), sentPassages = listOf(ContextPassage("系统指令", text)))
             val userTurn = ConversationTurn(
                 id = "seed-user-turn",
@@ -2236,32 +2233,33 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun `unknown context accepts provider counts over two million without reclipping`() = runTest {
+    fun `provider rejection retains the full user turn until explicit retry`() = runTest {
         val preset = DemoConversationContent.preset.copy(
-            generationSettings = DemoConversationContent.preset.generationSettings.copy(maxContextTokens = null),
+            generationSettings = DemoConversationContent.preset.generationSettings.copy(maxContextTokens = 8),
         )
-        var validations = 0
-        var captured: GenerationPlan? = null
-        val generator = object : ConversationGenerator {
-            override suspend fun validateTokens(connection: StoredConnection, plan: GenerationPlan): ProviderTokenValidation {
-                validations++
-                return ProviderTokenValidation(2_100_000, TokenCountQuality.EXACT, "test")
-            }
-            override fun stream(connection: StoredConnection, plan: GenerationPlan) = flow<GenerationEvent> {
-                captured = plan
-                emit(GenerationEvent.TextDelta("完成"))
-                emit(GenerationEvent.Finished("stop"))
-            }
-        }
+        val plans = mutableListOf<GenerationPlan>()
+        val generator = FakeGenerator { _, plan -> flow {
+            plans += plan
+            if (plans.size == 1) throw GatewayException.HttpFailure(400, null, null, "context_length_exceeded")
+            emit(GenerationEvent.TextDelta("完成"))
+            emit(GenerationEvent.Usage(GenerationUsage(inputTokens = 2_100_000)))
+            emit(GenerationEvent.Finished("stop"))
+        } }
         val vm = ChatViewModel(repository(), PromptCompiler(), generator,
             presetSource = FixedPresetSource(preset), projectionDispatcher = mainDispatcherRule.dispatcher)
-        vm.updateInput("开始")
+        val question = "从头讲起".repeat(1000)
+        vm.updateInput(question)
         vm.send()
-        assertEquals(1, validations)
-        val plan = requireNotNull(captured)
-        assertNull(plan.declaredContextTokens)
-        assertEquals(2_100_000, plan.tokenAccounting?.inputTokens)
-        assertFalse(plan.trace.any { it.stage == "context-budget" })
+        assertEquals(1, plans.size)
+        assertEquals(question, vm.uiState.value.messages.last().message.content)
+        assertTrue(vm.uiState.value.retryAvailable)
+        assertEquals(ReplyIssue.CONTEXT_LIMIT.label(), vm.uiState.value.message)
+        assertEquals(ReplyIssue.CONTEXT_LIMIT.label(), vm.uiState.value.lastTrace?.error)
+        vm.retry()
+        assertEquals(2, plans.size)
+        assertTrue(plans.all { plan -> plan.messages.count { question in it.content } == 1 })
+        assertEquals(1, vm.uiState.value.messages.count { it.message.role == MessageRole.USER })
+        assertEquals(2_100_000L, vm.uiState.value.lastTrace?.usage?.inputTokens)
         assertEquals("完成", vm.uiState.value.messages.last().message.content)
     }
 
@@ -2297,7 +2295,6 @@ class ChatViewModelTest {
         viewModel.updateInput("开始")
         viewModel.send()
 
-        assertEquals(128_000, captured?.tokenAccounting?.contextLimit)
         assertEquals(32_000, captured?.maxOutputTokens)
         assertTrue(captured?.diagnostics.orEmpty().none { it.code.endsWith("_FALLBACK") })
     }

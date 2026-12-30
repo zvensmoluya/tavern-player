@@ -69,22 +69,20 @@ class SPresetToolBindingsTest {
         assertTrue(plan.tools.isEmpty())
     }
 
-    @Test fun onlyAuthorizedDefinitionsReachTheModelAfterScriptsAndWithinBudget() {
+    @Test fun onlyAuthorizedDefinitionsReachTheModelAfterScriptsWithAllMessages() {
         val request = input()
         val warning = CompilationDiagnostic(DiagnosticSeverity.WARNING, "TOOL_TEST", "Test")
         val reserved = tool.copy(name = PlayerDiceTool.definition.name)
-        val enabled = request.copy(boundTools = listOf(tool, reserved), toolDiagnostics = listOf(warning))
+        val enabled = request.copy(boundTools = listOf(tool, reserved), toolDiagnostics = listOf(warning), modelContextTokens = 1)
         val plan = compile(enabled)
         assertEquals(listOf(tool), plan.tools)
         assertEquals("auto", plan.toolChoice)
         assertTrue(plan.nativeToolsEnabled)
         assertTrue(warning in plan.diagnostics)
-        val total = plan.tokenAccounting!!.inputTokens
-        assertTrue(total > compile(request).tokenAccounting!!.inputTokens)
-        assertTrue(PromptCompiler().compile(enabled.copy(maxInputTokens = total - 1)) is CompilationResult.Failure)
+        assertEquals(compile(request).messages, plan.messages)
         val dice = compile(enabled.copy(diceToolEnabled = true))
         assertEquals(listOf(PlayerDiceTool.definition, tool), dice.tools)
-        assertTrue(dice.tokenAccounting!!.inputTokens > total)
+        assertEquals(plan.messages, dice.messages)
     }
 
     @Test fun outputConversionExcludesEvenStaleBoundTools() {

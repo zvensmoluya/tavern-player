@@ -1063,7 +1063,7 @@ class ConversationSession(
                 PreparedMessage(role, text, PromptOrigin("browser-auxiliary", listOf(browserGenerationId.orEmpty())))
             }
             GenerationPlan(messages = messages, maxOutputTokens = minOf(2048L, limits.outputTokens ?: 2048L).toInt(),
-                declaredContextTokens = limits.contextTokens?.toIntSafe(), assistantPrefill = "", presetId = "browser-raw",
+                assistantPrefill = "", presetId = "browser-raw",
                 presetName = "网页辅助生成", presetContentSha256 = "", diagnostics = emptyList(), trace = emptyList(), runtimeState = record.runtimeState)
         } else {
             require(args["user_input"] == null || (args["user_input"] as? JsonPrimitive)?.isString == true) { "user_input 必须为字符串" }
@@ -1093,11 +1093,8 @@ class ConversationSession(
             }
         }
         val text = StringBuilder()
-        var finished = false
-        val budget = withContext(projectionDispatcher) { generator.validateTokens(connection, plan) }
+        var issue: ReplyIssue? = ReplyIssue.MISSING_END
         currentCoroutineContext().ensureActive()
-        val declaredContext = plan.declaredContextTokens
-        require(declaredContext == null || (budget != null && budget.inputTokens.toLong() + plan.maxOutputTokens <= declaredContext)) { "辅助生成超过上下文预算" }
         val prepared = BrowserConversation.withRuntime(record, plan.runtimeState)
         withContext(NonCancellable) {
             record = try { commit(prepared) }
@@ -1117,11 +1114,11 @@ class ConversationSession(
                 text.append(event.text)
                 _uiState.update { it.copy(browserGeneration = JsonObject(it.browserGeneration + ("text" to JsonPrimitive(text.toString())))) }
             }
-            is GenerationEvent.Finished -> if (event.reason != null) finished = replyIssue(event.reason) == null
+            is GenerationEvent.Finished -> if (event.reason != null) issue = replyIssue(event.reason)
             else -> Unit
         } }
         currentCoroutineContext().ensureActive()
-        require(finished) { "辅助生成未完整结束" }
+        require(issue == null) { issue?.label() ?: "辅助生成未完整结束" }
         return text.toString()
     }
 
@@ -1273,100 +1270,37 @@ class ConversationSession(
             evaluationInstant = evaluationInstant,
             evaluationZoneId = evaluationZoneId,
         ))
-        // One decision per generation, including EJS passes and provider-driven re-clips.
+        // Prepare bindings once for all EJS passes in this generation.
         val preparedInput = generationInput.withPresetScripts(connection, generationInput.runtimeState.lastGenerationType)
         val baseInput = tools.prepare(preparedInput, requestRecord, compiler)
-        var localInputLimit: Int? = null
-        val validationDiagnostics = mutableListOf<CompilationDiagnostic>()
-        val validationTrace = mutableListOf<CompilationTraceEntry>()
-        var plan: GenerationPlan? = null
-        val ejsCache = mutableMapOf<EjsTemplateRequest, EjsResult>()
-        for (attempt in 0..MAX_PROVIDER_RECLIPS) {
-            val compilation = withContext(projectionDispatcher) {
-                ejsRuntime.compile(compiler, baseInput.copy(maxInputTokens = localInputLimit), ejsCache)
-            }
-            if (compilation is CompilationResult.Failure) {
-                showCompilationFailure(
-                    compilation.diagnostics + validationDiagnostics,
-                    compilation.trace + validationTrace,
-                    retryAvailable = appendAssistantTurn,
-                )
-                return
-            }
-            val compiled = (compilation as CompilationResult.Success).plan
-            val processed = if (interceptor == null) compiled else try {
-                withContext(projectionDispatcher) {
-                    interceptor.prepare(compiled, connection.protocol, connection.selectedModel, connection.spresetSource())
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                val failure = CompilationDiagnostic(DiagnosticSeverity.ERROR, "FLOOR_INTERCEPTOR_FAILED",
-                    "预设面板无法处理本轮请求，未发送。可关闭面板中的反截断和文本插入后重试")
-                showCompilationFailure(compiled.diagnostics + failure, compiled.trace, appendAssistantTurn)
-                return
-            }
-            val candidate = withContext(projectionDispatcher) {
-                processed.withReplyOutput(connection, preset.sPreset.outputPreprocessing.enabled)
-            }
-            val validation = try {
-                withContext(projectionDispatcher) { generator.validateTokens(connection, candidate) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                val diagnostic = CompilationDiagnostic(
-                    DiagnosticSeverity.ERROR,
-                    "PROVIDER_TOKEN_VALIDATION_FAILED",
-                    error.userMessage(),
-                )
-                showCompilationFailure(candidate.diagnostics + validationDiagnostics + diagnostic, candidate.trace + validationTrace, appendAssistantTurn)
-                return
-            }
-            currentCoroutineContext().ensureActive()
-            val accounting = candidate.tokenAccounting
-            if (validation == null || accounting == null) {
-                plan = candidate
-                break
-            }
-            val contextLimit = accounting.contextLimit
-            val overflow = contextLimit?.let { validation.inputTokens.toLong() + candidate.maxOutputTokens - it } ?: 0L
-            validationDiagnostics += CompilationDiagnostic(
-                DiagnosticSeverity.WARNING,
-                if (validation.quality == TokenCountQuality.EXACT) "PROVIDER_TOKEN_COUNT_EXACT" else "PROVIDER_TOKEN_COUNT_ESTIMATED",
-                "最终 Provider 请求输入 ${validation.inputTokens} tokens；计数器 ${validation.counter}",
+        val compilation = withContext(projectionDispatcher) {
+            ejsRuntime.compile(compiler, baseInput, mutableMapOf())
+        }
+        if (compilation is CompilationResult.Failure) {
+            showCompilationFailure(
+                compilation.diagnostics,
+                compilation.trace,
+                retryAvailable = appendAssistantTurn,
             )
-            validationTrace += CompilationTraceEntry(
-                stage = "provider-token-validation",
-                sourceIds = emptyList(),
-                decision = "attempt=${attempt + 1} input=${validation.inputTokens} output=${candidate.maxOutputTokens} context=$contextLimit",
-            )
-            if (overflow <= 0) {
-                plan = candidate.copy(
-                    diagnostics = (candidate.diagnostics + validationDiagnostics).distinctBy { Triple(it.code, it.sourceId, it.message) },
-                    trace = candidate.trace + validationTrace,
-                    tokenAccounting = accounting.copy(
-                        inputTokens = validation.inputTokens,
-                        quality = validation.quality,
-                        tokenizer = validation.counter,
-                    ),
-                )
-                break
+            return
+        }
+        val compiled = (compilation as CompilationResult.Success).plan
+        val processed = if (interceptor == null) compiled else try {
+            withContext(projectionDispatcher) {
+                interceptor.prepare(compiled, connection.protocol, connection.selectedModel, connection.spresetSource())
             }
-            if (attempt == MAX_PROVIDER_RECLIPS) {
-                val diagnostic = CompilationDiagnostic(
-                    DiagnosticSeverity.ERROR,
-                    "FINAL_PROVIDER_CONTEXT_OVERFLOW",
-                    "Provider 计数仍超出 context $contextLimit：输入 ${validation.inputTokens}，回复预留 ${candidate.maxOutputTokens}",
-                )
-                showCompilationFailure(candidate.diagnostics + validationDiagnostics + diagnostic, candidate.trace + validationTrace, appendAssistantTurn)
-                return
-            }
-            localInputLimit = (
-                accounting.inputTokens - overflow - PROVIDER_RECLIP_SAFETY_TOKENS
-                ).coerceAtLeast(0).toInt()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            val failure = CompilationDiagnostic(DiagnosticSeverity.ERROR, "FLOOR_INTERCEPTOR_FAILED",
+                "预设面板无法处理本轮请求，未发送。可关闭面板中的反截断和文本插入后重试")
+            showCompilationFailure(compiled.diagnostics + failure, compiled.trace, appendAssistantTurn)
+            return
+        }
+        val finalPlan = withContext(projectionDispatcher) {
+            processed.withReplyOutput(connection, preset.sPreset.outputPreprocessing.enabled)
         }
         currentCoroutineContext().ensureActive()
-        val finalPlan = checkNotNull(plan)
         val adapterId = connection.protocol.name
         val assistantMessage = ConversationMessage(
             id = idGenerator(),
@@ -1526,7 +1460,7 @@ class ConversationSession(
                     else -> call.displayName.ifBlank { call.name }.take(40)
                 }
                 _uiState.update { it.copy(toolProgress = if (call.followUpStarted)
-                    "$label · 正在续写（第 2 次请求）" else "$label · 正在核对续写预算") }
+                    "$label · 正在续写（第 2 次请求）" else "$label · 正在准备续写") }
             }
             val output = finalPlan.replyTextFunction?.let { reply.restoreToolReply(it) }
                 ?: reply.preprocessSPresetOutput(preset.sPreset.outputPreprocessing, connection.spresetSource(), connection.selectedModel)
@@ -2205,8 +2139,6 @@ class ConversationSession(
 
     companion object {
         private val READY_STATUSES = setOf(CredentialStatus.READY, CredentialStatus.NOT_REQUIRED)
-        private const val MAX_PROVIDER_RECLIPS = 3
-        private const val PROVIDER_RECLIP_SAFETY_TOKENS = 16
         private const val STREAM_PERSIST_INTERVAL_MILLIS = 500L
     }
 }
@@ -2368,6 +2300,7 @@ private fun PersistedMessageStatus.toUiStatus(): ChatMessageStatus = when (this)
 private fun Long.toIntSafe(): Int? = takeIf { it in 1..Int.MAX_VALUE }?.toInt()
 
 internal fun Throwable.userMessage(): String = when (this) {
+    is GatewayException if isContextLimit -> ReplyIssue.CONTEXT_LIMIT.label()
     is GatewayException.Authentication -> credentialFailureText(null)
     is GatewayException.AuthenticationFailure -> credentialFailureText(status)
     is GatewayException.RateLimited -> "请求过于频繁，请稍后再试"

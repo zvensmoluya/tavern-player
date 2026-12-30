@@ -4,6 +4,13 @@ import kotlinx.serialization.json.JsonObject
 
 const val WORLD_INFO_BEFORE_MARKER = "worldInfoBefore"
 const val WORLD_INFO_AFTER_MARKER = "worldInfoAfter"
+const val CHAR_DESCRIPTION_MARKER = "charDescription"
+const val CHAR_PERSONALITY_MARKER = "charPersonality"
+const val SCENARIO_MARKER = "scenario"
+
+// These order entries alone can locate or explicitly disable a field supplied by the card.
+val CHARACTER_FIELD_MARKERS = listOf(CHAR_DESCRIPTION_MARKER, CHAR_PERSONALITY_MARKER, SCENARIO_MARKER)
+val CHARACTER_SETTING_MARKERS = CHARACTER_FIELD_MARKERS + listOf(WORLD_INFO_BEFORE_MARKER, WORLD_INFO_AFTER_MARKER)
 
 object BuiltInPresets {
     const val DEFAULT_ID: String = "builtin-default"
@@ -95,9 +102,9 @@ internal fun defaultPromptDefinitions(): List<PresetPromptDefinition> = listOf(
             "to enhance them but keep the Character Sheet's definitions absolute.",
         systemPrompt = true,
     ),
-    marker("charDescription", "Char Description"),
-    marker("charPersonality", "Char Personality"),
-    marker("scenario", "Scenario"),
+    marker(CHAR_DESCRIPTION_MARKER, "Char Description"),
+    marker(CHAR_PERSONALITY_MARKER, "Char Personality"),
+    marker(SCENARIO_MARKER, "Scenario"),
     marker("personaDescription", "Persona Description"),
 )
 
@@ -105,9 +112,9 @@ internal fun defaultPromptOrder(): List<PresetPromptOrderEntry> = listOf(
     "main",
     WORLD_INFO_BEFORE_MARKER,
     "personaDescription",
-    "charDescription",
-    "charPersonality",
-    "scenario",
+    CHAR_DESCRIPTION_MARKER,
+    CHAR_PERSONALITY_MARKER,
+    SCENARIO_MARKER,
     "enhanceDefinitions",
     "nsfw",
     WORLD_INFO_AFTER_MARKER,

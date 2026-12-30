@@ -100,25 +100,19 @@ class StructuredMessagesTest {
         }
     }
 
-    @Test fun accountingIncludesStructuredDataAndSchemasAndTrimsOnlyRemovableHistory() {
-        val example = input()
-        val empty = compile(input(firstEnabled = false)).tokenAccounting!!.inputTokens
-        val withExample = compile(example).tokenAccounting!!.inputTokens
-        assertTrue(withExample > empty + 50)
+    @Test fun structuredExamplesAndSchemasPreserveFullHistoryEvenWithTinyContext() {
         val declaration = """
            "tools":[{"type":"function","function":{"name":"write","parameters":{"type":"object"}}}],
            "tool_choice":"required",
         """
         val request = input(tools = declaration)
-        val full = compile(request)
-        val total = full.tokenAccounting!!.inputTokens
-        assertTrue(total > withExample + 50)
+        val history = listOf(ConversationMessage("old", MessageRole.ASSISTANT, "earlier", "Guide")) + request.history
+        val full = compile(request.copy(modelContextTokens = 1, history = history))
         assertEquals("required", full.toolChoice)
         assertEquals("write", full.tools.single().name)
-        assertTrue(PromptCompiler().compile(request.copy(maxInputTokens = total - 1)) is CompilationResult.Failure)
-        val history = listOf(ConversationMessage("old", MessageRole.ASSISTANT, "earlier", "Guide")) + request.history
-        val trimmed = compile(request.copy(maxInputTokens = total, history = history))
-        assertEquals(full.messages, trimmed.messages)
-        assertEquals(total, trimmed.tokenAccounting!!.inputTokens)
+        val example = full.messages.single { it.injection != null }.injection!!
+        assertEquals("secret-call", example.toolCalls.single().signature)
+        assertEquals("check", example.toolResults.single().name)
+        assertEquals(listOf("earlier", "go"), full.messages.filter { it.origin.stage == "chat-history" }.map { it.content })
     }
 }

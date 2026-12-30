@@ -357,7 +357,7 @@ class ConversationRouteFallbackTest {
     }
 
     @Test
-    fun `token validation walks the same candidates and remembers the route`() = runTest {
+    fun `Anthropic streams directly and remembers the generation route`() = runTest {
         RouteServer(forwardHost = "api.anthropic.com").use { server ->
             val stateStore = FakeConnectionStateStore()
             val connection = server.connection(
@@ -371,27 +371,27 @@ class ConversationRouteFallbackTest {
             stateStore.seed(GatewayAppState(connections = listOf(connection)))
 
             server.enqueueHttpFailure(404)
-            server.enqueueJson("""{"input_tokens":37}""")
+            val reply = """
+                data: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":37,"output_tokens":0}}}
 
-            val validation = server.generator(stateStore).validateTokens(connection, plan())
+                data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}
 
-            assertEquals(37, validation?.inputTokens)
-            assertEquals(TokenCountQuality.EXACT, validation?.quality)
-            assertEquals("anthropic-count-tokens", validation?.counter)
-            assertEquals(
-                listOf("/messages/count_tokens", "/v1/messages/count_tokens"),
-                server.takePaths(2),
-            )
+                data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}
+
+                data: {"type":"message_stop"}
+            """.trimIndent() + "\n\n"
+            server.enqueueSse(reply)
+            val events = server.generator(stateStore).stream(connection, plan()).toList()
+            assertEquals("ok", events.filterIsInstance<GenerationEvent.TextDelta>().single().text)
+            assertEquals(GenerationUsage(37, 1, 38), events.filterIsInstance<GenerationEvent.Usage>().last().value)
+            assertEquals(listOf("/messages", "/v1/messages"), server.takePaths(2))
             val remembered = stateStore.value.connections.single()
             assertEquals("https://api.anthropic.com/v1/messages", remembered.streamEndpoint)
             assertEquals("https://api.anthropic.com/v1/models", remembered.catalogEndpoint)
 
-            server.enqueueJson("""{"input_tokens":31}""")
-
-            val second = server.generator(stateStore).validateTokens(remembered, plan())
-
-            assertEquals(31, second?.inputTokens)
-            assertEquals(listOf("/v1/messages/count_tokens"), server.takePaths(1))
+            server.enqueueSse(reply)
+            server.generator(stateStore).stream(remembered, plan()).toList()
+            assertEquals(listOf("/v1/messages"), server.takePaths(1))
             assertEquals(3, server.requestCount)
         }
     }
@@ -402,7 +402,6 @@ class ConversationRouteFallbackTest {
             PreparedMessage(MessageRole.USER, "继续吧。", PromptOrigin("chat-history", listOf("user"))),
         ),
         maxOutputTokens = 512,
-        declaredContextTokens = 4_096,
         assistantPrefill = "",
         presetId = "preset",
         presetName = "Preset",
@@ -419,7 +418,7 @@ class ConversationRouteFallbackTest {
 
     /**
      * HTTPS server plus the gateway wired to it. [forwardHost] rewrites requests aimed at a provider
-     * host to the local server, so provider-specific paths such as count_tokens stay reachable.
+     * host to the local server, preserving the provider-specific request path.
      */
     private class RouteServer(private val forwardHost: String? = null) : AutoCloseable {
         private val certificate = HeldCertificate.Builder()
@@ -490,12 +489,6 @@ class ConversationRouteFallbackTest {
 
         fun enqueueHttpFailure(status: Int) {
             server.enqueue(MockResponse(code = status, body = "route failure $status"))
-        }
-
-        fun enqueueJson(body: String) {
-            server.enqueue(
-                MockResponse(code = 200, headers = headersOf("Content-Type", "application/json"), body = body),
-            )
         }
 
         fun enqueueSse(body: String) {

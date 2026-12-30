@@ -15,7 +15,7 @@ class NativeMemoryControllerTest {
     private val definition = NativeMemoryDefinition("cooperation", "合作记忆", ref(instruction), listOf(ref(profile)), 2, 3)
     private val adaptation = NativeAdaptation(sourceSha256 = "a".repeat(64), memories = listOf(definition))
     private val character = CharacterAsset("card", sourceSha256 = adaptation.sourceSha256, name = "向导", description = "徒步向导", firstMessage = "出发。", worldBooks = listOf(book), nativeAdaptation = adaptation)
-    private val mainPlan = GenerationPlan(emptyList(), 2048, 32768, "", "preset", "Preset", diagnostics = emptyList(), trace = emptyList())
+    private val mainPlan = GenerationPlan(emptyList(), 2048, "", "preset", "Preset", diagnostics = emptyList(), trace = emptyList())
     private fun record(): ConversationRecord {
         val runtime = NativeAdaptationRuntime().initialState(adaptation)
         return ConversationRecord(3, "record", character.snapshot(), Persona("p", "旅人"),
@@ -30,6 +30,7 @@ class NativeMemoryControllerTest {
         val record = record()
         val request = checkNotNull(NativeMemoryController.prepare(record, definition.id))
         assertNull(request.plan.nativeAdaptation)
+        assertEquals(mainPlan.maxOutputTokens, request.plan.maxOutputTokens)
         val evidence = Json.parseToJsonElement(request.plan.messages.last().content).jsonObject
         assertEquals("分析旅人与向导的合作，不把推测当事实。", evidence.getValue("analysisSpecification").jsonPrimitive.content)
         assertEquals(3, evidence.getValue("conversation").jsonArray.size)
@@ -80,6 +81,40 @@ class NativeMemoryControllerTest {
         assertFalse(plan.runtimeState.localVariables.containsKey("intruder"))
         assertEquals(committed.runtimeState.memories, plan.runtimeState.memories)
         assertEquals(book, character.worldBooks.single())
+    }
+
+    @Test fun `literal memory uses a missing before position exactly once but respects explicit disablement`() {
+        val record = record()
+        val request = checkNotNull(NativeMemoryController.prepare(record, definition.id))
+        val preset = BuiltInPresets.default
+        val missing = preset.copy(
+            prompts = preset.prompts.filterNot { it.identifier == WORLD_INFO_BEFORE_MARKER },
+            promptOrder = preset.promptOrder.filterNot { it.identifier == WORLD_INFO_BEFORE_MARKER },
+        )
+        val disabled = preset.copy(promptOrder = preset.promptOrder.map {
+            if (it.identifier == WORLD_INFO_BEFORE_MARKER) it.copy(enabled = false) else it
+        })
+        for (trigger in listOf("", "blue-lantern")) {
+            val literal = "记忆 $trigger {{setvar::intruder::yes}} {{user}}"
+            val committed = NativeMemoryController.commit(request, record, literal, "model")
+            fun compile(active: Preset): GenerationPlan {
+                val input = NormalGenerationInput(
+                    character = committed.character, persona = committed.persona, history = committed.turns.map { it.selected.message },
+                    preset = active, runtimeState = committed.runtimeState, modelContextTokens = 1,
+                )
+                return (PromptCompiler().compile(input) as CompilationResult.Success).plan
+            }
+            val fallback = compile(missing)
+            val texts = fallback.messages.map { it.content }
+            val memory = texts.single { literal in it }
+            assertEquals(memory.indexOf(literal), memory.lastIndexOf(literal))
+            assertTrue(texts.indexOf(memory) < texts.indexOf(character.description))
+            assertEquals(trigger.isNotEmpty(), texts.any { "THE_LANTERN_LORE" in it })
+            assertFalse("intruder" in fallback.runtimeState.localVariables)
+            val off = compile(disabled)
+            assertFalse(off.messages.any { literal in it.content || "THE_LANTERN_LORE" in it.content })
+            assertEquals(committed.runtimeState.memories, off.runtimeState.memories)
+        }
     }
 
     @Test fun `three staggered analyses refresh twice without replaying when reopened`() {

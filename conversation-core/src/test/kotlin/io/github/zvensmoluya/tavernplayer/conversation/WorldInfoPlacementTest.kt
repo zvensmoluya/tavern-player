@@ -94,25 +94,130 @@ class WorldInfoPlacementTest {
         assertTrue(turn.contextNotes.any { "前置" in it.title && "worldInfoBefore" in it.text && "关闭" in it.text })
     }
 
-    @Test fun fallbackBeforeHistoryKeepsBudgetAndManualEntriesSeparate() {
+    @Test fun missingTraditionalFieldsReturnBetweenWorldEntriesWithoutChangingThePreset() {
+        val fields = setOf("charDescription", "charPersonality", "scenario")
+        val settings = preset.controlSettings.copy(
+            personalityFormat = "Traits: {{personality}}", scenarioFormat = "Place: {{scenario}}", newChatPrompt = "",
+        )
+        for (missing in fields.map { setOf(it) } + listOf(fields, fields + setOf("worldInfoBefore", "worldInfoAfter"))) {
+            val partial = preset.copy(
+                prompts = preset.prompts.filterNot { it.identifier in missing },
+                promptOrder = preset.promptOrder.filterNot { it.identifier in missing },
+                controlSettings = settings,
+            )
+            val original = PresetExporter.exportToJson(partial)
+            val turn = plan(input.copy(preset = partial))
+            assertEquals(missing.toString(), listOf("north Reader", "portrait", "Traits: quiet", "Place: port", "south", "Continue."),
+                turn.messages.filterNot { it.origin.sourceIds == listOf("main") }.map { it.content })
+            assertEquals(original, PresetExporter.exportToJson(partial))
+        }
+    }
+
+    @Test fun explicitCharacterFieldOrderAndDisabledPositionsSurviveMissingDefinitionsOnImport() {
+        val source = """
+            {"new_chat_prompt":"","prompts":[{"identifier":"chatHistory","marker":true}],
+             "prompt_order":[{"character_id":100001,"order":[
+               {"identifier":"scenario","enabled":true},{"identifier":"charDescription","enabled":false},
+               {"identifier":"charPersonality","enabled":true},{"identifier":"chatHistory","enabled":true}
+             ]}]}
+        """.trimIndent()
+        val imported = (PresetImporter().import(source.encodeToByteArray()) as PresetImportResult.Ready).preset
+        val turn = plan(input.copy(preset = imported))
+        assertEquals(listOf("north Reader", "port", "quiet", "south", "Continue."), turn.messages.map { it.content })
+    }
+
+    @Test fun customMacrosCanPlaceCharacterFieldsWithoutDuplicateFallbacks() {
+        val order = listOf(PromptOrderEntry("main"), PromptOrderEntry("chatHistory"))
+        for (template in listOf(
+            "{{scenario}} / {{description}} / {{personality}}",
+            "{{charScenario}} / {{charDescription}} / {{charPersonality}}",
+        )) {
+            val custom = preset.copy(
+                promptOrder = order,
+                prompts = preset.prompts.map { if (it.identifier == "main") it.copy(content = template) else it },
+                controlSettings = preset.controlSettings.copy(newChatPrompt = ""),
+            )
+            val turn = plan(input.copy(preset = custom, character = card.copy(worldBooks = emptyList())))
+            assertEquals(listOf("port / portrait / quiet", "Continue."), turn.messages.map { it.content })
+        }
+    }
+
+    @Test fun characterFallbackFollowsEffectiveOverridesAndOriginalReferences() {
+        val profile = card.copy(worldBooks = emptyList(), personality = "", scenario = "")
+        for (marker in listOf("main", "jailbreak")) {
+            val custom = preset.copy(
+                promptOrder = preset.promptOrder.filter { it.identifier == marker || it.identifier == "chatHistory" },
+                controlSettings = preset.controlSettings.copy(newChatPrompt = ""),
+            )
+            for ((template, overrideText, expected) in listOf(
+                Triple("Profile: {{description}}", "Card rules", listOf("Card rules", "portrait")),
+                Triple("Profile", "Card {{charDescription}}", listOf("Card portrait")),
+                Triple("Profile: {{description}}", "Card {{original}}", listOf("Card Profile: portrait")),
+            )) {
+                val character = if (marker == "main") profile.copy(systemPrompt = overrideText)
+                    else profile.copy(postHistoryInstructions = overrideText)
+                val active = custom.copy(prompts = preset.prompts.map {
+                    if (it.identifier == marker) it.copy(content = template) else it
+                })
+                val turn = plan(input.copy(character = character, preset = active))
+                val rules = turn.messages.filter { it.role == MessageRole.SYSTEM }.map { it.content }
+                assertEquals("$marker $overrideText", expected.sorted(), rules.sorted())
+            }
+        }
+    }
+
+    @Test fun skippedMainCannotActivateACardOverrideOrSuppressMissingDescription() {
+        val profile = card.copy(worldBooks = emptyList(), personality = "", scenario = "", systemPrompt = "Card: {{description}}")
+        val custom = preset.copy(
+            promptOrder = listOf(PromptOrderEntry("main"), PromptOrderEntry("chatHistory")),
+            prompts = preset.prompts.map {
+                if (it.identifier == "main") it.copy(triggers = setOf(PresetGenerationTrigger.REGENERATE)) else it
+            },
+            controlSettings = preset.controlSettings.copy(newChatPrompt = ""),
+        )
+        val request = input.copy(character = profile, preset = custom)
+        assertEquals(listOf("portrait", "Continue."), plan(request).messages.map { it.content })
+        val retry = plan(request.copy(runtimeState = input.runtimeState.copy(lastGenerationType = "regenerate")))
+        assertEquals(listOf("Card: portrait", "Continue."), retry.messages.map { it.content })
+    }
+
+    @Test fun conditionalCharacterFieldsAndUnusedMacrosAreNotTreatedAsActiveDefinitions() {
+        val custom = preset.copy(
+            promptOrder = preset.promptOrder.filterNot { it.identifier == "scenario" }.map {
+                if (it.identifier == "charDescription") it.copy(enabled = false) else it
+            },
+            prompts = preset.prompts.map {
+                when (it.identifier) {
+                    "charPersonality" -> it.copy(raw = buildJsonObject { put("spreset_condition_enabled", true) })
+                    "enhanceDefinitions" -> it.copy(content = "Unused: {{scenario}}")
+                    else -> it
+                }
+            },
+        )
+        val turn = plan(input.copy(preset = custom, spresetDecisions = SPresetEntryDecisions(mapOf("charPersonality" to false))))
+        val texts = turn.messages.map { it.content }
+        assertEquals(1, texts.count { it == "port" })
+        assertFalse(texts.any { it in setOf("portrait", "quiet", "Unused: port") })
+    }
+
+    @Test fun fallbackBeforeHistoryIncludesConstantAndManualEntriesEvenWithZeroBookBudget() {
         val minimal = preset.copy(promptOrder = listOf(PromptOrderEntry("chatHistory")),
             controlSettings = preset.controlSettings.copy(newChatPrompt = "", squashSystemMessages = true))
         val forced = before.copy(id = "forced", content = "required text")
         val request = input.copy(
             preset = minimal,
-            character = card.copy(worldBooks = listOf(book.copy(entries = listOf(before, forced)))),
+            character = card.copy(description = "", personality = "", scenario = "",
+                worldBooks = listOf(book.copy(entries = listOf(before, forced), tokenBudget = 0))),
+            modelContextTokens = 1,
             worldBookState = ConversationWorldBookState(playerOverrides = mapOf(
                 book.id to mapOf(forced.id to WorldBookEntryOverride(WorldBookEntryMode.FORCED)))),
         )
         val full = plan(request)
         assertEquals(listOf("north Reader\n\nrequired text", "Continue."), full.messages.map { it.content })
-        val limited = plan(request.copy(character = card.copy(worldBooks = listOf(
-            book.copy(entries = listOf(before, forced), tokenBudget = 0)))))
-        assertEquals(listOf("required text", "Continue."), limited.messages.map { it.content })
-        assertTrue(limited.contextNotes.any { "前置" in it.title && "世界书预算" in it.text })
-        val clipped = plan(request.copy(maxInputTokens = requireNotNull(limited.tokenAccounting).inputTokens))
-        assertEquals(limited.messages, clipped.messages)
-        assertTrue(clipped.contextNotes.any { "前置" in it.title && "上下文预算" in it.text })
+        assertTrue(full.messages.first().required)
+        assertEquals(mapOf(before.id to WorldBookInjectionStatus.INCLUDED, forced.id to WorldBookInjectionStatus.INCLUDED),
+            full.worldBookInjections?.get(book.id))
+        assertFalse(full.contextNotes.any { it.title.startsWith("世界书") })
     }
 
     @Test fun templateThatClearsTheFormattedSlotIsReportedWithoutReinsertingRawText() {

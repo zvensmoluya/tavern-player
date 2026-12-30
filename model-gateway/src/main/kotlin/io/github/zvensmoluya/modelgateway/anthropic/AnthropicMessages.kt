@@ -8,8 +8,10 @@ import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.ToolCallStream
 import io.github.zvensmoluya.modelgateway.ToolReplay
+import io.github.zvensmoluya.modelgateway.eventTypeOrError
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
+import io.github.zvensmoluya.modelgateway.providerErrorMessage
 import io.github.zvensmoluya.modelgateway.putToolOptions
 import io.github.zvensmoluya.modelgateway.string
 import io.github.zvensmoluya.modelgateway.toolArguments
@@ -86,8 +88,6 @@ data class AnthropicMessagesResult(
     val toolCalls: List<GeneratedToolCall> = emptyList(),
 )
 
-data class AnthropicTokenCount(val inputTokens: Long, val raw: JsonObject)
-
 sealed interface AnthropicMessagesEvent {
     val raw: JsonObject
 
@@ -125,31 +125,6 @@ class AnthropicMessagesClient internal constructor(
         calls.publish { emit(it) }
     }
 
-    suspend fun countTokens(target: ConnectionTarget, request: AnthropicMessagesRequest): AnthropicTokenCount {
-        if (target.protocol != ModelProtocol.ANTHROPIC_MESSAGES) {
-            throw GatewayException.Configuration("Anthropic client requires an ANTHROPIC_MESSAGES connection")
-        }
-        validateRequest(request)
-        val streamUrl = target.resolveStreamUrl(request.model)
-        val countUrl = streamUrl.newBuilder()
-            .encodedPath(streamUrl.encodedPath.trimEnd('/') + "/count_tokens")
-            .query(null)
-            .build()
-        val body = JsonObject(request.toJson().filterKeys { it in setOf("model", "messages", "system", "tools", "tool_choice", "thinking") })
-        val raw = parseJsonObject(
-            transport.postJson(
-                target,
-                countUrl,
-                body.toString(),
-                headers = mapOf("anthropic-version" to ANTHROPIC_VERSION),
-            ),
-            "Anthropic token count",
-        )
-        val count = raw.long("input_tokens")
-            ?: throw GatewayException.Protocol("Anthropic token count response omitted input_tokens")
-        return AnthropicTokenCount(count, raw)
-    }
-
     companion object {
         const val ANTHROPIC_VERSION = "2023-06-01"
     }
@@ -172,7 +147,7 @@ class AnthropicMessagesAccumulator {
             is AnthropicMessagesEvent.TextDelta -> text.append(event.text)
             is AnthropicMessagesEvent.ThinkingDelta -> thinking.append(event.text)
             is AnthropicMessagesEvent.SignatureDelta -> signatures += event.signature
-            is AnthropicMessagesEvent.Usage -> usage = mergeUsage(usage, event.usage)
+            is AnthropicMessagesEvent.Usage -> usage = mergeAnthropicUsage(usage, event.usage)
             is AnthropicMessagesEvent.Finished -> finishReason = event.reason ?: finishReason
             is AnthropicMessagesEvent.Failed -> finishReason = "failed"
             is AnthropicMessagesEvent.Lifecycle -> Unit
@@ -193,15 +168,6 @@ class AnthropicMessagesAccumulator {
 }
 
 private val json = Json { ignoreUnknownKeys = true }
-
-private fun parseJsonObject(value: String, label: String): JsonObject = try {
-    json.parseToJsonElement(value) as? JsonObject
-        ?: throw GatewayException.Protocol("$label response was not a JSON object")
-} catch (error: GatewayException) {
-    throw error
-} catch (error: Exception) {
-    throw GatewayException.Protocol("Malformed $label response JSON", error)
-}
 
 private fun validateRequest(request: AnthropicMessagesRequest) {
     if (request.model.isBlank()) throw GatewayException.Configuration("Model id is required")
@@ -317,7 +283,7 @@ private fun parse(data: String, calls: ToolCallStream<AnthropicMessagesEvent>): 
     }
     val index = raw.long("index")
     calls.replay?.anthropic(raw, index)
-    return when (raw.string("type")) {
+    return when (raw.eventTypeOrError()) {
         "message_start" -> buildList {
             val message = raw.obj("message")
             add(AnthropicMessagesEvent.Started(message?.string("id"), raw))
@@ -353,7 +319,7 @@ private fun parse(data: String, calls: ToolCallStream<AnthropicMessagesEvent>): 
         }
         "error" -> {
             calls.abort()
-            listOf(AnthropicMessagesEvent.Failed(raw.obj("error")?.string("message"), raw))
+            listOf(AnthropicMessagesEvent.Failed(raw.providerErrorMessage(), raw))
         }
         "ping", "content_block_start", "content_block_stop" -> {
             val block = raw.obj("content_block")
@@ -376,7 +342,8 @@ private fun JsonObject.toUsage(): AnthropicUsage = AnthropicUsage(
     raw = this,
 )
 
-private fun mergeUsage(previous: AnthropicUsage?, next: AnthropicUsage): AnthropicUsage = AnthropicUsage(
+/** message_start and message_delta can report different subsets of the same request's usage. */
+fun mergeAnthropicUsage(previous: AnthropicUsage?, next: AnthropicUsage): AnthropicUsage = AnthropicUsage(
     inputTokens = next.inputTokens ?: previous?.inputTokens,
     outputTokens = next.outputTokens ?: previous?.outputTokens,
     cacheCreationInputTokens = next.cacheCreationInputTokens ?: previous?.cacheCreationInputTokens,

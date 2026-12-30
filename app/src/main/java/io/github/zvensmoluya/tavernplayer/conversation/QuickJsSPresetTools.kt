@@ -9,7 +9,7 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
-/** A generation owns its JS closures. Re-clipping, switching presets and reopening a
+/** A generation owns its JS closures. Switching presets and reopening a
  * conversation cannot recreate an action or make an inactive binding callable. */
 internal class QuickJsSPresetTools(private val loadBundle: () -> String) {
     private var dispatcher: ExecutorCoroutineDispatcher? = null

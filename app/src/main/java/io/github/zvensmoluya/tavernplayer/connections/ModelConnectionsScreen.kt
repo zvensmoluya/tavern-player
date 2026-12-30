@@ -716,7 +716,7 @@ private fun TokenLimitFields(draft: ConnectionDraft, model: StoredModel?, action
         )
         OutlinedTextField(
             value = draft.contextTokenLimitOverride, onValueChange = actions.updateContextTokenLimit,
-            label = { Text("Context 上限") }, placeholder = { Text("使用默认值") }, singleLine = true,
+            label = { Text("上下文长度（供预设宏读取）") }, placeholder = { Text("使用默认值") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.fillMaxWidth().testTag("contextTokenLimitOverride"),
         )

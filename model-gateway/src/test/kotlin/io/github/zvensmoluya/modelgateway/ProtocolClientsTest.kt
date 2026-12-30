@@ -40,6 +40,81 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProtocolClientsTest {
+    @Test fun `http errors distinguish context overflow from quota and output limits`() = runBlocking {
+        HttpsTestServer().use { test ->
+            val client = test.gateway().chatCompletions
+            val target = test.target(ModelProtocol.OPENAI_CHAT_COMPLETIONS, "/v1/chat/completions")
+            val request = ChatCompletionsRequest("custom", listOf(ChatMessage(ChatRole.USER, "hi")))
+            suspend fun error(code: Int, diagnostic: String): GatewayException.HttpFailure {
+                test.enqueueSse(diagnostic, code)
+                return runCatching { client.stream(target, request).toList() }.exceptionOrNull() as GatewayException.HttpFailure
+            }
+            assertTrue(error(400, """{"error":{"code":"context_length_exceeded"}}""").isContextLimit)
+            assertTrue(error(400, "prompt is too long: 1025 tokens > 1024 maximum").isContextLimit)
+            assertTrue(error(400, "The input token count (8193) exceeds the maximum number of tokens allowed (8192).").isContextLimit)
+            assertTrue(error(400, "Your input exceeds the context window of this model.").isContextLimit)
+            assertTrue(error(400, "已超出模型上下文上限").isContextLimit)
+            assertFalse(error(400, "max_tokens exceeds the maximum output token limit").isContextLimit)
+            assertFalse(error(402, "This request requires more credits, or fewer max_tokens").isContextLimit)
+            assertFalse(error(429, "Input token count exceeds the rate limit per minute").isContextLimit)
+            assertFalse(error(413, "Request entity too large").isContextLimit)
+        }
+    }
+
+    @Test fun `all streaming clients preserve context errors even without a useful message`() = runBlocking {
+        HttpsTestServer().use { test ->
+            val gateway = test.gateway()
+            test.enqueueSse("""data: {"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"invalid request"}}}""")
+            val responses = gateway.responses.stream(test.target(ModelProtocol.OPENAI_RESPONSES, "/v1/responses"),
+                ResponsesRequest("custom", listOf(ResponsesInputMessage(ResponsesRole.USER, "hi"))))
+                .toList().single() as ResponsesEvent.Failed
+            assertTrue(GatewayException.Protocol(checkNotNull(responses.message)).isContextLimit)
+
+            test.enqueueSse("""data: {"code":"context_length_exceeded"}""")
+            val chat = runCatching {
+                gateway.chatCompletions.stream(test.target(ModelProtocol.OPENAI_CHAT_COMPLETIONS, "/v1/chat/completions"),
+                    ChatCompletionsRequest("custom", listOf(ChatMessage(ChatRole.USER, "hi")))).toList()
+            }.exceptionOrNull()
+            assertTrue(chat is GatewayException.Protocol && chat.isContextLimit)
+
+            test.enqueueSse("""data: {"type":"error","error":{"type":"prompt_too_long"}}""")
+            val anthropic = gateway.anthropicMessages.stream(test.target(ModelProtocol.ANTHROPIC_MESSAGES, "/v1/messages", AuthScheme.X_API_KEY),
+                AnthropicMessagesRequest("custom", listOf(AnthropicMessage(AnthropicRole.USER, "hi")), 128))
+                .toList().single() as AnthropicMessagesEvent.Failed
+            assertTrue(GatewayException.Protocol(checkNotNull(anthropic.message)).isContextLimit)
+
+            test.enqueueSse("""data: {"event_type":"interaction.failed","interaction":{"error":{"code":"input_too_long"}}}""")
+            val interactions = gateway.geminiInteractions.stream(
+                test.target(ModelProtocol.GEMINI_INTERACTIONS, "/v1beta/interactions", AuthScheme.X_GOOG_API_KEY),
+                GeminiInteractionsRequest("custom", listOf(GeminiInteractionInputStep.UserInput("hi"))))
+                .toList().single() as GeminiInteractionsEvent.Failed
+            assertTrue(GatewayException.Protocol(checkNotNull(interactions.message)).isContextLimit)
+
+            test.enqueueSse("""data: {"error":{"code":400,"status":"INPUT_TOKEN_LIMIT_EXCEEDED"}}""")
+            val content = runCatching {
+                gateway.geminiGenerateContent.stream(
+                    test.target(ModelProtocol.GEMINI_GENERATE_CONTENT, "/v1beta/models/{model}:streamGenerateContent?alt=sse", AuthScheme.X_GOOG_API_KEY),
+                    GeminiGenerateContentRequest("custom", listOf(GeminiContent(GeminiContentRole.USER, "hi")))).toList()
+            }.exceptionOrNull()
+            assertTrue(content is GatewayException.Protocol && content.isContextLimit)
+        }
+    }
+
+    @Test fun `an incomplete interaction exposes context finish reasons without treating output caps as context errors`() = runBlocking {
+        HttpsTestServer().use { test ->
+            test.enqueueSse("""data: {"event_type":"interaction.completed","interaction":{"status":"incomplete","incomplete_details":{"reason":"MODEL_CONTEXT_WINDOW_EXCEEDED"}}}""")
+            val event = test.gateway().geminiInteractions.stream(
+                test.target(ModelProtocol.GEMINI_INTERACTIONS, "/v1beta/interactions", AuthScheme.X_GOOG_API_KEY),
+                GeminiInteractionsRequest("custom", listOf(GeminiInteractionInputStep.UserInput("hi"))))
+                .toList().single() as GeminiInteractionsEvent.Finished
+            assertEquals("incomplete", event.status)
+            assertTrue(GatewayException.isContextLimitReason(event.reason))
+            assertFalse(GatewayException.isContextLimitReason("max_tokens"))
+            assertFalse(GatewayException.isContextLimitReason("length"))
+            assertFalse(GatewayException.isContextLimitReason(null))
+        }
+    }
+
     @Test fun `responses exposes the reason for incomplete output separately from status`() = runBlocking {
         HttpsTestServer().use { test ->
             test.enqueueSse("""

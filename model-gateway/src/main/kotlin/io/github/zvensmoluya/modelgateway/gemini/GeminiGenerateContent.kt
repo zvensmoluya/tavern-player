@@ -10,8 +10,10 @@ import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.ToolCallStream
 import io.github.zvensmoluya.modelgateway.ToolReplay
+import io.github.zvensmoluya.modelgateway.eventTypeOrError
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
+import io.github.zvensmoluya.modelgateway.providerErrorMessage
 import io.github.zvensmoluya.modelgateway.putToolOptions
 import io.github.zvensmoluya.modelgateway.string
 import io.github.zvensmoluya.modelgateway.toolArguments
@@ -87,8 +89,6 @@ data class GeminiGenerateContentResult(
     val toolCalls: List<GeneratedToolCall> = emptyList(),
 )
 
-data class GeminiTokenCount(val totalTokens: Long, val raw: JsonObject)
-
 sealed interface GeminiGenerateContentEvent {
     val raw: JsonObject
 
@@ -120,37 +120,6 @@ class GeminiGenerateContentClient internal constructor(
             parse(frame.data, calls).forEach { emit(it) }
         }
         calls.publish { emit(it) }
-    }
-
-    suspend fun countTokens(target: ConnectionTarget, request: GeminiGenerateContentRequest): GeminiTokenCount {
-        if (target.protocol != ModelProtocol.GEMINI_GENERATE_CONTENT) {
-            throw GatewayException.Configuration("GenerateContent client requires a GEMINI_GENERATE_CONTENT connection")
-        }
-        validateRequest(request)
-        val streamUrl = target.resolveStreamUrl(request.model)
-        val countPath = streamUrl.encodedPath
-            .replace(":streamGenerateContent", ":countTokens")
-            .replace(":generateContent", ":countTokens")
-        if (countPath == streamUrl.encodedPath) {
-            throw GatewayException.Configuration("GenerateContent endpoint cannot derive the countTokens endpoint")
-        }
-        val countUrl = streamUrl.newBuilder()
-            .encodedPath(countPath)
-            .removeAllQueryParameters("alt")
-            .build()
-        val wire = request.toJson()
-        val body = buildJsonObject {
-            putJsonObject("generateContentRequest") {
-                put("model", "models/" + EndpointRules.normalizeGeminiModelId(request.model))
-                for (key in listOf("contents", "systemInstruction", "tools", "toolConfig")) {
-                    wire[key]?.let { put(key, it) }
-                }
-            }
-        }
-        val raw = parseTokenCountJson(transport.postJson(target, countUrl, body.toString()))
-        val count = raw.long("totalTokens")
-            ?: throw GatewayException.Protocol("Gemini token count response omitted totalTokens")
-        return GeminiTokenCount(count, raw)
     }
 }
 
@@ -187,15 +156,6 @@ class GeminiGenerateContentAccumulator {
 }
 
 private val json = Json { ignoreUnknownKeys = true }
-
-private fun parseTokenCountJson(value: String): JsonObject = try {
-    json.parseToJsonElement(value) as? JsonObject
-        ?: throw GatewayException.Protocol("Gemini token count response was not a JSON object")
-} catch (error: GatewayException) {
-    throw error
-} catch (error: Exception) {
-    throw GatewayException.Protocol("Malformed Gemini token count response JSON", error)
-}
 
 private fun validateRequest(request: GeminiGenerateContentRequest) {
     if (EndpointRules.normalizeGeminiModelId(request.model).isBlank()) {
@@ -328,7 +288,9 @@ private fun parse(data: String, calls: ToolCallStream<GeminiGenerateContentEvent
         throw GatewayException.Protocol("Malformed GenerateContent event JSON", error)
     }
     return buildList {
-        raw.obj("error")?.let { throw GatewayException.Protocol(it.string("message") ?: "GenerateContent stream error") }
+        if (raw.eventTypeOrError() == "error") {
+            throw GatewayException.Protocol(raw.providerErrorMessage() ?: "GenerateContent stream error")
+        }
         raw.obj("promptFeedback")?.string("blockReason")?.let {
             calls.abort()
             add(GeminiGenerateContentEvent.Finished(it, raw))

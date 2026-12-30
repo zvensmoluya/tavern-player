@@ -268,9 +268,9 @@ class PresetImporter(
                     diagnostics.warning("MISSING_ORDER_IDENTIFIER", "order[$index] 缺少 identifier，已跳过", "prompt_order.order[$index]")
                     null
                 }
-                // These two references can place or disable runtime lore even without a definition.
+                // These references can place or disable character settings even without a definition.
                 // Keep the original order entry without adding anything to the editable prompt pool.
-                identifier !in definitionIds && identifier != WORLD_INFO_BEFORE_MARKER && identifier != WORLD_INFO_AFTER_MARKER -> {
+                identifier !in definitionIds && identifier !in CHARACTER_SETTING_MARKERS -> {
                     diagnostics.warning(
                         "MISSING_PROMPT_DEFINITION_REFERENCE",
                         "order 引用不存在的 Prompt“$identifier”；已按 ST 行为跳过",
@@ -347,7 +347,7 @@ class PresetImporter(
 
         val maxContextTokens = raw.int("openai_max_context", diagnostics, "openai_max_context")?.let { value ->
             if (value > 0) value else {
-                diagnostics.warning("INVALID_GENERATION_SETTING", "openai_max_context 必须大于 0，已按不设人为上限处理", "openai_max_context")
+                diagnostics.warning("INVALID_GENERATION_SETTING", "openai_max_context 必须大于 0，已忽略此声明", "openai_max_context")
                 null
             }
         }

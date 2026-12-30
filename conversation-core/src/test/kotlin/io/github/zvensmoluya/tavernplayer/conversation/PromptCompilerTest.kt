@@ -59,7 +59,6 @@ class PromptCompilerTest {
         )
         assertEquals(512, result.plan.maxOutputTokens)
         assertEquals("", result.plan.assistantPrefill)
-        assertTrue(result.plan.diagnostics.any { it.code == "TOKEN_COUNT_ESTIMATED" })
         assertTrue(result.plan.trace.any { it.stage == "depth-injection" && it.sourceIds == listOf("tone") })
         assertFalse(result.plan.messages.any { "unused" in it.content })
     }
@@ -131,9 +130,9 @@ class PromptCompilerTest {
     }
 
     @Test
-    fun `rewrite requires the player prompt and a complete draft even after provider reclipping`() {
-        val rewrite = RewriteRequest("门外传来敲门声。", DEFAULT_REWRITE_PROMPT)
-        val input = baseInput().copy(rewrite = rewrite)
+    fun `rewrite requires the player prompt and keeps the complete draft regardless of declared context`() {
+        val rewrite = RewriteRequest("门外传来敲门声。".repeat(300), DEFAULT_REWRITE_PROMPT)
+        val input = baseInput().copy(rewrite = rewrite, modelContextTokens = 16)
         for (invalid in listOf(
             input.copy(history = emptyList()),
             input.copy(rewrite = rewrite.copy(prompt = " ")),
@@ -143,12 +142,7 @@ class PromptCompilerTest {
         val note = plan.messages.single { it.origin.stage == TURN_GUIDANCE_STAGE }
         assertTrue(DEFAULT_REWRITE_PROMPT in note.content)
         assertTrue(note.content.endsWith("${rewrite.draft}\n【草稿结束】"))
-        val mandatory = plan.messages.filterNot { it.origin.stage == "dialogue-example" || "opening" in it.origin.sourceIds }
-        val limit = DefaultTokenAccounting().count(mandatory, input.modelId).tokens
-        val clipped = (compiler.compile(input.copy(maxInputTokens = limit)) as CompilationResult.Success).plan
-        assertEquals(mandatory, clipped.messages)
-        val failed = compiler.compile(input.copy(maxInputTokens = limit - 1)) as CompilationResult.Failure
-        assertTrue(failed.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" && "改写" in it.message })
+        assertEquals((compiler.compile(baseInput()) as CompilationResult.Success).plan.messages, plan.messages - note)
     }
 
     @Test
@@ -189,15 +183,30 @@ class PromptCompilerTest {
     }
 
     @Test
-    fun `provider reclipping keeps both player text and turn guidance or fails explicitly`() {
-        val input = baseInput().copy(turnGuidance = "写得更紧凑。")
-        val plan = (compiler.compile(input) as CompilationResult.Success).plan
-        val mandatory = plan.messages.filterNot { it.origin.stage == "dialogue-example" || "opening" in it.origin.sourceIds }
-        val limit = DefaultTokenAccounting().count(mandatory, input.modelId).tokens
-        val clipped = (compiler.compile(input.copy(maxInputTokens = limit)) as CompilationResult.Success).plan
-        assertEquals(mandatory, clipped.messages)
-        val failed = compiler.compile(input.copy(maxInputTokens = limit - 1)) as CompilationResult.Failure
-        assertTrue(failed.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" && "本轮提示" in it.message })
+    fun `long history examples lore and guidance reach every model in the same order`() {
+        val original = baseInput()
+        val history = List(1_000) { index ->
+            val role = if (index % 2 == 0) MessageRole.ASSISTANT else MessageRole.USER
+            ConversationMessage("turn-$index", role, "第${index + 1}楼。" + "雨滴敲击着窗台。".repeat(12), "旅人")
+        }
+        val entry = WorldBookEntryDefinition("rule", constant = true, content = "阁楼只在夜间开放。".repeat(100))
+        val input = original.copy(
+            history = history,
+            turnGuidance = "写得更紧凑。",
+            character = original.character.copy(worldBooks = listOf(WorldBookDefinition("book", entries = listOf(entry)))),
+        )
+        val baseline = (compiler.compile(input) as CompilationResult.Success).plan
+        assertEquals(history.map { it.content }, baseline.messages.filter { it.origin.stage == "chat-history" }.map { it.content })
+        assertEquals(2, baseline.messages.count { it.origin.stage == "dialogue-example" && it.role != MessageRole.SYSTEM })
+        assertEquals(1, baseline.messages.count { entry.content in it.content })
+        assertTrue(baseline.messages.single { it.origin.stage == TURN_GUIDANCE_STAGE }.content.endsWith(input.turnGuidance))
+        for (model in listOf("gpt-4o", "openai/gpt-4o", "custom-中文模型")) {
+            val request = input.copy(modelId = model, modelContextTokens = 8)
+            val result = (compiler.compile(request) as CompilationResult.Success).plan
+            assertEquals(model, baseline.messages, result.messages)
+            assertEquals(model, baseline.maxOutputTokens, result.maxOutputTokens)
+            assertEquals(WorldBookInjectionStatus.INCLUDED, result.worldBookInjections?.get("book")?.get(entry.id))
+        }
     }
 
     @Test
@@ -330,7 +339,7 @@ class PromptCompilerTest {
     }
 
     @Test
-    fun `known model context is shared by macros world budget and final accounting`() {
+    fun `model context stays available to macros without changing the preset`() {
         val original = baseInput()
         val input = original.copy(
             modelId = "gpt-4o",
@@ -339,20 +348,40 @@ class PromptCompilerTest {
             preset = original.preset.copy(
                 generationSettings = original.preset.generationSettings.copy(maxContextTokens = null),
                 prompts = original.preset.prompts.map { prompt ->
-                    if (prompt.identifier == "main") prompt.copy(content = "{{maxContext}}") else prompt
+                    if (prompt.identifier == "main") prompt.copy(content = "{{maxContext}}/{{maxPrompt}}/{{maxResponse}}") else prompt
                 },
             ),
         )
 
         val result = compiler.compile(input) as CompilationResult.Success
 
-        assertTrue(result.plan.messages.any { it.content.startsWith("128000") })
-        assertEquals(128_000, result.plan.tokenAccounting?.contextLimit)
-        assertTrue(result.plan.trace.any { it.stage == "world-book-budget" && it.decision.contains("budget=31872") })
+        assertTrue(result.plan.messages.any { it.content.startsWith("128000/127488/512") })
+        assertEquals(null, result.plan.generationSettings.maxContextTokens)
     }
 
     @Test
-    fun `unknown context stays undeclared through macros world books and generation plan`() {
+    fun `only an explicit output limit can lower the preset reply length`() {
+        val base = baseInput()
+        val preset = base.preset.copy(
+            generationSettings = base.preset.generationSettings.copy(maxContextTokens = 16, maxOutputTokens = 65_535),
+            prompts = base.preset.prompts.map {
+                if (it.identifier == "main") it.copy(content = "{{maxContextTokens}}/{{maxPromptTokens}}/{{maxResponseTokens}}") else it
+            },
+        )
+        for (outputLimit in listOf(null, 128_000, 32_000)) {
+            val input = base.copy(preset = preset, modelId = "custom-model", modelOutputTokens = outputLimit)
+            val plan = (compiler.compile(input) as CompilationResult.Success).plan
+            val expectedOutput = if (outputLimit == 32_000) 32_000 else 65_535
+            assertEquals(expectedOutput, plan.maxOutputTokens)
+            assertTrue(plan.messages.any { it.content.startsWith("16/0/$expectedOutput") })
+            assertEquals(outputLimit == 32_000, plan.diagnostics.any { it.code == "MODEL_OUTPUT_LIMIT_CLAMPED" })
+            assertEquals(16, plan.generationSettings.maxContextTokens)
+            assertEquals(65_535, preset.generationSettings.maxOutputTokens)
+        }
+    }
+
+    @Test
+    fun `unknown context stays undeclared in macros and preset data`() {
         val original = baseInput()
         val result = compiler.compile(original.copy(
             modelId = "custom-model",
@@ -366,13 +395,11 @@ class PromptCompilerTest {
             ),
         )) as CompilationResult.Success
         assertTrue(result.plan.messages.any { it.content.startsWith("context=[] prompt=[]") })
-        assertEquals(null, result.plan.declaredContextTokens)
-        assertEquals(null, result.plan.tokenAccounting?.contextLimit)
-        assertTrue(result.plan.trace.any { it.stage == "world-book-budget" && it.decision.contains("budget=undeclared") })
+        assertEquals(null, result.plan.generationSettings.maxContextTokens)
     }
 
     @Test
-    fun `first included message macro is resolved after context trimming stabilizes`() {
+    fun `first included message macro sees the original history despite a small context`() {
         val character = CharacterAsset(id = "card", name = "Ash").snapshot()
         val history = listOf(
             ConversationMessage("m0", MessageRole.ASSISTANT, "a".repeat(40), "Ash"),
@@ -402,8 +429,8 @@ class PromptCompilerTest {
             ),
         ) as CompilationResult.Success
 
-        assertEquals("first=3", result.plan.messages.first().content)
-        assertTrue(result.plan.trace.any { it.stage == "chat-range" && it.decision == "firstIncludedMessageId=3" })
+        assertEquals("first=0", result.plan.messages.first().content)
+        assertEquals(history.map { it.content }, result.plan.messages.filter { it.origin.stage == "chat-history" }.map { it.content })
     }
 
     @Test
@@ -791,7 +818,7 @@ class PromptCompilerTest {
         assertTrue(projection.displayReasoning.isEmpty())
         assertEquals(hidden.contentSha256, plan.presetContentSha256)
         assertEquals(plan.maxOutputTokens, plan.generationSettings.maxOutputTokens)
-        assertEquals(plan.declaredContextTokens, plan.generationSettings.maxContextTokens)
+        assertEquals(hidden.generationSettings.maxContextTokens, plan.generationSettings.maxContextTokens)
     }
 
     private fun baseInput(): NormalGenerationInput {

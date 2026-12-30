@@ -8,8 +8,10 @@ import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.modelgateway.ToolCallStream
 import io.github.zvensmoluya.modelgateway.ToolReplay
+import io.github.zvensmoluya.modelgateway.eventTypeOrError
 import io.github.zvensmoluya.modelgateway.long
 import io.github.zvensmoluya.modelgateway.obj
+import io.github.zvensmoluya.modelgateway.providerErrorMessage
 import io.github.zvensmoluya.modelgateway.putInteractionChoice
 import io.github.zvensmoluya.modelgateway.putToolOptions
 import io.github.zvensmoluya.modelgateway.string
@@ -82,7 +84,11 @@ sealed interface GeminiInteractionsEvent {
     data class StepFinished(val index: Int?, override val raw: JsonObject) : GeminiInteractionsEvent
     data class StatusUpdated(val status: String?, override val raw: JsonObject) : GeminiInteractionsEvent
     data class Usage(val usage: GeminiInteractionsUsage, override val raw: JsonObject) : GeminiInteractionsEvent
-    data class Finished(val status: String?, val interactionId: String?, override val raw: JsonObject) : GeminiInteractionsEvent
+    data class Finished(val status: String?, val interactionId: String?, override val raw: JsonObject) : GeminiInteractionsEvent {
+        val reason: String? get() = raw.obj("interaction")?.let { interaction ->
+            interaction.obj("incomplete_details")?.string("reason") ?: interaction.string("finish_reason")
+        } ?: status
+    }
     data class Failed(val message: String?, override val raw: JsonObject) : GeminiInteractionsEvent
     data class Unknown(override val raw: JsonObject) : GeminiInteractionsEvent
 }
@@ -272,7 +278,7 @@ private fun parse(data: String, sseEvent: String?, calls: ToolCallStream<GeminiI
                 signature = step.string("signature"), open = open)
         }
     }
-    val type = raw.string("event_type") ?: sseEvent
+    val type = raw.string("event_type") ?: sseEvent ?: raw.eventTypeOrError()
     if (type == "step.start") readStep(raw.obj("step"), index, open = true)
     return when (type) {
         "interaction.created" -> listOf(
@@ -341,7 +347,8 @@ private fun parse(data: String, sseEvent: String?, calls: ToolCallStream<GeminiI
         }
         "interaction.failed", "error" -> {
             calls.abort()
-            listOf(GeminiInteractionsEvent.Failed(raw.obj("error")?.string("message"), raw))
+            val message = raw.obj("interaction")?.providerErrorMessage() ?: raw.providerErrorMessage()
+            listOf(GeminiInteractionsEvent.Failed(message, raw))
         }
         else -> listOf(GeminiInteractionsEvent.Unknown(raw))
     }

@@ -183,7 +183,7 @@ class RoomConversationRepositoryTest {
                 tools = listOf(PresetToolDefinition("write", "output", buildJsonObject { put("type", "object") })),
                 toolChoice = "write",
                 sentStructure = listOf(ContextPassage("声明", "write")),
-                maxOutputTokens = 42, declaredContextTokens = null, assistantPrefill = "", presetId = "p", presetName = "Sample",
+                maxOutputTokens = 42, assistantPrefill = "", presetId = "p", presetName = "Sample",
                 diagnostics = listOf(CompilationDiagnostic(DiagnosticSeverity.WARNING, "TEST", "sample warning")),
                 trace = listOf(CompilationTraceEntry("test", emptyList(), "included")),
                 contextNotes = listOf(ContextPassage("世界书 · 集市", "本轮未触发")),
@@ -225,7 +225,7 @@ class RoomConversationRepositoryTest {
         val legacy = original.copy(draft = "draft", draftSeq = 7, turns = original.turns.map { turn ->
             turn.copy(variants = turn.variants.map { it.copy(message = it.message.copy(
                 sourceText = "original source", content = "canonical", reasoning = listOf(ReasoningBlock("thought", "signature"))
-            ), generationPlan = GenerationPlan(messages = emptyList(), maxOutputTokens = 42, declaredContextTokens = null, assistantPrefill = "", presetId = "p", presetName = "Sample", diagnostics = emptyList(), trace = emptyList())) })
+            ), generationPlan = GenerationPlan(messages = emptyList(), maxOutputTokens = 42, assistantPrefill = "", presetId = "p", presetName = "Sample", diagnostics = emptyList(), trace = emptyList())) })
         })
         val root = folder.newFolder()
         val file = File(root, "tavern/conversations/sample.json").also { it.parentFile!!.mkdirs() }
@@ -409,7 +409,7 @@ class RoomConversationRepositoryTest {
         val args = buildJsonObject { put("sides", 6) }
         val result = PlayerDiceTool.roll(args, kotlin.random.Random(1))
         val call = NativeToolCallRecord("gen", "call", PlayerDiceTool.definition.name, args, result, followUpStarted = true)
-        val plan = GenerationPlan(emptyList(), 512, 4096, "", "test", "test",
+        val plan = GenerationPlan(emptyList(), 512, "", "test", "test",
             diagnostics = emptyList(), trace = emptyList(), nativeToolCall = call, nativeToolsEnabled = true)
         val id = ConversationRepository(root, compiler).use { repo ->
             val initial = create(repo)

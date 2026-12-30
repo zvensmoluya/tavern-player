@@ -1,10 +1,6 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
 import io.github.zvensmoluya.modelgateway.*
-import io.github.zvensmoluya.modelgateway.anthropic.toJson
-import io.github.zvensmoluya.modelgateway.chat.toJson
-import io.github.zvensmoluya.modelgateway.responses.toJson
-import io.github.zvensmoluya.modelgateway.gemini.toJson
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicMessage
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicMessagesEvent
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicMessagesRequest
@@ -13,6 +9,7 @@ import io.github.zvensmoluya.modelgateway.anthropic.AnthropicRole
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicThinking
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicThinkingType
 import io.github.zvensmoluya.modelgateway.anthropic.AnthropicUsage
+import io.github.zvensmoluya.modelgateway.anthropic.mergeAnthropicUsage
 import io.github.zvensmoluya.modelgateway.chat.ChatCompletionsEvent
 import io.github.zvensmoluya.modelgateway.chat.ChatCompletionsRequest
 import io.github.zvensmoluya.modelgateway.chat.ChatCompletionsUsage
@@ -37,7 +34,6 @@ import io.github.zvensmoluya.modelgateway.responses.ResponsesUsage
 import io.github.zvensmoluya.tavernplayer.connections.ConnectionRepository
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
 import io.github.zvensmoluya.tavernplayer.content.*
-import java.net.URI
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.*
@@ -80,12 +76,6 @@ data class PresetControlOmission(
     val reason: String,
 )
 
-data class ProviderTokenValidation(
-    val inputTokens: Int,
-    val quality: TokenCountQuality,
-    val counter: String,
-)
-
 sealed interface GenerationEvent {
     data class RequestPrepared(val preview: ProviderRequestPreview) : GenerationEvent
     data class TextDelta(val text: String, val replace: Boolean = false) : GenerationEvent
@@ -103,9 +93,6 @@ sealed interface GenerationEvent {
 }
 
 interface ConversationGenerator {
-    suspend fun validateTokens(connection: StoredConnection, plan: GenerationPlan): ProviderTokenValidation? =
-        plan.tokenAccounting?.let { ProviderTokenValidation(it.inputTokens, it.quality, it.tokenizer) }
-
     fun stream(connection: StoredConnection, plan: GenerationPlan): Flow<GenerationEvent>
 }
 
@@ -113,43 +100,6 @@ class ModelGatewayConversationGenerator(
     private val gateway: ModelGateway,
     private val repository: ConnectionRepository,
 ) : ConversationGenerator {
-    override suspend fun validateTokens(
-        connection: StoredConnection,
-        plan: GenerationPlan,
-    ): ProviderTokenValidation? {
-        repository.ensureReady(connection)
-        val prepared = GenerationRequestMapper.map(connection, plan)
-        val host = runCatching { URI(connection.streamEndpoint.replace("{model}", "model")).host.orEmpty() }
-            .getOrDefault("")
-        return when {
-            prepared is PreparedGenerationRequest.Anthropic && host.equals("api.anthropic.com", ignoreCase = true) -> {
-                val count = repository.withRoute(connection) { target ->
-                    gateway.anthropicMessages.countTokens(target, prepared.request)
-                }
-                ProviderTokenValidation(count.inputTokens.toIntSafeCount(), TokenCountQuality.EXACT, "anthropic-count-tokens")
-            }
-            prepared is PreparedGenerationRequest.GenerateContent &&
-                host.equals("generativelanguage.googleapis.com", ignoreCase = true) -> {
-                val count = repository.withRoute(connection) { target ->
-                    gateway.geminiGenerateContent.countTokens(target, prepared.request)
-                }
-                ProviderTokenValidation(count.totalTokens.toIntSafeCount(), TokenCountQuality.EXACT, "gemini-countTokens")
-            }
-            (prepared is PreparedGenerationRequest.Responses || prepared is PreparedGenerationRequest.Chat) &&
-                prepared.preview.structuredMessages.isEmpty() && prepared.preview.tools.isEmpty() &&
-                // The compiler's estimate predates panel text insertion. Count the mapped payload below.
-                !FloorInterceptor.insertedText(plan) &&
-                host.equals("api.openai.com", ignoreCase = true) -> plan.tokenAccounting?.let {
-                ProviderTokenValidation(it.inputTokens, it.quality, it.tokenizer)
-            }
-            else -> ProviderTokenValidation(
-                inputTokens = prepared.conservativeInputTokens(),
-                quality = TokenCountQuality.ESTIMATED,
-                counter = "provider-request-utf8-upper-bound",
-            )
-        }
-    }
-
     override fun stream(connection: StoredConnection, plan: GenerationPlan): Flow<GenerationEvent> = flow {
         repository.ensureReady(connection)
         val prepared = GenerationRequestMapper.map(connection, plan)
@@ -205,6 +155,7 @@ class ModelGatewayConversationGenerator(
 
             is PreparedGenerationRequest.Anthropic -> {
                 var reasoningOpen = false
+                var usage: AnthropicUsage? = null
                 gateway.anthropicMessages.stream(target, prepared.request).collect { event ->
                     when (event) {
                         is AnthropicMessagesEvent.ToolCalls -> emit(GenerationEvent.ToolCalls(event.calls))
@@ -219,7 +170,12 @@ class ModelGatewayConversationGenerator(
                         is AnthropicMessagesEvent.SignatureDelta -> emit(
                             GenerationEvent.ReasoningSignature(event.signature),
                         )
-                        is AnthropicMessagesEvent.Usage -> emit(GenerationEvent.Usage(event.usage.toGenerationUsage()))
+                        is AnthropicMessagesEvent.Usage -> {
+                            // message_start and message_delta can report disjoint input/output counts.
+                            val combined = mergeAnthropicUsage(usage, event.usage)
+                            usage = combined
+                            emit(GenerationEvent.Usage(combined.toGenerationUsage()))
+                        }
                         is AnthropicMessagesEvent.Finished -> {
                             if (reasoningOpen) emit(GenerationEvent.ReasoningFinished)
                             emit(GenerationEvent.Finished(event.reason))
@@ -251,7 +207,7 @@ class ModelGatewayConversationGenerator(
                         is GeminiInteractionsEvent.ThoughtDelta -> emit(GenerationEvent.ReasoningDelta(event.text))
                         is GeminiInteractionsEvent.Signature -> emit(GenerationEvent.ReasoningSignature(event.signature))
                         is GeminiInteractionsEvent.Usage -> emit(GenerationEvent.Usage(event.usage.toGenerationUsage()))
-                        is GeminiInteractionsEvent.Finished -> emit(GenerationEvent.Finished(event.status))
+                        is GeminiInteractionsEvent.Finished -> emit(GenerationEvent.Finished(event.reason))
                         is GeminiInteractionsEvent.Failed -> throw GatewayException.Protocol(
                             event.message ?: "Gemini Interactions generation failed",
                         )
@@ -297,8 +253,6 @@ class ModelGatewayConversationGenerator(
     }
 }
 
-private fun Long.toIntSafeCount(): Int = coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
-
 internal sealed interface PreparedGenerationRequest {
     val preview: ProviderRequestPreview
 
@@ -328,63 +282,9 @@ internal sealed interface PreparedGenerationRequest {
     ) : PreparedGenerationRequest
 }
 
-internal fun PreparedGenerationRequest.conservativeInputTokens(): Int {
-    if (preview.tools.isNotEmpty() || preview.structuredMessages.isNotEmpty()) {
-        // Include protocol envelopes and escaped JSON arguments, not just visible text.
-        val body = when (this) {
-            is PreparedGenerationRequest.Responses -> request.toJson()
-            is PreparedGenerationRequest.Chat -> request.toJson()
-            is PreparedGenerationRequest.Anthropic -> request.toJson()
-            is PreparedGenerationRequest.Interactions -> request.toJson()
-            is PreparedGenerationRequest.GenerateContent -> request.toJson()
-        }
-        return body.toString().toByteArray(Charsets.UTF_8).size + CONSERVATIVE_REQUEST_OVERHEAD
-    }
-    val payloads = when (this) {
-        is PreparedGenerationRequest.Responses -> buildList {
-            request.instructions?.let(::add)
-            request.input.forEach { addAll(listOf(it.role.wire, it.text)) }
-        }
-        is PreparedGenerationRequest.Chat -> request.messages.flatMap { listOf(it.role.wire, it.content) }
-        is PreparedGenerationRequest.Anthropic -> buildList {
-            request.system?.let(::add)
-            request.messages.forEach { message ->
-                add(message.role.wire)
-                add(message.text)
-            }
-        }
-        is PreparedGenerationRequest.Interactions -> buildList {
-            request.systemInstruction?.let(::add)
-            request.input.forEach { step ->
-                when (step) {
-                    is GeminiInteractionInputStep.UserInput -> add(step.text)
-                    is GeminiInteractionInputStep.ModelOutput -> add(step.text)
-                    is GeminiInteractionInputStep.Thought -> {
-                        add(step.signature)
-                        step.summary?.let(::add)
-                    }
-                }
-            }
-        }
-        is PreparedGenerationRequest.GenerateContent -> buildList {
-            request.systemInstruction?.let(::add)
-            request.contents.forEach { content ->
-                add(content.role.wire)
-                add(content.text)
-                content.thoughtSignature?.let(::add)
-            }
-        }
-    }
-    return payloads.sumOf { value ->
-        value.toByteArray(Charsets.UTF_8).size.toLong() + CONSERVATIVE_FIELD_OVERHEAD
-    }
-        .plus(CONSERVATIVE_REQUEST_OVERHEAD)
-        .coerceAtMost(Int.MAX_VALUE.toLong())
-        .toInt()
+internal fun GenerationPlan.outputLimitFor(protocol: ModelProtocol): Int? = maxOutputTokens.takeIf {
+    protocol == ModelProtocol.ANTHROPIC_MESSAGES || generationSettings.isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)
 }
-
-private const val CONSERVATIVE_FIELD_OVERHEAD = 4
-private const val CONSERVATIVE_REQUEST_OVERHEAD = 16
 
 internal object GenerationRequestMapper {
     fun map(connection: StoredConnection, plan: GenerationPlan): PreparedGenerationRequest {
@@ -492,9 +392,7 @@ internal object GenerationRequestMapper {
                 model = connection.selectedModel,
                 input = messages,
                 instructions = instructions,
-                maxOutputTokens = plan.maxOutputTokens.takeIf {
-                    settings.isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)
-                },
+                maxOutputTokens = plan.outputLimitFor(connection.protocol),
                 previousResponseId = null,
                 reasoning = reasoning,
                 text = text,
@@ -577,9 +475,7 @@ internal object GenerationRequestMapper {
                 }),
                 model = connection.selectedModel,
                 messages = messages,
-                maxCompletionTokens = plan.maxOutputTokens.takeIf {
-                    settings.isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)
-                },
+                maxCompletionTokens = plan.outputLimitFor(connection.protocol),
                 reasoningEffort = reasoning,
                 verbosity = verbosity,
                 temperature = temperature,
@@ -670,7 +566,7 @@ internal object GenerationRequestMapper {
                         if (plan.nativeToolsEnabled && plan.messages.lastOrNull()?.toolReplay?.any {
                                 (it as? JsonObject)?.get("type")?.jsonPrimitive?.content in setOf("thinking", "redacted_thinking")
                             } == true) {
-                            throw GatewayException.Configuration("工具调用后剩余回复预算不足以继续 Claude 扩展思考")
+                            throw GatewayException.Configuration("工具调用后剩余回复额度不足以继续 Claude 扩展思考")
                         }
                         report.omitted("reasoning_effort", "回复上限不足以容纳 Anthropic 最小 thinking budget")
                     } else {
@@ -717,7 +613,7 @@ internal object GenerationRequestMapper {
         if (!settings.isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)) {
             report.omitted(
                 "output_limit",
-                "Preset 已关闭回复上限；Anthropic Messages 要求 max_tokens，已使用播放器安全预算",
+                "预设已关闭回复上限，Anthropic Messages 要求提供 max_tokens，已使用本轮回复上限",
             )
         }
         val choice = if (thinking != null && plan.toolChoice != null && plan.toolChoice !in listOf("auto", "none")) {
@@ -747,7 +643,6 @@ internal object GenerationRequestMapper {
                 system,
                 mapped.map { it.role.wire to it.text },
                 prefillApplied = prefill != null,
-                requestOutputLimit = plan.maxOutputTokens,
                 toolChoice = choice,
                 reasoning = report.reasoning(
                     "thinking.type" to thinking?.type?.wire,
@@ -840,9 +735,7 @@ internal object GenerationRequestMapper {
                 model = connection.selectedModel,
                 input = steps,
                 systemInstruction = system,
-                maxOutputTokens = plan.maxOutputTokens.takeIf {
-                    settings.isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)
-                },
+                maxOutputTokens = plan.outputLimitFor(connection.protocol),
                 seed = seed,
                 thinkingLevel = thinkingLevel,
                 previousInteractionId = null,
@@ -953,9 +846,7 @@ internal object GenerationRequestMapper {
                 model = connection.selectedModel,
                 contents = contents,
                 systemInstruction = system,
-                maxOutputTokens = plan.maxOutputTokens.takeIf {
-                    settings.isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)
-                },
+                maxOutputTokens = plan.outputLimitFor(connection.protocol),
                 temperature = temperature,
                 topP = topP,
                 topK = topK,
@@ -979,9 +870,7 @@ internal object GenerationRequestMapper {
                 messages = contents.map {
                     ProviderPreviewMessage(it.role.wire, it.text, it.thoughtSignature != null)
                 },
-                maxOutputTokens = plan.maxOutputTokens.takeIf {
-                    settings.isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)
-                },
+                maxOutputTokens = plan.outputLimitFor(connection.protocol),
                 store = false,
                 usesHostedState = false,
                 assistantPrefillApplied = false,
@@ -999,9 +888,6 @@ internal object GenerationRequestMapper {
         reasoning: ReasoningRequest,
         prefillApplied: Boolean = false,
         toolChoice: String? = plan.toolChoice,
-        requestOutputLimit: Int? = plan.maxOutputTokens.takeIf {
-            plan.generationSettings.isEnabled(PresetGenerationParameter.OUTPUT_LIMIT)
-        },
         report: PresetMappingReport,
     ) = ProviderRequestPreview(
         protocol = connection.protocol,
@@ -1012,7 +898,7 @@ internal object GenerationRequestMapper {
         model = connection.selectedModel,
         systemInstruction = system,
         messages = messages.map { (role, content) -> ProviderPreviewMessage(role, content) },
-        maxOutputTokens = requestOutputLimit,
+        maxOutputTokens = plan.outputLimitFor(connection.protocol),
         store = false,
         usesHostedState = false,
         assistantPrefillApplied = prefillApplied,

@@ -15,7 +15,7 @@ class QuickJsSPresetPostScriptTest {
         assertEquals("hello", rows.jsonArray[0].jsonObject["content"]!!.jsonPrimitive.content)
     }
 
-    @Test fun repeatedBudgetProbesReuseOnlyIdenticalInputs() {
+    @Test fun repeatedPassesReuseOnlyIdenticalInputs() {
         val script = QuickJsSPresetPostScript("str => str + Math.random()")
         val first = script.evaluate(JsonPrimitive("first"))
         assertNotNull(first)

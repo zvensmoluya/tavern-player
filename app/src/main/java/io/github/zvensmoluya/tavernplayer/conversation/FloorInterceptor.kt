@@ -38,7 +38,6 @@ internal class FloorInterceptor private constructor(
         fun containsUserMarker(text: String) = userMarker.containsMatchIn(text)
 
         fun applied(plan: GenerationPlan) = plan.replyTextFunction == WRITE
-        fun insertedText(plan: GenerationPlan) = plan.trace.lastOrNull()?.stage == TEXT_STAGE
     }
 
     fun matches(program: BrowserScriptSource?) = program?.id == source.id && program.sha256 == source.sha256

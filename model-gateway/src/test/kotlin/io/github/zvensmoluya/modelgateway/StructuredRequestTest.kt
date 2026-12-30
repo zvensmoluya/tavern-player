@@ -4,9 +4,7 @@ import io.github.zvensmoluya.modelgateway.anthropic.*
 import io.github.zvensmoluya.modelgateway.chat.*
 import io.github.zvensmoluya.modelgateway.gemini.*
 import io.github.zvensmoluya.modelgateway.responses.*
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
-import mockwebserver3.MockResponse
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -42,7 +40,7 @@ class StructuredRequestTest {
         assertEquals(JsonPrimitive("roll"), response.getValue("tool_choice").jsonObject["name"])
     }
 
-    @Test fun anthropicUsesOrderedBlocksAndCountsTheSameHistory() = runBlocking {
+    @Test fun anthropicUsesOrderedBlocks() {
         val data = structure.copy(reasoning = "think", signature = "sig",
             results = listOf(structure.results.single().copy(isError = true)))
         val request = AnthropicMessagesRequest("model", listOf(AnthropicMessage(AnthropicRole.ASSISTANT, "try", data)),
@@ -56,18 +54,9 @@ class StructuredRequestTest {
         assertEquals(JsonPrimitive(true), result["is_error"])
         assertEquals(JsonPrimitive("c1"), result["tool_use_id"])
         assertEquals(JsonPrimitive("any"), wire.getValue("tool_choice").jsonObject["type"])
-        HttpsTestServer().use { test ->
-            test.server.enqueue(MockResponse(body = """{"input_tokens":42}"""))
-            val target = test.target(ModelProtocol.ANTHROPIC_MESSAGES, "/v1/messages", AuthScheme.X_API_KEY)
-            test.gateway().anthropicMessages.countTokens(target, request)
-            val count = Json.parseToJsonElement(test.server.takeRequest().body!!.utf8()).jsonObject
-            assertEquals(wire["messages"], count["messages"])
-            assertEquals(wire["tools"], count["tools"])
-            assertFalse("stream" in count)
-        }
     }
 
-    @Test fun generateContentKeepsCallSignaturesAndNativeResultsInCounting() = runBlocking {
+    @Test fun generateContentKeepsCallSignaturesAndNativeResults() {
         val data = structure.copy(calls = listOf(structure.calls.single().copy(signature = "tool-sig")))
         val request = GeminiGenerateContentRequest("model",
             listOf(GeminiContent(GeminiContentRole.MODEL, "", structure = data)), tools = tools, toolChoice = "roll")
@@ -79,17 +68,6 @@ class StructuredRequestTest {
         val result = turns[1].jsonObject.getValue("parts").jsonArray.single().jsonObject.getValue("functionResponse").jsonObject
         assertEquals(JsonPrimitive("four"), result.getValue("response").jsonObject["output"])
         assertEquals(JsonPrimitive("c1"), result["id"])
-        HttpsTestServer().use { test ->
-            test.server.enqueue(MockResponse(body = """{"totalTokens":42}"""))
-            val target = test.target(ModelProtocol.GEMINI_GENERATE_CONTENT, "/v1beta/models/{model}:streamGenerateContent?alt=sse",
-                AuthScheme.X_GOOG_API_KEY)
-            test.gateway().geminiGenerateContent.countTokens(target, request)
-            val count = Json.parseToJsonElement(test.server.takeRequest().body!!.utf8()).jsonObject
-                .getValue("generateContentRequest").jsonObject
-            assertEquals(wire["contents"], count["contents"])
-            assertEquals(wire["tools"], count["tools"])
-            assertEquals(JsonPrimitive("models/model"), count["model"])
-        }
     }
 
     @Test fun interactionsSerializesNativeFunctionStepsAndConstrainedChoice() {

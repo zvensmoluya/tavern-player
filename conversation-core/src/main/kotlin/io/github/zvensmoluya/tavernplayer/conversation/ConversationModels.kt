@@ -130,7 +130,7 @@ data class WorldBookActivationOverrides(
 @Serializable
 data class ConversationWorldBookState(
     val activation: WorldBookActivationOverrides = WorldBookActivationOverrides(),
-    /** 「必定生效」的书：其中已启用的条目按常开处理，并跳过概率。启停、分组、预算、顺序与位置照常。 */
+    /** 「必定生效」的书：其中已启用的条目按常开处理，并跳过概率。启停、分组、顺序与位置照常。 */
     val forcedBooks: Set<String> = emptySet(),
     /** 被改写过正文的条目 id → 改写前的原文，用于标明"已改过"并提供恢复。 */
     val editedContent: Map<String, String> = emptyMap(),
@@ -219,7 +219,6 @@ data class NormalGenerationInput(
     val modelId: String = "",
     val modelContextTokens: Int? = null,
     val modelOutputTokens: Int? = null,
-    val maxInputTokens: Int? = null,
     val firstIncludedMessageId: Int? = null,
     val firstDisplayedMessageId: Int? = 0,
     val lastSwipeId: Int = 1,
@@ -256,7 +255,7 @@ data class PreparedMessage(
     val authorName: String? = null,
     val reasoning: List<ReasoningBlock> = emptyList(),
     val adapterId: String? = null,
-    /** 玩家要求始终注入的内容不能在最终上下文预算中被裁掉。 */
+    /** 必选内容需要保留正文，不能与结构化消息绑定冲突。 */
     val required: Boolean = false,
     val sources: List<ContextSource> = emptyList(),
     /** An indivisible call/result pair, either a static example or a single live continuation. */
@@ -286,34 +285,19 @@ data class CompilationTraceEntry(
 )
 
 @Serializable
-enum class TokenCountQuality { EXACT, ESTIMATED }
-
-@Serializable
-data class TokenAccountingReport(
-    val inputTokens: Int,
-    val contextLimit: Int? = null,
-    val reservedOutputTokens: Int,
-    val quality: TokenCountQuality,
-    val tokenizer: String,
-)
-
-@Serializable
 data class GenerationPlan(
     val messages: List<PreparedMessage>,
     val maxOutputTokens: Int,
-    val declaredContextTokens: Int?,
     val assistantPrefill: String,
     val presetId: String,
     val presetName: String,
     val presetContentSha256: String = "",
     val generationSettings: PresetGenerationSettings = PresetGenerationSettings(
-        maxContextTokens = declaredContextTokens,
         maxOutputTokens = maxOutputTokens,
     ),
     val diagnostics: List<CompilationDiagnostic>,
     val trace: List<CompilationTraceEntry>,
     val runtimeState: ConversationRuntimeState = ConversationRuntimeState(),
-    val tokenAccounting: TokenAccountingReport? = null,
     val activatedWorldBookEntries: List<String> = emptyList(),
     /** 基于最终请求正文核对的内容；null 表示旧记录没有这项证据。 */
     val worldBookInjections: Map<String, Map<String, WorldBookInjectionStatus>>? = null,
@@ -353,7 +337,6 @@ data class NativeToolCallRecord(
     val result: JsonElement,
     val followUpStarted: Boolean = false,
     val followUpConfirmed: Boolean = false,
-    val followUpInputTokens: Int? = null,
     val followUpMaxOutputTokens: Int? = null,
     val displayName: String = "",
     val formattedMessage: String = "",
@@ -384,7 +367,7 @@ sealed interface TextExpansionResult {
 enum class PersistedMessageStatus { COMPLETE, STREAMING, PARTIAL, INTERRUPTED, CANCELLED, ERROR }
 
 @Serializable
-enum class ReplyIssue { OUTPUT_LIMIT, FILTERED, EARLY_END, MISSING_END, TIMEOUT, DISCONNECTED, SIZE_LIMIT, PROTOCOL, PROCESSING }
+enum class ReplyIssue { CONTEXT_LIMIT, OUTPUT_LIMIT, FILTERED, EARLY_END, MISSING_END, TIMEOUT, DISCONNECTED, SIZE_LIMIT, PROTOCOL, PROCESSING }
 
 @Serializable
 data class MessageVariant(

@@ -98,15 +98,15 @@ class ConversationWorldBookControllerTest {
         assertTrue(compiled.plan.contextNotes.contains(ContextPassage("世界书 · 未开放区域", "已停用")))
     }
 
-    @Test fun `trimming a depth group keeps preset and character instructions with or without forced lore`() {
-        val optional = entry.copy(content = "Optional detail.", position = WorldBookPosition.AT_DEPTH, depth = 0)
-        val forced = optional.copy(id = "fixed", content = "Required detail.", comment = "固定设定")
+    @Test fun `depth groups retain every source and reflect explicit entry switches`() {
+        val automatic = entry.copy(content = "Automatic detail.", position = WorldBookPosition.AT_DEPTH, depth = 0)
+        val forced = automatic.copy(id = "fixed", content = "Required detail.", comment = "固定设定")
         val tone = PromptDefinition("tone", role = ContentRole.SYSTEM, name = "语气", content = "Use short sentences.",
             injectionPosition = InjectionPosition.ABSOLUTE, injectionDepth = 0, injectionOrder = 100)
         for (squash in listOf(false, true)) for (includeForced in listOf(false, true)) {
             val source = if (includeForced) ConversationWorldBookController.setMode(
-                record(listOf(optional, forced)), "book", forced.id, WorldBookEntryMode.FORCED
-            ) else record(listOf(optional))
+                record(listOf(automatic, forced)), "book", forced.id, WorldBookEntryMode.FORCED
+            ) else record(listOf(automatic))
             val base = input(source)
             val characterNote = CharacterDepthPrompt("Stay in character.", depth = 0, order = 100)
             val preset = base.preset.copy(
@@ -114,34 +114,30 @@ class ConversationWorldBookControllerTest {
                 promptOrder = base.preset.promptOrder + PromptOrderEntry("tone") + PromptOrderEntry("tail"),
                 controlSettings = base.preset.controlSettings.copy(squashSystemMessages = squash),
             )
-            val request = base.copy(character = base.character.copy(depthPrompt = characterNote), preset = preset)
+            val request = base.copy(character = base.character.copy(depthPrompt = characterNote), preset = preset, modelContextTokens = 1)
             val compiler = PromptCompiler()
             fun compile(input: NormalGenerationInput) = (compiler.compile(input) as CompilationResult.Success).plan
             val full = compile(request)
             val group = full.messages.single { tone.content in it.content }
             assertTrue(group.content.startsWith("${tone.content}\n${characterNote.content}\n"))
-            assertTrue(optional.content in group.content)
+            assertTrue(automatic.content in group.content)
             assertEquals(squash, group.content.endsWith("\n\nEnd rule."))
-            val withoutOptional = compile(request.copy(worldBookState =
-                ConversationWorldBookController.setMode(source, "book", optional.id, WorldBookEntryMode.DISABLED).worldBookState))
-            val limit = requireNotNull(withoutOptional.tokenAccounting).inputTokens
-            val clipped = compile(request.copy(maxInputTokens = limit))
-            assertEquals(withoutOptional.messages, clipped.messages)
-            assertEquals(limit, clipped.tokenAccounting?.inputTokens)
-            assertEquals(listOf(optional.id), clipped.trace.single { it.stage == "context-budget" }.sourceIds)
-            assertTrue(clipped.contextNotes.contains(ContextPassage("世界书 · 中性设定", "超出上下文预算")))
-            assertEquals(WorldBookInjectionStatus.NOT_INCLUDED, clipped.worldBookInjections?.get("book")?.get(optional.id))
-            val kept = clipped.messages.single { tone.content in it.content }
+            assertEquals(WorldBookInjectionStatus.INCLUDED, full.worldBookInjections?.get("book")?.get(automatic.id))
+            assertEquals(group.content, group.contextPassages().joinToString("") { it.text })
+            assertTrue(group.contextPassages().any { "中性设定" in it.title && automatic.content in it.text })
+            val disabled = compile(request.copy(worldBookState =
+                ConversationWorldBookController.setMode(source, "book", automatic.id, WorldBookEntryMode.DISABLED).worldBookState))
+            assertFalse(disabled.messages.any { automatic.content in it.content })
+            assertEquals(WorldBookInjectionStatus.NOT_INCLUDED, disabled.worldBookInjections?.get("book")?.get(automatic.id))
+            val kept = disabled.messages.single { tone.content in it.content }
             assertEquals(kept.content, kept.contextPassages().joinToString("") { it.text })
             assertTrue(kept.contextPassages().any { it.title == "预设 · 语气" && tone.content in it.text })
             assertTrue(kept.contextPassages().any { it.title == "角色卡 · 深度提示" && characterNote.content in it.text })
             if (includeForced) {
                 assertTrue(kept.required)
                 assertEquals(1, Regex.fromLiteral(forced.content).findAll(kept.content).count())
-                assertEquals(WorldBookInjectionStatus.INCLUDED, clipped.worldBookInjections?.get("book")?.get(forced.id))
+                assertEquals(WorldBookInjectionStatus.INCLUDED, disabled.worldBookInjections?.get("book")?.get(forced.id))
             }
-            val failure = compiler.compile(request.copy(maxInputTokens = limit - 1)) as CompilationResult.Failure
-            assertTrue(failure.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" })
         }
     }
 
@@ -168,14 +164,13 @@ class ConversationWorldBookControllerTest {
         assertTrue(restored.worldBookState.playerOverrides.isEmpty())
     }
 
-    @Test fun `forced entry bypasses disabled author defaults timers probability groups and world budget`() {
+    @Test fun `forced entry bypasses disabled author defaults timers probability and groups`() {
         val forcedEntry = entry.copy(enabled = false, constant = false, keys = listOf("never"), delay = 999,
             delayUntilRecursion = true, probability = 0, useProbability = true, group = "choice")
         val rival = entry.copy(id = "rival", content = "AUTOMATIC RIVAL", group = "choice", groupOverride = true)
-        val source = record(listOf(forcedEntry, rival)).let { it.copy(
-            character = it.character.copy(worldBooks = it.character.worldBooks.map { book -> book.copy(tokenBudget = 0) }),
+        val source = record(listOf(forcedEntry, rival)).copy(
             worldBookState = ConversationWorldBookState(activation = WorldBookActivationOverrides(books = mapOf("book" to false))),
-        ) }
+        )
         val changed = ConversationWorldBookController.setMode(source, "book", "entry", WorldBookEntryMode.FORCED)
         val compilation = PromptCompiler().compile(input(changed).copy(runtimeState = ConversationRuntimeState(
             worldBookEntries = mapOf("book:entry" to WorldBookEntryRuntimeState(cooldownRemaining = 100))))) as CompilationResult.Success
@@ -207,22 +202,26 @@ class ConversationWorldBookControllerTest {
         }
     }
 
-    @Test fun `required text is protected through system squash and provider reclipping`() {
-        val forced = ConversationWorldBookController.setMode(record(listOf(entry.copy(content = "large content ".repeat(400)))), "book", "entry", WorldBookEntryMode.FORCED)
+    @Test fun `long forced text is retained exactly once through system squash`() {
+        val content = "large content ".repeat(400).trimEnd()
+        val forced = ConversationWorldBookController.setMode(record(listOf(entry.copy(content = content))), "book", "entry", WorldBookEntryMode.FORCED)
         val base = input(forced)
         listOf(false, true).forEach { squash ->
-            val result = PromptCompiler().compile(base.copy(maxInputTokens = 40, preset = base.preset.copy(
-                controlSettings = base.preset.controlSettings.copy(squashSystemMessages = squash)))) as CompilationResult.Failure
-            assertTrue(result.diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" && "始终注入" in it.message })
+            val result = PromptCompiler().compile(base.copy(modelContextTokens = 40, preset = base.preset.copy(
+                controlSettings = base.preset.controlSettings.copy(squashSystemMessages = squash)))) as CompilationResult.Success
+            val merged = result.plan.messages.single { content in it.content }
+            assertTrue(merged.required)
+            assertEquals(merged.content.indexOf(content), merged.content.lastIndexOf(content))
+            assertEquals(WorldBookInjectionStatus.INCLUDED, result.plan.worldBookInjections?.get("book")?.get("entry"))
         }
     }
 
-    @Test fun `empty forced content is an explicit failure and ordinary clipped entries are not reported injected`() {
+    @Test fun `empty forced content is an explicit failure and empty automatic entries are not reported injected`() {
         val empty = ConversationWorldBookController.setMode(ConversationWorldBookController.setContent(record(), "book", "entry", ""),
             "book", "entry", WorldBookEntryMode.FORCED)
         val failure = PromptCompiler().compile(input(empty)) as CompilationResult.Failure
         assertTrue(failure.diagnostics.any { it.code == "FORCED_WORLD_BOOK_EMPTY" })
-        val source = record().let { it.copy(character = it.character.copy(worldBooks = it.character.worldBooks.map { book -> book.copy(tokenBudget = 0) })) }
+        val source = record(listOf(entry.copy(content = "")))
         assertEquals(WorldBookInjectionStatus.NOT_INCLUDED, plan(source).worldBookInjections?.get("book")?.get("entry"))
     }
 

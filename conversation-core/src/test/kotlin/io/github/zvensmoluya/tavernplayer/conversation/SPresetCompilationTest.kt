@@ -2,6 +2,8 @@ package io.github.zvensmoluya.tavernplayer.conversation
 
 import io.github.zvensmoluya.tavernplayer.content.PresetImportResult
 import io.github.zvensmoluya.tavernplayer.content.PresetImporter
+import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
+import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -58,17 +60,14 @@ class SPresetCompilationTest {
         assertTrue(disabled.stopStrings.isEmpty())
     }
 
-    @Test fun `budget accounts for projected wire text and only commits the final affix expansion`() {
+    @Test fun `full history reaches affix expansion and each macro is committed once`() {
         val input = input("""
             "ChatSquash":{"enabled":true, "parse_clewd":false,
-              "char_prefix":"large prefix ", "user_prefix":"{{incvar::visits}}>"}
+              "char_prefix":"A>", "user_prefix":"{{incvar::visits}}>"}
         """)
-        val result = plan(input.copy(maxInputTokens = 15))
-        assertEquals("1>read", result.messages.single().content)
+        val result = plan(input.copy(modelContextTokens = 15))
+        assertEquals("A>hello1>read", result.messages.single().content)
         assertEquals("1", result.runtimeState.localVariables["visits"]?.text)
-        assertEquals(13, result.tokenAccounting?.inputTokens)
-        assertTrue(result.trace.any { it.stage == "context-budget" && "m1" in it.sourceIds })
-        assertTrue(compiler.compile(input.copy(maxInputTokens = 12)) is CompilationResult.Failure)
         assertTrue(input.runtimeState.localVariables.isEmpty())
     }
 
@@ -113,12 +112,47 @@ class SPresetCompilationTest {
         assertEquals(TURN_GUIDANCE_STAGE, result.messages.last().origin.stage)
     }
 
-    @Test fun `affix macros resolve the first surviving history message after trimming`() {
+    @Test fun `affix macros resolve the first included history message independently of context size`() {
         val input = input("""
             "ChatSquash":{"enabled":true, "parse_clewd":false,
-              "char_prefix":"large prefix ", "user_prefix":"{{firstIncludedMessageId}}>"}
+              "char_prefix":"A>", "user_prefix":"{{firstIncludedMessageId}}>"}
         """)
-        assertEquals("1>read", plan(input.copy(maxInputTokens = 15)).messages.single().content)
+        assertEquals("A>hello0>read", plan(input.copy(modelContextTokens = 15)).messages.single().content)
+    }
+
+    @Test fun `final script sees resolved macros and all messages once and can select its own history`() {
+        val input = input("""
+            "FinalRequestProcessing":{"enabled":true,"script":"x => x"}
+        """, "first={{firstIncludedMessageId}}").copy(modelContextTokens = 1, modelOutputTokens = 500)
+        var calls = 0
+        val result = plan(input.copy(spresetFinalRequest = SPresetFinalRequest { draft ->
+            calls++
+            assertEquals(listOf("first=0", "hello", "read"), draft.messages.map { it.content })
+            assertEquals(500, draft.outputLimit)
+            draft.copy(messages = draft.messages.filterNot { "m1" in it.origin.sourceIds }, outputLimit = 250)
+        }))
+        assertEquals(1, calls)
+        assertEquals(listOf("first=0", "read"), result.messages.map { it.content })
+        assertEquals(250, result.maxOutputTokens)
+        assertEquals(listOf("hello", "read"), input.history.map { it.content })
+    }
+
+    @Test fun `a script merging lore into new text loses attribution without proving the lore was dropped`() {
+        val base = input("""
+            "FinalRequestProcessing":{"enabled":true,"script":"x => x"}
+        """)
+        val entry = WorldBookEntryDefinition("setting", content = "secret harbour", constant = true)
+        val card = base.character.copy(worldBooks = listOf(WorldBookDefinition("book", entries = listOf(entry))))
+        fun transformed(content: String): GenerationPlan =
+            plan(base.copy(character = card, spresetFinalRequest = SPresetFinalRequest { draft ->
+                val rows = Json.parseToJsonElement("""[{"role":"user","content":"$content"}]""")
+                draft.copy(messages = SPresetMessages.decode(rows, draft.messages, "spreset-final-request"))
+            }))
+        val merged = transformed("setting: secret harbour; read")
+        assertEquals(WorldBookInjectionStatus.UNCONFIRMED, merged.worldBookInjections?.get("book")?.get(entry.id))
+        assertTrue(merged.contextNotes.any { "无法确认" in it.text })
+        assertEquals(WorldBookInjectionStatus.NOT_INCLUDED,
+            transformed("read").worldBookInjections?.get("book")?.get(entry.id))
     }
 
     @Test fun `rewrite remains intact across chat squash and final request processing or aborts`() {

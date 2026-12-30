@@ -140,7 +140,6 @@ class GenerationRequestMapperTest {
             assertEquals(JsonPrimitive(false), body["parallel_tool_calls"])
             assertEquals(JsonPrimitive(true), body["stream"])
             assertEquals(JsonPrimitive(512), body["max_output_tokens"])
-            assertTrue(mapped.conservativeInputTokens() > original.conservativeInputTokens())
         }
     }
 
@@ -528,7 +527,6 @@ class GenerationRequestMapperTest {
             message(MessageRole.USER, "user two"),
         ),
         maxOutputTokens = 512,
-        declaredContextTokens = 8_192,
         assistantPrefill = prefill,
         presetId = "preset",
         presetName = "Preset",

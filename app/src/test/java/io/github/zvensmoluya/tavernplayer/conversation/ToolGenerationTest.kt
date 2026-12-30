@@ -6,6 +6,7 @@ import io.github.zvensmoluya.modelgateway.GeneratedToolCall
 import io.github.zvensmoluya.modelgateway.ModelProtocol
 import io.github.zvensmoluya.tavernplayer.connections.ModelCache
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
+import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetToolDefinition
 import io.github.zvensmoluya.tavernplayer.content.SPresetScriptSettings
 import kotlinx.coroutines.Dispatchers
@@ -25,9 +26,9 @@ class ToolGenerationTest {
     )
     private val plan = GenerationPlan(
         messages = listOf(PreparedMessage(MessageRole.USER, "roll", PromptOrigin("prompt", emptyList()))),
-        maxOutputTokens = 512, declaredContextTokens = 4096, presetId = "p", presetName = "p", assistantPrefill = "",
+        maxOutputTokens = 512, presetId = "p", presetName = "p", assistantPrefill = "",
         diagnostics = emptyList(), trace = emptyList(), tools = listOf(PlayerDiceTool.definition), toolChoice = "auto",
-        nativeToolsEnabled = true, tokenAccounting = TokenAccountingReport(100, 4096, 512, TokenCountQuality.ESTIMATED, "test"),
+        nativeToolsEnabled = true,
     )
     private val roll = GeneratedToolCall("roll-1", PlayerDiceTool.definition.name, """{"sides":12}""")
     private val calls = GenerationEvent.ToolCalls(listOf(roll))
@@ -41,14 +42,11 @@ class ToolGenerationTest {
     private val lookupEvent = GenerationEvent.ToolCalls(listOf(lookupCall))
 
     private inner class Generator(
-        val first: List<GenerationEvent>, val failure: Exception? = null, val inputs: Int? = 200, val reply: String = "rain",
+        val first: List<GenerationEvent>, val failure: Exception? = null, val reply: String = "rain",
         val followUp: List<GenerationEvent>? = null,
     ) : ConversationGenerator {
         val requests = mutableListOf<GenerationPlan>()
         val records = mutableListOf<NativeToolCallRecord>()
-        override suspend fun validateTokens(connection: StoredConnection, plan: GenerationPlan) =
-            inputs?.let { ProviderTokenValidation(it, TokenCountQuality.EXACT, "test") }
-
         override fun stream(connection: StoredConnection, plan: GenerationPlan) = flow {
             requests += plan
             if (requests.size == 1) {
@@ -207,14 +205,16 @@ class ToolGenerationTest {
         assertEquals(2, generator.requests.size)
     }
 
-    @Test fun resultAndFirstResponseCountAgainstFollowUpBudgets() = runTest {
-        val generator = Generator(listOf(lookupEvent, finish), inputs = null)
-        val error = runCatching { generator.reply(boundPlan) { _, _ ->
-            BoundToolOutput(JsonPrimitive("雨".repeat(1500)))
-        }.toList() }.exceptionOrNull()
-        assertTrue(error is GatewayException.Protocol)
-        assertEquals(1, generator.requests.size)
-        assertFalse(generator.records.single().followUpStarted)
+    @Test fun longReplayAndToolResultWithoutUsageAreSentWithTheOriginalReplyLimit() = runTest {
+        val previous = "风".repeat(1500)
+        val result = JsonPrimitive("雨".repeat(1500))
+        val generator = Generator(listOf(GenerationEvent.TextDelta(previous), lookupEvent, finish))
+        generator.reply(boundPlan) { _, _ -> BoundToolOutput(result) }.toList()
+        assertEquals(2, generator.requests.size)
+        val next = generator.requests.last()
+        assertEquals(plan.maxOutputTokens, next.maxOutputTokens)
+        assertEquals(previous, next.messages.last().content)
+        assertEquals(result, next.messages.last().injection!!.toolResults.single().content)
     }
 
     @Test fun invalidBatchesAndFailedStreamsNeverExecute() = runTest {
@@ -236,7 +236,8 @@ class ToolGenerationTest {
     }
 
     @Test fun continuationSharesOutputSessionAndUsesTheRawFirstResponseForReplay() = runTest {
-        val generator = Generator(listOf(GenerationEvent.TextDelta("wind"), calls, finish), inputs = 4000)
+        val generator = Generator(listOf(GenerationEvent.TextDelta("wind"),
+            GenerationEvent.Usage(GenerationUsage(inputTokens = 4000, totalTokens = 4416)), calls, finish))
         val events = generator.reply().preprocessSPresetOutput(SPresetScriptSettings(
             enabled = true, script = """({chunk,final}) => final ? "!" : chunk.toUpperCase()""",
         )).toList()
@@ -249,9 +250,20 @@ class ToolGenerationTest {
         assertEquals(1, generator.records.map { it.result }.distinct().size)
     }
 
-    @Test fun insufficientOutputOrContextDoesNotIssueFollowUp() = runTest {
+    @Test fun disabledReplyLimitStaysDisabledOnContinuation() = runTest {
+        val disabled = plan.copy(generationSettings = plan.generationSettings.withEnabled(PresetGenerationParameter.OUTPUT_LIMIT, false))
+        val generator = Generator(listOf(GenerationEvent.Usage(GenerationUsage(outputTokens = 600)), calls, finish))
+        generator.reply(disabled).toList()
+        assertEquals(2, generator.requests.size)
+        assertNull(generator.records.last().followUpMaxOutputTokens)
+        val next = generator.requests.last()
+        assertNull(GenerationRequestMapper.map(connection, next).preview.maxOutputTokens)
+        assertEquals(plan.maxOutputTokens, next.outputLimitFor(ModelProtocol.ANTHROPIC_MESSAGES))
+    }
+
+    @Test fun exhaustedReplyLimitDoesNotIssueFollowUp() = runTest {
         for (generator in listOf(
-            Generator(listOf(calls, finish), inputs = 4096),
+            Generator(listOf(GenerationEvent.Usage(GenerationUsage(inputTokens = 4096, totalTokens = 4608)), calls, finish)),
             Generator(listOf(GenerationEvent.Usage(GenerationUsage(outputTokens = 512)), calls, finish)),
         )) {
             assertTrue(runCatching { generator.reply().toList() }.exceptionOrNull() is GatewayException.Protocol)

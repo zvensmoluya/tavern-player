@@ -90,7 +90,7 @@ class SPresetPostScriptTest {
         }
     }
 
-    @Test fun disabledSquashStillProjectsTheArrayAndRecountsTheBudget() {
+    @Test fun disabledSquashStillProjectsTheFullArrayOnce() {
         val source = """
             {"extensions":{"SPreset":{"ChatSquash":{"squashed_post_script_enable":true,"squashed_post_script":"x=>x"}}},
              "new_chat_prompt":"","prompts":[{"identifier":"chatHistory","marker":true}],
@@ -102,16 +102,16 @@ class SPresetPostScriptTest {
             character = CharacterAsset("card", "A").snapshot(), persona = Persona("player", "U"),
             history = listOf(ConversationMessage("a", MessageRole.ASSISTANT, "a", "A"),
                 ConversationMessage("u", MessageRole.USER, "b", "U")),
-            preset = preset, maxInputTokens = 17,
+            preset = preset, modelContextTokens = 17,
             spresetPostScript = SPresetPostScript { value ->
                 seen += value.jsonArray.size
                 JsonArray(value.jsonArray.map { JsonObject(it.jsonObject + ("content" to JsonPrimitive("edited"))) })
             },
         )
         val plan = (PromptCompiler().compile(generation) as CompilationResult.Success).plan
-        assertEquals(listOf(2, 1), seen)
-        assertEquals("edited", plan.messages.single().content)
-        assertEquals(13, plan.tokenAccounting?.inputTokens)
+        assertEquals(listOf(2), seen)
+        assertEquals(listOf(MessageRole.ASSISTANT, MessageRole.USER), plan.messages.map { it.role })
+        assertEquals(listOf("edited", "edited"), plan.messages.map { it.content })
         assertEquals("b", generation.history.last().content)
     }
 }

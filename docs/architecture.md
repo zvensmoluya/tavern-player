@@ -13,8 +13,8 @@ app ───────────────> model-gateway
 ```
 
 - `content-core` 是纯 Kotlin 内容层，负责 Character Card 与 ST OpenAI Preset 的检测、解码、规范化模型、完整来源保留、导出和兼容性诊断。
-- `conversation-core` 是纯 Kotlin 对话运行层，负责 Macro、Regex、World Book、Prompt、token accounting 和一次生成事务。
-- `model-gateway` 是协议边界，负责协议原生请求、最终 token 验证和流式响应。
+- `conversation-core` 是纯 Kotlin 对话运行层，负责 Macro、Regex、World Book、Prompt和一次生成事务。
+- `model-gateway` 是协议边界，负责协议原生请求、流式响应与服务用量。
 - `app` 负责 Android 文件访问、私有仓库、Compose 界面、生命周期和流式持久化。
 
 模块边界刻意把“不可信角色卡内容”与网络、文件系统和 Android UI 隔开。纯 Kotlin 内容层不自行联网或运行浏览器；作者页面/后台脚本由 app 层隔离 WebView 执行，MVU/EJS 由 QuickJS 宿主执行。
@@ -77,7 +77,7 @@ Preset 编辑与仓库行为：
 
 在详情或批量调整页删除时，`planRemoval` 在后台从当前草稿生成确认清单和修改结果。确认时核对原草稿，保留最近一次删除前的草稿供撤销。结构 marker、已知结构标识符、SPreset 配置和 ID 冲突的正则受保护。按 ID 移除提示词定义、各排序表引用、旧式提示字段、对应工具绑定及结构化示范的调用与结果。移除正则时同步清理已知的绑定副本和分组索引，避免重新导入后从旧格式恢复。保留未知扩展，不尝试改写手写宏与脚本。保存后仍使用原有恢复基线。
 
-Prompt 文本与兼容字段、Preset 名称 / 控制格式 / 结构 marker、模型请求参数分别位于独立次级页面。请求参数可逐项开启或关闭；关闭时保留本地值，但从兼容 Provider 请求和 ST 导出中移除。切换 Provider 不反向修改 Preset，Provider 协议必填值由播放器的安全预算补齐并进入诊断。
+Prompt 文本与兼容字段、Preset 名称 / 控制格式 / 结构 marker、模型请求参数分别位于独立次级页面。请求参数可逐项开启或关闭；关闭时保留本地值，但从兼容 Provider 请求和 ST 导出中移除。切换 Provider 不反向修改 Preset，协议必填的回复上限由本轮有效输出参数补齐并进入诊断。
 
 ### SPreset 预设增强
 
@@ -88,27 +88,27 @@ Player 从预设快照读取配置，导入时不执行脚本，无需安装社�
 | `extensions.SPreset` | 使用当前对象。字段缺失时才读取 `SPresetSettings` 提示词正文中的 JSON。该提示词和 `regexes-bindings` 是配置，不发送给模型。导入时把 `role=model` 归为 assistant。 |
 | 预设正则 | 非空 `extensions.regex_scripts` 优先，缺少此字段时兼容顶层 `regex_scripts`。原生列表为空时取 `RegexBinding.regexes` 或旧 `regexes-bindings`，补入 `prompt_order[1].xiaobai_ext.regexBindings.scripts` 中未出现的 ID。导出使用原生列表，删除全部规则时一并清空旧副本。旧库加载时保护从非空原生列表主动删空的记录。 |
 | `MacroNest` | 对提示词按闭合顺序从内向外求值。内层返回值直接作为外层参数，结果中的花括号按字面量保留。沿用 Player 支持的宏、32 层和 1 MiB 限额。 |
-| `spreset_condition_enabled` | 在主生成、重新生成、使用预设的网页辅助生成开始时，分别以 `normal`、`regenerate`、`quiet` 求值 `spreset_condition_script`。布尔值只覆盖本轮 order 开关，原有触发类型仍生效。EJS 补算、上下文和 Provider 重裁剪复用该决定。 |
+| `spreset_condition_enabled` | 在主生成、重新生成、使用预设的网页辅助生成开始时，分别以 `normal`、`regenerate`、`quiet` 求值 `spreset_condition_script`。布尔值只覆盖本轮 order 开关，原有触发类型仍生效。EJS 补算复用该决定。 |
 | `ChatSquash` | 支持全消息或仅历史、按标签启用和移除标签、角色映射、连续同角色前后缀、字面量或正则分隔、重分段和常用 Clewd 空白指令及内联替换。沿用 JVM 正则语义，不能保证覆盖全部 JS 正则。 |
 | `squashed_post_script_enable` | 开启合并时，每段合并正文在 Clewd 处理后、重分段前交给同步函数。关闭合并时，函数可原地修改或返回消息数组。条件标签未命中时跳过合并和脚本。失败时保留脚本之前的值并记录诊断。 |
 | `FinalRequestProcessing` | 同步或异步函数可修改 `request` 并返回 undefined，也可返回替代对象。可读 `provider`、`model`、`source`、`stream`、`preview`。失败、尝试切换连接或返回不支持的字段时，以 `SPRESET_FINAL_REQUEST_FAILED` 中止发送。 |
 | `ForcedPostProcessing` | 先给请求填入 `custom_prompt_post_processing`，最终请求脚本可以覆盖它。脚本后再执行相邻同角色合并（merge）、转换中间 system（semi）、补首轮 user（strict）、合成 user（single）或不处理（空值）。claude 按合并处理，带 `_tools` 的模式只支持纯文本部分。 |
 | `OutputPreprocessing` | 主正文增量经脚本后进入预览、保存与后续正文处理。每次生成独立维护闭包、state 和 hold，结束时调用一次 final。出错时以模型原文替换已处理前缀，后续正文直通。推理、签名、用量和独立状态事件不经过脚本。 |
-| `MessageInjections` | 条目按 identifier 绑定推理、签名、函数调用与结果。允许空正文。应用条目条件后按消息顺序核对调用和结果，整组参与预算与裁剪。历史和请求脚本能看到示范调用与结果，不能拆开或改写这组消息。 |
+| `MessageInjections` | 条目按 identifier 绑定推理、签名、函数调用与结果。允许空正文。应用条目条件后按消息顺序核对调用和结果，按整组提交。历史和请求脚本能看到示范调用与结果，不能拆开或改写这组消息。 |
 | `OutputPreprocessing.consumeToolCalls` | 与输出处理同时启用时允许顶层或最终请求脚本中的 `tools`、`tool_choice`。五种协议的流式响应在正常结束后汇总调用，按序将参数提取或经自定义 `toolCallFormatter` 格式化后交给同一正文处理会话。 |
 | `enable_stop_string` | 合并和停止开关均开启时，纯文本或 JSON 字符串列表按原序去重。即使本轮未命中合并标签也生效。Chat Completions 取前 4 个，Gemini GenerateContent 取前 5 个，Anthropic Messages 和 Gemini Interactions 传递列表。Responses 及匹配 o3、o4 的 Chat 模型省略。裁减和省略写入请求诊断。 |
 
 条目条件在独立 QuickJS 实例中执行，支持返回布尔值的同步或异步函数。只提供 `model`、`source`、`type`、当前 `entry`、`provider` 摘要以及 `chat` 中的 name、mes、is_user、is_system。来源按连接协议和已知服务判断，未知 OpenAI 兼容地址归入 custom。每条最多 250 ms、32 MiB 堆、1 MiB 栈，输入最多 2,097,152 个 UTF-16 代码单元，整批时间预算 2 s。没有宿主桥、网络、凭据或页面环境。异常、超时和非布尔结果只停用该条，诊断不回显异常正文。
 
-消息重组只改本次发送投影。保留本轮提示、强制世界书内容、状态消息、具名消息和推理签名的边界。合并使用有界执行器，超时、分段失败或结果为空时回退原消息并记录诊断。预算按重组后的正文核算，仍按原来源裁剪。前后缀宏只提交最终成功的那次变量和随机数进度。
+消息重组只改本次发送投影。保留本轮提示、强制世界书内容、状态消息、具名消息和推理签名的边界。合并使用有界执行器，超时、分段失败或结果为空时回退原消息并记录诊断。前后缀宏只提交最终成功的那次变量和随机数进度。
 
-最终请求使用酒馆适配前的字段。允许编辑文本消息、stop、消息整理模式和已开放的采样、推理强度、详略参数。max_tokens 只能在原预留范围内缩小，裁剪仍按原上限留足空间。模型、来源、流式开关、生成类型、用户名和角色名固定。脚本无权访问 HTTP 请求头、凭据或连接地址。适配器继续检查模型能力、参数范围并报告省略项。编排预算会按裁剪后的不同输入重新求值，最后一次有效结果直接交给适配器。
+最终请求使用酒馆适配前的字段。允许编辑文本消息、stop、消息整理模式和已开放的采样、推理强度、详略参数。脚本只能在本轮有效回复上限内调低 max_tokens。模型、来源、流式开关、生成类型、用户名和角色名固定。脚本无权访问 HTTP 请求头、凭据或连接地址。适配器继续检查模型能力、参数范围并报告省略项。历史范围宏稳定后执行请求脚本，结果直接交给适配器。
 
 这些脚本沿用上述 QuickJS 隔离和单次限额。历史和最终请求脚本每类每轮累计执行预算各 2 s。正文脚本仅处理 `main` 通道，接收 chunk、hold、buffer、raw、output、state、stream 和 final，返回增量字符串或带 output、hold、state 的对象。处理时间累计预算 10 s，等待模型不计时。使用预设的网页辅助生成沿用这条路径，裸请求不套用预设。
 
-条目工具绑定（`ToolBindings`）在导入时只解析数据。聊天「更多 → 预设工具」授权本对话中当前预设的绑定代码后，`QuickJsSPresetTools` 在本轮条目条件确定后、初次编排前创建专用 QuickJS 环境。按绑定顺序读取声明并保留 action 闭包，重新裁剪不重复注册。静态示范和最终请求脚本不能新增可执行工具。独立的 `tool-host.js` 复用酒馆助手的数据接口，`PresetToolHost` 在当前对话副本上应用变更，不加载网页、插件或远程脚本。
+条目工具绑定（`ToolBindings`）在导入时只解析数据。聊天「更多 → 预设工具」授权本对话中当前预设的绑定代码后，`QuickJsSPresetTools` 在本轮条目条件确定后、初次编排前创建专用 QuickJS 环境。按绑定顺序读取声明并保留 action 闭包。静态示范和最终请求脚本不能新增可执行工具。独立的 `tool-host.js` 复用酒馆助手的数据接口，`PresetToolHost` 在当前对话副本上应用变更，不加载网页、插件或远程脚本。
 
-原生掷骰由对话开关授权，默认关闭。主对话编排在预设最终请求脚本之后加入受限的 `player_roll_dice` 声明，计入裁剪预算。预设调用转正文优先。完整接收一次合法调用后，播放器保存点数并复用同一编排快照，将调用及结果追加给同一模型。续写禁用再次调用。两段流共用一个输出处理会话和候选，只在最终结束时提交回复与 MVU。详见[结构化消息与工具设计](reference/spreset-tools.md)。
+原生掷骰由对话开关授权，默认关闭。主对话编排在预设最终请求脚本之后加入受限的 `player_roll_dice` 声明。预设调用转正文优先。完整接收一次合法调用后，播放器保存点数并复用同一编排快照，将调用及结果追加给同一模型。续写禁用再次调用。两段流共用一个输出处理会话和候选，只在最终结束时提交回复与 MVU。详见[结构化消息与工具设计](reference/spreset-tools.md)。
 
 回归入口为各模块的 `*SPreset*Test`、`PresetRepositoryTest`、`RoomConversationRepositoryTest`、`GenerationRequestMapperTest` 和 `ProtocolClientsTest`。本地样本测试按 SHA-256 识别四份预设，缺少素材时跳过。功能开关、异常和实际请求字段由独立夹具覆盖。
 
@@ -120,28 +120,28 @@ Player 从预设快照读取配置，导入时不执行脚本，无需安装社�
 
 `WorldBookRepository` 异步读取独立原子 manifest，保存来源、不可变导入定义、启用状态和玩家覆盖，先落盘后发布；损坏文件不自动覆盖。书 ID 使用独立全局命名空间；同源重复导入复用已有项，不改变启用状态。复制藏书时，以当前内容建立新的恢复基线和 ID。
 
-角色详情支持保存整本附带书或单一条目。保存单条时按原始列表下标从解析定义及导出 JSON 中取出同一条目，以阅读器的条目标题命名，保留书级扫描和预算设置。同源复用规则同文件导入。「从书库添加」将条目正文、使用方式和原始模板哈希冻结为 `BorrowedWorldBook`，与来源书 ID 一起保存在会话的 `worldBookState`。副本使用独立的书和条目 ID，支持会话内调整和恢复到添加时的版本。
+角色详情支持保存整本附带书或单一条目。保存单条时按原始列表下标从解析定义及导出 JSON 中取出同一条目，以阅读器的条目标题命名，保留书级扫描设置和原始 token_budget 字段。同源复用规则同文件导入。「从书库添加」将条目正文、使用方式和原始模板哈希冻结为 `BorrowedWorldBook`，与来源书 ID 一起保存在会话的 `worldBookState`。副本使用独立的书和条目 ID，支持会话内调整和恢复到添加时的版本。
 
-生成开始捕获 `GlobalWorldBookSnapshot`，计入角色附带书、会话副本及启用的书库原书。对已有副本的来源 ID 跳过全局版本，移除副本后重新读取全局启用状态。Provider 重裁剪复用同一份捕获。全局条目继续使用现有 `WorldBookEngine` 和 required 注入保证；timed state 进入该会话的 runtime checkpoint。网页会话为原始 EJS 建立哈希引用，编辑模板后沿用来源变化的跳过／强制失败规则；原生模式不新增模板执行能力。全局库不暴露为作者脚本可写的共享状态。
+生成开始捕获 `GlobalWorldBookSnapshot`，计入角色附带书、会话副本及启用的书库原书。对已有副本的来源 ID 跳过全局版本，移除副本后重新读取全局启用状态。全局条目继续使用现有 `WorldBookEngine` 和 required 注入保证；timed state 进入该会话的 runtime checkpoint。网页会话为原始 EJS 建立哈希引用，编辑模板后沿用来源变化的跳过／强制失败规则；原生模式不新增模板执行能力。全局库不暴露为作者脚本可写的共享状态。
 
-共享总预算依次分配给角色附带书、按添加顺序排列的会话副本、按库内顺序排列的全局书。各书显式预算照常生效；分组和递归限于书内，注入按原位置及 order 合并。未新增跨书递归或 ST 可配置混排，也不按名称／正文去重。停用后不再参与；保存的计时检查点按既有引擎的代际规则处理。
+引擎依次检查角色附带书、按添加顺序排列的会话副本、按库内顺序排列的全局书。分组和递归限于书内，注入按原位置及 order 合并。未新增跨书递归或 ST 可配置混排，也不按名称／正文去重。停用后不再参与；保存的计时检查点按既有引擎的代际规则处理。
 
 复制藏书时保留来源结构和未知字段，合并正文与使用方式。角色、对话和书库共用阅读器。对话内按角色设定和扩展分页，扩展按书分组。书库管理入口位于「我的」。
 
 ## Conversation Runtime
 
-性能路径更新（2026-09-15）：`DefaultTokenAccounting` 显式提供各条 prepared message 的可加和成本与请求开销。Context 裁剪先扣除已删除消息的成本，结束前再做完整请求校验；自定义非加和计数器继续逐次完整校验。Character Regex 与世界书关键词复用有界 Pattern 缓存，以实际展开/兼容改写后的源码和 flags 为键，每次匹配仍创建独立 Matcher，宏事务与规则诊断不缓存。实现及测量边界见[性能改进记录](performance-improvements-20260915.md)。
+Character Regex 与世界书关键词复用有界 Pattern 缓存，以实际展开/兼容改写后的源码和 flags 为键，每次匹配仍创建独立 Matcher，宏事务与规则诊断不缓存。实现及测量边界见[性能改进记录](performance-improvements-20260915.md)。
 
 `GenerationPlanner` 是发送编排边界，当前由 `PromptCompiler` 实现。一次 generation transaction 依序处理：
 
 1. USER_INPUT storage Regex 与 Macro；
 2. prompt-side 历史投影；
-3. 从选中候选和聊天检查点生成 EJS 快照，处理初始变量、世界书条件与预处理、生成前钩子，再执行世界书扫描、分组、概率、正文 Macro、Regex、模板求值、预算与递归。
+3. 从选中候选和聊天检查点生成 EJS 快照，处理初始变量、世界书条件与预处理、生成前钩子，再执行世界书扫描、分组、概率、正文 Macro、Regex、模板求值与递归。
 4. examples、角色 / Preset overrides、模板、generation trigger、names behavior、system squash、depth prompt 和各 placement 注入；
-5. Player 固定的 Conversation State system projection、assistant prefill 与 context 预算 / 裁剪；
-6. Provider 最终计数与必要的重新裁剪。
+5. Player 固定的 Conversation State system projection、assistant prefill、消息合并和预设脚本处理。
+6. 映射为所选协议的请求并直接提交，接收服务报告的用量及结束原因。
 
-深度、顺序和角色相同的提示按原顺序合并，相邻系统消息也可按预设合并。编排期间保留每组移除可选世界书内容后的文字和来源。预算不足时先裁早期历史和示例，再处理世界书。混合消息原位保留预设、角色提示和强制注入项，重算分隔符、来源偏移和请求成本。若必选内容仍超限则停止发送。诊断只把实际移除的世界书条目标为超出预算。
+深度、顺序和角色相同的提示按原顺序合并，相邻系统消息也可按预设合并。合并时保留来源及正文偏移，供「上下文」核对本轮内容。
 
 Macro 采用固定 ST 1.18.0（commit `8172dcd0ee672d3cd9a5e5f7af134f91a45cd2b8`）行为基线的新 Macro Engine 子集。local variables 的变更、稳定随机数和 World Book timed state 都属于求值事务：编排预览不会重复提交；请求成功准备后才提交 prompt runtime，完整回复的 AI_OUTPUT 投影在结束时提交。
 
@@ -149,17 +149,18 @@ Regex 来源顺序为 Preset 后 Character。canonical storage、Provider prompt
 
 每次新建 Conversation、发送、重试或 regenerate 都先深拷贝当前 active Preset。该不可变快照贯穿编排、Provider 请求和流式 output projection；运行期间的全局切换不改变已开始事务，下一次生成立即使用新资产。Generation plan 与 MessageVariant 保存名称、内容指纹和参数诊断，不保存可供运行时反查的 Preset 引用；历史 display 使用当前 active Preset 重投影。
 
-World Book 的 sticky / cooldown 状态以 `bookId:entryId` 保存；delay 根据当前选中分支的消息数判断。自动模式保留角色字段扫描开关、分组、概率、递归、WORLD_INFO Regex 与预算行为，默认 scan depth 为 2、世界书预算为有效输入预算的 25%、递归关闭。历史修正与语义范围见[世界书阅读与编排修正](archive/world-book-reader-and-semantics-20260908.md)。
+World Book 的 sticky / cooldown 状态以 `bookId:entryId` 保存；delay 根据当前选中分支的消息数判断。自动模式保留角色字段扫描开关、分组、概率、递归、WORLD_INFO Regex，默认 scan depth 为 2，递归关闭。历史修正与语义范围见[世界书阅读与编排修正](archive/world-book-reader-and-semantics-20260908.md)。
 
-角色前后世界书的编排区分三种情况。
+角色设定的编排遵循以下规则。
 
 - `prompt_order` 有引用时使用其顺序和本轮开关。已有定义继续控制角色、深度和生成类型。仅有引用时按相对位置的系统消息处理。主动关闭、条件未通过或生成类型不匹配时，自动条目不参与该位置的注入。
-- 缺少引用时，仅为通过筛选且有正文的自动条目临时安排位置。前置和后置分别紧邻本轮相对排列的角色描述、性格和场景的首尾。缺少这些位置时放在示例或历史前，二者都没有时放在末尾。前置也可用现有后置位置作参照。此处保留 Player 的角色前后语义，区别于 ST 把缺失项追加到队尾的顺序。临时位置不执行未编排定义或其绑定，不进入编辑器、导出或存档的预设。技术详情记录 `world-info-fallback`，普通条目仍可裁剪。
-- 格式参照 [ST 1.18.0 的 formatWorldInfo](https://github.com/SillyTavern/SillyTavern/blob/8172dcd0ee672d3cd9a5e5f7af134f91a45cd2b8/public/scripts/openai.js#L780-L792)。`wi_format` 留空或全为空白时沿用处理后的世界书正文。非空格式缺少 `{0}` 时保留作者指定的格式输出，提示缺少占位符，并将格式输出与条目正文分开归因。模板主动输出空文本时记录原因。性格和场景的格式为空字符串时也沿用相应正文。
+- 缺少引用时，仅为通过筛选且有正文的自动条目临时安排位置。前置和后置分别紧邻本轮相对排列的角色描述、性格和场景的首尾。缺少这些位置时放在示例或历史前，二者都没有时放在末尾。前置也可用现有后置位置作参照。此处保留 Player 的角色前后语义，区别于 ST 把缺失项追加到队尾的顺序。临时位置不执行未编排定义或其绑定，不进入编辑器、导出或存档的预设。技术详情记录 `world-info-fallback`。
+- 角色描述、性格和场景也保留仅有顺序引用的开关。缺少顺序引用且有正文时，按默认的字段先后顺序在本轮补入，记录 `character-field-fallback`。若本轮使用的自定义提示中已有对应字段宏（含角色覆盖和 `{{original}}` 引用原文），不再自动补入该字段。玩家身份、示例和聊天历史仍遵循预设的显式编排。
+- 格式参照 [ST 1.18.0 的 formatWorldInfo](https://github.com/SillyTavern/SillyTavern/blob/8172dcd0ee672d3cd9a5e5f7af134f91a45cd2b8/public/scripts/openai.js#L780-L792)。`wi_format` 留空或全为空白时沿用处理后的世界书正文。非空格式缺少 `{0}` 时保留作者指定的格式输出，提示缺少占位符，并将格式输出与条目正文分开归因。模板主动输出空文本时记录原因。性格和场景的格式为空或全为空白时也沿用相应正文。
 
 `ConversationRecord.worldBookState.playerOverrides` 按书 id / 条目 id 保存玩家的 `mode` 和 `content`，与作者程序使用的 `activation`、`forcedBooks`、`editedContent` 分开。`ConversationWorldBookController` 只修改玩家覆盖，不改 `CharacterSnapshot` 或角色资产；恢复使用方式与恢复正文分别处理。读取展示和编排时合成覆盖，玩家明确选择的模式优先于作者启停，正文在 Native 原文选择后覆盖，避免原文范围失效或选文覆盖玩家文字。作者删除条目时回收对应玩家覆盖。旧作者书级 force 接口仍只绕过关键词和概率，不暴露为玩家“始终注入”。
 
-普通生成、重新生成及带预设的网页辅助生成显式传入会话世界书状态。玩家强制项在 `WorldBookEngine` 绕过自动条件及世界书预算，仍做正文 Macro / Regex / EJS 处理；空输出或失效模板不能满足强制要求。强制文字以本轮临时标记沿原位置编排，缺失的 marker / outlet 补到历史前；文字在最终编排时恢复为字面量。`PreparedMessage.required` 贯穿名字处理、system squash、上下文预算及 Provider 重裁剪，无法容纳时返回明确错误。`GenerationPlan.worldBookInjections` 对逐项实际处理文字和最终消息做核对，区分已注入、未注入与未确认，不把 `activatedWorldBookEntries` 作为最终注入证据。结果随消息候选持久化。
+普通生成、重新生成及带预设的网页辅助生成显式传入会话世界书状态。玩家强制项在 `WorldBookEngine` 绕过自动条件，仍做正文 Macro / Regex / EJS 处理；空输出或失效模板不能满足强制要求。强制文字以本轮临时标记沿原位置编排，缺失的 marker / outlet 补到历史前；文字在最终编排时恢复为字面量。`PreparedMessage.required` 贯穿名字处理、system squash 与脚本重组，必选条目展开为空时报告错误。`GenerationPlan.worldBookInjections` 对逐项实际处理文字和最终消息做核对，区分已注入、未注入与未确认，不把 `activatedWorldBookEntries` 作为最终注入证据。结果随消息候选持久化。
 
 角色描述、性格和场景的调整保存在 `worldBookState.characterSettingOverrides`，按角色字段标识索引。空字符串表示玩家清空正文，恢复原文会移除对应字段的覆盖。编排时先将覆盖应用到本轮的角色快照，供预设位置、宏和关键词扫描共同读取。
 
@@ -167,22 +168,17 @@ World Book 的 sticky / cooldown 状态以 `bookId:entryId` 保存；delay 根�
 
 ## Token 与 Provider
 
-导入期 Native 编译独立于普通聊天预算：不使用固定 context／16K output 兜底，也不以保守 token 估算阻止完整源码请求。连接的模型输出上限存在时直接使用；未知时省略协议可选的输出限制。Anthropic 的 `max_tokens` 必填，缺少模型声明时使用 65,536 回退值。真实上下文容量由 Provider 判定；本地来源、格式及运行资源校验仍然执行。
+导入期 Native 编译直接提交完整源码，单独处理回复长度。连接的模型输出上限存在时直接使用；未知时省略协议可选的输出限制。Anthropic 的 `max_tokens` 必填，缺少模型声明时使用 65,536 回退值。真实上下文容量由 Provider 判定；本地来源、格式及运行资源校验仍然执行。
 
-`TokenAccounting` 先进行本地内容选择：
+聊天、改写、玩伴、网页辅助生成与工具续写均直接提交编排结果。世界书原始 `token_budget`、`ignore_budget` 字段保留用于格式往返，不参与筛选。超长历史可能增加输入费用。Player 不按估算删除历史、示例或设定，也不单独请求计数端点。服务拒绝或提前结束时，明确的上下文超限与回复达到输出上限分别提示。脚本资源限制、协议校验、授权和响应大小限制保留。
 
-- 已映射的 OpenAI 模型使用 JTokkit 的 r50k / p50k / cl100k / o200k 编码与消息 framing；
-- 未知或自定义 endpoint 使用带消息开销的保守 UTF-8 估算；
-- 当前模型的用户覆盖和模型目录提供明确声明的上限，并不代表已经过 Provider 实测验证：存在时会约束 Preset 声明的 context / output 预算；
+- 预设及当前模型声明的 context 取已知值中的较小者，供 `maxContext`、`maxPrompt` 读取。未声明时返回空值。`maxResponse` 反映本轮输出上限，`maxPrompt` 仍返回扣除该值后的非负余量。宏返回值不用于拦截请求。
+- 单次回复上限取预设和已声明模型输出上限的较小者，不受 context 数值影响。预设脚本可继续缩小该参数。协议允许时遵守预设关闭输出上限的选择。用量只记录服务实际报告的字段。
 - 连接存储在原有 JSON 结构中增加可选的 `commonModels`，按添加顺序保存模型 ID。旧连接读取时自动纳入 `selectedModel`。一次切换同时更新该连接的 `selectedModel` 和全局 `recentConnectionId`，聊天与管理页共用同一选择。移出常用保留按模型 ID 设置的服务商和 token 上限。请求开始时捕获连接，生成状态沿用该次请求的模型目录名，缺失时用模型 ID。
-- 模型连接与目录未声明上限时，context / output 直接采用 Preset 声明并标记为未验证，不再按模型名称猜测能力；Preset 也没有声明 context 时不设置本地上下文上限，由 Provider 判定请求是否超限。output 受明确的本轮 context 约束；未知 context 不产生额外约束。此规则同时用于普通聊天和原生动作辅助生成。
-- context 未声明时，`maxContext` / `maxPrompt` 宏返回空值；世界书不套用依赖 context 的百分比预算，但仍遵守世界书显式 token budget。Token 计数继续记录，未知容量不触发本地裁剪。
-
-最终协议请求构造后，Anthropic 与 Gemini 使用官方 count-tokens endpoint 验证；OpenAI 已映射模型使用本地精确计数；其余请求保持 `ESTIMATED`。超过已声明的上下文预算时最多按同一优先级重新裁剪三次；容量未知时只记录计数并提交原请求。
 
 `ModelGateway` 保留五个协议原生客户端：OpenAI Responses、OpenAI Chat Completions、Anthropic Messages、Gemini Interactions 和 Gemini GenerateContent。不同协议拥有各自的强类型请求与流式事件，不通过伪通用 OpenAI 请求模型抹平差异，也不依赖 Provider hosted state。
 
-app mapper 先拔除 Preset 中已关闭的 generation settings，再在 adapter 边界做能力映射：Responses 使用 output / temperature / top-p / reasoning / verbosity；Chat Completions 另含 penalties、seed 和 name；Anthropic 映射 sampler、manual / adaptive thinking 与可用 prefill；Gemini Interactions 只映射 output、seed 和 thinking level；GenerateContent 映射 sampler、seed、penalties 与 thinking config。Anthropic 的 `max_tokens` 是协议必填，Preset 关闭 output limit 时使用播放器已经预留的安全预算并记录诊断。OpenAI-compatible 协议可以原生表达的显式 reasoning / verbosity 会乐观转发，不再依赖模型名称白名单；“已应用”表示已经编码进请求，最终是否接受由 Provider 响应确认。Responses 遇到 Player 固定状态回写契约时，把当前 Conversation State 投影与该契约编码为顶层 `instructions`，其他卡片 / World Book / Preset system 消息保留时序并降为 `developer`，确保不可信内容不能改写 Player-owned 当前事实或放宽执行协议。协议本身无法表达或明确需要模型特定形态的参数仍会省略并进入 `ProviderRequestPreview` 和流式诊断。所有请求强制流式、单候选和无 hosted continuation state。
+app mapper 先拔除 Preset 中已关闭的 generation settings，再在 adapter 边界做能力映射：Responses 使用 output / temperature / top-p / reasoning / verbosity；Chat Completions 另含 penalties、seed 和 name；Anthropic 映射 sampler、manual / adaptive thinking 与可用 prefill；Gemini Interactions 只映射 output、seed 和 thinking level；GenerateContent 映射 sampler、seed、penalties 与 thinking config。Anthropic 的 `max_tokens` 是协议必填，Preset 关闭 output limit 时使用本轮有效回复上限并记录诊断。OpenAI-compatible 协议可以原生表达的显式 reasoning / verbosity 会乐观转发，不再依赖模型名称白名单；“已应用”表示已经编码进请求，最终是否接受由 Provider 响应确认。Responses 遇到 Player 固定状态回写契约时，把当前 Conversation State 投影与该契约编码为顶层 `instructions`，其他卡片 / World Book / Preset system 消息保留时序并降为 `developer`，确保不可信内容不能改写 Player-owned 当前事实或放宽执行协议。协议本身无法表达或明确需要模型特定形态的参数仍会省略并进入 `ProviderRequestPreview` 和流式诊断。所有请求强制流式、单候选和无 hosted continuation state。
 
 ## Android 仓库与界面
 
@@ -238,7 +234,7 @@ Responses 连接（含 OpenRouter）在详情页提供「直接输出」和「�
 | 封装输出 | `TOOL` | 保留消息与顺序，指定模型调用一次 `submit_response`，用字符串参数 `content` 提交完整回复。 |
 | 封装输出（含上下文） | `READ_WRITE` | 将有序消息放进一对已配好的 `read_context` 调用及结果，再指定同一个输出工具。播放器的对话状态和回写契约留在顶层指令中。 |
 
-封装输出在预设处理后、最终预算检查前组装。每次重裁剪后重新组装并核对开销。若本轮已有掷骰等工具、预设面板工具输出、预设输出处理、结构化示范或回复预填充，保持原请求，并在「上下文 → 技术详情」记录 `REPLY_OUTPUT_SKIPPED` 和原因。只插入文本的面板可以与封装输出一起使用。
+封装输出在预设处理后、协议映射前组装。若本轮已有掷骰等工具、预设面板工具输出、预设输出处理、结构化示范或回复预填充，保持原请求，并在「上下文 → 技术详情」记录 `REPLY_OUTPUT_SKIPPED` 和原因。只插入文本的面板可以与封装输出一起使用。
 
 封装输出是实验功能，不需要网页脚本。读取结果由播放器直接随请求提供，输出函数只承载文字，不执行本机操作或触发续写。服务端提供可识别的工具参数增量时，聊天逐段显示正文，正常结束后核对完整结果。仅返回整包时要等到结束。中断时保留已解码文字，后续历史仍使用普通正文。封装会增加输入开销，不提高模型输出上限。服务端拒绝指定工具时，可切回直接输出重试。
 
@@ -250,15 +246,15 @@ DeepSeek 官方 Responses 端点开启思考时校验历史工具调用的推理
 
 ### 连接管理
 
-OpenRouter 快捷连接只需填写普通 API Key。「保存并获取模型」从官方 `/api/v1/models/user` 读取当前账户目录，展示支持文本输出的模型及已声明的上下文和每百万 token 的输入、输出参考价。模型目录的 `context_length` 和 `top_provider.max_completion_tokens` 接入现有预算规则。选定模型后，测试和聊天使用官方 `/api/v1/responses` 及既有协议映射。用量页按需读取 `/api/v1/key`，显示此 Key 的本月用量和限额余量，账户余额入口打开 OpenRouter 官网。
+OpenRouter 快捷连接只需填写普通 API Key。「保存并获取模型」从官方 `/api/v1/models/user` 读取当前账户目录，展示支持文本输出的模型及已声明的上下文和每百万 token 的输入、输出参考价。模型目录的 `context_length` 和 `top_provider.max_completion_tokens` 分别供预设宏及输出参数使用。选定模型后，测试和聊天使用官方 `/api/v1/responses` 及既有协议映射。用量页按需读取 `/api/v1/key`，显示此 Key 的本月用量和限额余量，账户余额入口打开 OpenRouter 官网。
 
-OpenRouter 连接详情的「服务商」按当前模型获取官方端点目录，以 tag 的服务商前缀分组。单端点直接选用，多端点展开后显示服务档位、地区或变体，以及目录提供的每百万 token 报价。服务商达到八家时提供搜索。手动选择后，对应模型的 Responses 请求使用目录返回的完整端点 tag 设置单项 `provider.only` 和 `allow_fallbacks: false`。选择按连接和模型 ID 保存。「未指定」使用账户设置。预算优先采用手动上限，其次采用所选端点声明的上限，最后使用模型目录。
+OpenRouter 连接详情的「服务商」按当前模型获取官方端点目录，以 tag 的服务商前缀分组。单端点直接选用，多端点展开后显示服务档位、地区或变体，以及目录提供的每百万 token 报价。服务商达到八家时提供搜索。手动选择后，对应模型的 Responses 请求使用目录返回的完整端点 tag 设置单项 `provider.only` 和 `allow_fallbacks: false`。选择按连接和模型 ID 保存。「未指定」使用账户设置。模型能力优先采用手动上限，其次采用所选端点声明的上限，最后使用模型目录。
 
 已有连接的详情页展示地址、格式、Key 设置状态与当前模型。地址与格式在同一页保存，跨源复用凭据须确认目标地址。更换 Key 在详情页原位输入、取消或保存，界面与连接元数据仅需凭据引用，无需保留尾号。连接名称默认使用主机名，重命名和模型上限各自在自己的编辑窗口保存。
 
 模型页以模型名称标识各个连接，并显示当前用于聊天的模型。点击「使用」切换到已配置的模型。全屏模型列表支持搜索、刷新目录与手填模型 ID。点选后保存并返回，连接就绪时显示已选用的模型名称。修改连接参数和测试连接都保留原先的模型选择。目录保留上次成功获取的结果；「测试连接」则使用已保存的配置实际请求所选模型，结果和重试入口留在详情页。每次测试重新读取连接与凭据，区分本机凭据读取失败、服务身份验证失败（HTTP 401）、拒绝访问（HTTP 403）和网络连接失败。
 
-模型请求默认使用 `User-Agent: TavernPlayer`。新建连接可在首次获取目录前展开「自定义请求标识」，已有连接可在详情页的「更多操作」中修改。标识按连接保存，留空恢复默认。目录、测试、聊天、token 计数、导入编译和 OpenRouter 用量查询共用网关请求头。
+模型请求默认使用 `User-Agent: TavernPlayer`。新建连接可在首次获取目录前展开「自定义请求标识」，已有连接可在详情页的「更多操作」中修改。标识按连接保存，留空恢复默认。目录、测试、聊天、导入编译和 OpenRouter 用量查询共用网关请求头。
 
 模型连接按模型 ID 保存可选的 context / output token 上限覆盖。覆盖值逐字段优先于 Provider 模型目录，只进入运行时能力解析，不反向修改 Preset；切换模型会切换到对应模型自己的覆盖记录。
 
@@ -272,9 +268,9 @@ OpenRouter 连接详情的「服务商」按当前模型获取官方端点目录
 
 「改写」复用 `regenerate` 触发类型、生成前检查点和同楼候选保存流程。聊天历史与 EJS 快照排除待改回复。原稿取选中候选的 `sourceText`，与文字编辑器一致，不附加推理和展示页面。每次打开确认框读取本机全局改写提示词。沿用本机偏好键 `rewrite_prompt`，已有自定义文案保持原样。全屏编辑页仅在保存默认文案时移除覆盖，未覆盖时使用当前内置版本。临时要求只属于这次请求，和原稿、改写提示词一起可在该候选的上下文记录中查看。
 
-`RewriteRequest` 把可替换的改写提示词、原本的本轮提示、回复草稿和可选修改要求作为一条必选 USER 消息放在玩家发言后，保留预设的后置指令与优先级。改写时省去普通提示的“直接续写”引导。沿用本轮提示的字面量和裁剪边界，重裁剪也必须保留整段。缺少玩家正文、必选内容超出预算或预设处理后丢失改写材料时中止发送。
+`RewriteRequest` 把可替换的改写提示词、原本的本轮提示、回复草稿和可选修改要求作为一条必选 USER 消息放在玩家发言后，保留预设的后置指令与优先级。改写时省去普通提示的“直接续写”引导。沿用本轮提示的字面量边界。缺少玩家正文或预设处理后丢失改写材料时中止发送。
 
-`PromptCompiler` 在最后一条玩家正文之后、后续预设指令之前插入一条 `USER` 消息，标明仅限本轮和写作要求。提示参与必选内容预算，在「上下文」中单列来源。模型协议合并同角色消息时仍保留提示的文字边界。如果预设未编入聊天历史或规则清空了玩家正文，有提示的请求会报错，避免单独发送提示。
+`PromptCompiler` 在最后一条玩家正文之后、后续预设指令之前插入一条 `USER` 消息，标明仅限本轮和写作要求。提示作为必选内容，在「上下文」中单列来源。模型协议合并同角色消息时仍保留提示的文字边界。如果预设未编入聊天历史或规则清空了玩家正文，有提示的请求会报错，避免单独发送提示。
 
 ## 玩伴
 
@@ -282,7 +278,7 @@ OpenRouter 连接详情的「服务商」按当前模型获取官方端点目录
 
 玩伴设置与各场侧聊保存在私有目录 `tavern/playmates`，使用临时文件原子替换。侧聊保存问答、运行状态、分享条目 ID、上次阅读楼数和原文指纹。历史读取失败时不覆盖原记录，保存失败可重试写入，不重复生成。主动停止不提交本轮，已有正文的网络中断会保存部分回复并显示提示。草稿和流式预览仅保留在内存，进程被终止后从上一次完整写入恢复。
 
-`PlaymateSettings` 保存内置名字、人设和所有玩伴共用的聊天要求，旧设置缺少的字段采用默认值。内置玩伴沿用固定的侧聊标识。内置人设在预设编排后直接加入，独立于角色描述插槽。自选卡仍使用原有角色插槽和卡内世界书。聊天要求非空时放在本轮玩家提问前。这两段参与上下文预算且不可裁掉，仅替换 `{{char}}` 和 `{{user}}`，不执行宏脚本。
+`PlaymateSettings` 保存内置名字、人设和所有玩伴共用的聊天要求，旧设置缺少的字段采用默认值。内置玩伴沿用固定的侧聊标识。内置人设在预设编排后直接加入，独立于角色描述插槽。自选卡仍使用原有角色插槽和卡内世界书。聊天要求非空时放在本轮玩家提问前。这两段作为必选消息，仅替换 `{{char}}` 和 `{{user}}`，不执行宏脚本。
 
 `PresetRepository.playmate` 使用独立目录 `tavern/playmate-presets` 和内置「默认玩伴」。复制主笔预设时用当时已保存的正文和参数建立恢复点。两处复用同一套预设编辑器，各自持有独立的选择与编辑状态。模型选择只对发送时捕获的连接副本生效。
 
@@ -290,13 +286,13 @@ OpenRouter 连接详情的「服务商」按当前模型获取官方端点目录
 
 发送时通过导出正文使用的 `prepareReadingBook` 提取选中候选的静态文字，按双方可见发言计楼。比较上次阅读位置，标明新增楼层或提醒剧情有改动。分享资料只取本场角色设定和卡内条目的当前正文，作为字面文字，不触发主笔世界书，不求值分享资料中的宏和模板。
 
-`PlaymateGenerator` 以玩伴角色、场外身份、预设和侧聊历史编排，保留自身世界书、宏、Regex 和已支持的 EJS 语义。主剧情在上述处理之后由 `PlaymateReading` 作为有署名、按楼分隔的阅读资料加入，不参与玩伴世界书扫描。历史插槽必须保留本轮提问。超限先裁较早剧情，再裁较早侧聊。最新一楼、分享资料和本轮提问无法容纳时明确报错。侧聊仅展示文字，不运行玩伴卡的网页、MVU、掷骰或可执行预设工具。
+`PlaymateGenerator` 以玩伴角色、场外身份、预设和侧聊历史编排，保留自身世界书、宏、Regex 和已支持的 EJS 语义。主剧情在上述处理之后由 `PlaymateReading` 作为有署名、按楼分隔的阅读资料加入，不参与玩伴世界书扫描。历史插槽必须保留本轮提问。玩家选择的阅读楼数仍然有效，已选剧情和分享的设定不会因 token 估算被删除。侧聊仅展示文字，不运行玩伴卡的网页、MVU、掷骰或可执行预设工具。
 
 ## EJS 提示词执行
 
 `ConversationSession` 在普通生成、重新生成和带预设的辅助生成开始时冻结选中分支的只读变量。网页世界书按登记哈希核对可执行字段。预设按本轮选择结果和覆盖规则进入编排。`PromptCompiler` 分别处理原始来源，检查 Macro 和 Regex 没有改写模板代码，再交给 `QuickJsEjsRuntime`。玩家发言、历史回复和求值输出不作为新模板。执行异常会阻止请求，取消时释放引擎。
 
-`GenerationEjs` 在一次编排内保存初始变量、`define` 数据和命名注入。每个顶层模板使用独立引擎，编排重入与 Provider 重裁剪按完整请求缓存正文和作用于本轮的数据，重新组装时不重复执行相同请求。普通世界书条目通过预算后才发布本条的定义与注入。位置注入保留历史、结构化消息与本轮提示的裁剪边界。接口与差异见 [EJS 提示词模板](reference/prompt-template.md)，最初接入记录见[归档](archive/ejs-quickjs-integration-20260907.md)。
+`GenerationEjs` 在一次编排内保存初始变量、`define` 数据和命名注入。每个顶层模板使用独立引擎，编排重入时按完整请求缓存正文和作用于本轮的数据，重新组装时不重复执行相同请求。普通世界书条目求值后发布本条的定义与注入。位置注入保留历史、结构化消息与本轮提示的消息边界。接口与差异见 [EJS 提示词模板](reference/prompt-template.md)，最初接入记录见[归档](archive/ejs-quickjs-integration-20260907.md)。
 
 ## 首页布局与导航状态
 

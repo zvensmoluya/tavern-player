@@ -72,7 +72,7 @@ class QuickJsSPresetFinalRequestTest {
         }
     }
 
-    private fun compile(script: String, budget: Int? = null): CompilationResult {
+    private fun compile(script: String, context: Int? = null): CompilationResult {
         val source = """
             {"extensions":{"SPreset":{
                "ChatSquash":{"squashed_post_script_enable":true,"squashed_post_script":"m => { m[0].content += '!'; }"},
@@ -86,7 +86,7 @@ class QuickJsSPresetFinalRequestTest {
         return PromptCompiler().compile(NormalGenerationInput(
             character = CharacterAsset("card", "A").snapshot(), persona = Persona("player", "U"),
             history = listOf(ConversationMessage("u", MessageRole.USER, "hello", "U")),
-            preset = preset, modelId = "gpt-4o", maxInputTokens = budget,
+            preset = preset, modelId = "gpt-4o", modelContextTokens = context,
             spresetPostScript = QuickJsSPresetPostScript(preset.sPreset.chatSquash.squashedPostScript),
             spresetFinalRequest = processor(preset.sPreset.finalRequestProcessing.script),
         ))
@@ -119,11 +119,11 @@ class QuickJsSPresetFinalRequestTest {
         assertEquals(listOf("done"), mapped.request.stopSequences)
     }
 
-    @Test fun failuresAbortCompilationAndEditedTextCountsAgainstBudget() {
+    @Test fun scriptFailuresAbortCompilationAndLongEditsAreKept() {
         val result = compile("() => { throw Error('secret') }") as CompilationResult.Failure
         assertTrue(result.diagnostics.any { it.code == "SPRESET_FINAL_REQUEST_FAILED" })
         assertFalse(result.toString().contains("secret"))
-        val overflow = compile("({request:r}) => { r.messages[0].content = 'x'.repeat(500); }", 20)
-        assertTrue((overflow as CompilationResult.Failure).diagnostics.any { it.code == "MANDATORY_CONTEXT_OVERFLOW" })
+        val edited = compile("({request:r}) => { r.messages[0].content = 'x'.repeat(500); }", 20)
+        assertEquals("x".repeat(500), (edited as CompilationResult.Success).plan.messages.single().content)
     }
 }
