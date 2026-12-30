@@ -15,6 +15,11 @@
 - Treat background documents as context rather than binding specifications. Follow the user's current request and explicit product decisions when they are more specific.
 - If the current implementation and a project document disagree, preserve the current explicit decision and update the document when the direction is settled.
 
+## 角色设定与世界书
+
+- 玩家说「角色卡就是世界书」，是因为作者可以把整套人设、人物关系和世界背景都写在随卡世界书中，传统角色字段可以留空。讨论游玩时，用户说「世界书」默认按「角色设定」理解，包含角色描述、性格、场景和随卡条目。不要把随卡内容预设为可舍弃的补充资料。
+- 一条具体内容称为「设定条目」。涉及复用或作用范围时，区分随卡设定、对话扩展、世界书库和全局启用。排查导入、触发与编排时按实际字段和来源追踪，保留原有语义。详见[角色设定的含义](docs/product-direction.md#角色设定的含义)。
+
 ## General
 
 - 默认使用中文沟通；代码、包名、标识符和提交标题使用英文，提交正文使用中文。
