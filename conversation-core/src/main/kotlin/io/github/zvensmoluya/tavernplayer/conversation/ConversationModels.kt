@@ -305,6 +305,8 @@ data class GenerationPlan(
     @Transient val worldBookEvidence: List<WorldBookEvidence> = emptyList(),
     val contextNotes: List<ContextPassage> = emptyList(),
     val sentPassages: List<ContextPassage> = emptyList(),
+    /** Historical candidate. Its prompt was retired and must not be reconstructed from today's settings. */
+    val summaryOnly: Boolean = false,
     /** Room retained the request details for this variant. The in-memory lists are unloaded. */
     @Transient val deferredPartsVariantId: String? = null,
     val stopStrings: List<String> = emptyList(),

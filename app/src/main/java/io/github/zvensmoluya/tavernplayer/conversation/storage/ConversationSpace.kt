@@ -7,7 +7,6 @@ internal data class ConversationStorageUsage(
     val legacy: Long,
 )
 
-internal class InvalidArchiveException : IllegalStateException("生成明细核对失败，已保留原记录")
 internal enum class CompactionResult { DONE, LOW_SPACE, BUSY }
 internal const val STORAGE_RESERVE = 32L * 1024 * 1024
 

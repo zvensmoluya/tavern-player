@@ -199,7 +199,7 @@ app mapper 先拔除 Preset 中已关闭的 generation settings，再在 adapter
 
 `PersonaRepository` 原子保存一份全局默认 Persona。「我的」中的身份编辑器允许修改 name、description 与可选头像；创建 Conversation 时捕获当前值，之后修改默认身份不会改写已有 Conversation。当前没有身份列表、选择器或 Character 绑定。
 
-`ConversationRepository` 通过 `RoomConversationStore` 保存 Character Snapshot、Persona、turn/variants、运行检查点、世界书意图和生成诊断，不保存 Conversation 级 Preset 绑定。会话头、摘要、草稿、消息、候选、生成计划分片、原生操作、原始流日志与不可变内容引用分表；相同正文和检查点按内容哈希复用。角色列表只读摘要，打开会话才重建该会话对象，读取中共享相同检查点和正文实例。编排消息按页压缩复用，轨迹和发送正文可引用当轮消息。完成一轮后只在内存中保留当前候选的完整计划。旧明细与压缩页可并存，整理与回收的边界见[会话存储与事务实现](conversation-storage.md)。
+`ConversationRepository` 通过 `RoomConversationStore` 保存角色与身份快照、消息、候选、运行检查点、世界书意图和生成摘要，不保存会话级预设绑定。会话头、摘要、草稿、消息、候选、生成记录、原生操作、原始流日志与不可变内容引用分表。正文与检查点按内容哈希复用。列表只读摘要，聊天按需读取最近一轮各候选的完整请求。编排轨迹和详细诊断只用于当前会话的即时排查。保留范围、流式事务和升级清理见[会话存储与事务实现](conversation-storage.md)。
 
 数据库位于应用私有目录 `tavern/conversation.db`，Room schema 1 至 4 导出在 `app/schemas`。旧 `tavern/conversations/*.json` 首次逐份导入、完整字段回读比较，全部成功后激活；损坏文件阻止激活，原文件始终保留。JSON 导入格式仍为 Conversation record schema v3，不支持更早的 `adaptationState` 名称。正常写入不再生成会话 JSON 文件。
 

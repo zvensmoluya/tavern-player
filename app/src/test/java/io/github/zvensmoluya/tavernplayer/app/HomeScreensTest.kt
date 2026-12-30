@@ -133,7 +133,7 @@ class HomeScreensTest {
         capture("my")
     }
 
-    @Test fun storageShowsIndependentCategoriesAndSupportsCompaction() {
+    @Test fun storageShowsCategoriesWithoutAManualCleanupStep() {
         val root = folder.newFolder()
         File(root, "tavern/web-resources/blob").apply { parentFile!!.mkdirs(); writeText("resource") }
         ConversationRepository(root, PromptCompiler(), context = ApplicationProvider.getApplicationContext()).use { repo ->
@@ -145,9 +145,8 @@ class HomeScreensTest {
             compose.onNodeWithTag("openStorage").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithText("对话数据库").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("网页资源").assertIsDisplayed()
-            compose.onNodeWithTag("compactStorage").performClick()
-            compose.waitUntil(10_000) { compose.onAllNodesWithTag("storageResult").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("storageResult").assertTextContains("整理完成", substring = true)
+            compose.onNodeWithText("整理对话数据库").assertDoesNotExist()
+            compose.onNodeWithText("每场对话保留", substring = true).assertExists()
             compose.onNodeWithText("关闭").performClick()
             assertEquals("resource", File(root, "tavern/web-resources/blob").readText())
         }

@@ -63,7 +63,7 @@ class ConversationRepository(
                 check(record.schemaVersion in 1..3) { "旧会话格式不受支持，导入未激活，原文件已保留" }
                 store.transaction {
                     val saved = store.save(record.copy(commitRevision = 0), null)
-                    check(store.read(saved.id) == saved) { "旧会话导入校验失败，原文件已保留" }
+                    check(saved == record.copy(commitRevision = 0).retainReplyContext() && store.read(saved.id) == saved) { "旧会话导入校验失败，原文件已保留" }
                     store.dao.put(ImportRow(file.name, hash))
                 }
             }
@@ -213,18 +213,18 @@ class ConversationRepository(
                 val origin = ConversationBranch(parentSummary.branch?.rootId ?: parent.id, parent.id,
                     parent.turns[index].id, child.turns.last().id, rewritten, titleExcerpts(excerpt).firstOrNull(),
                     if (rewritten) index else index + 1)
-                // Copy immutable plan rows and blob references locally. Long chats can have a full
-                // prompt for each reply; decoding them all here would grow quadratically.
+                // A new fork may miss the startup sweep. Only copy retained references.
+                if (store.dao.imported(LATEST_CONTEXT_MARKER) == null) store.retireHistory(parent.id)
                 val turns = child.turns.map { turn ->
                     turn.copy(variants = listOf(turn.selected.copy(generationPlan = null)))
                 }
                 val saved = store.save(child.copy(turns = turns), null, origin = origin)
-                val linked = child.turns.mapIndexed { i, turn ->
+                val linked = child.retainReplyContext().turns.mapIndexed { i, turn ->
                     val variant = turn.selected
                     val plan = variant.generationPlan ?: return@mapIndexed turn
                     val source = parent.turns[i].selected.id
                     store.dao.copyPlan(source, variant.id)
-                    store.dao.copyPlanParts(source, variant.id)
+                    if (!plan.summaryOnly) store.dao.copyPlanParts(source, variant.id)
                     if (plan.deferredPartsVariantId == null) turn else turn.copy(variants = listOf(
                         variant.copy(generationPlan = plan.copy(deferredPartsVariantId = variant.id))))
                 }
@@ -266,8 +266,7 @@ class ConversationRepository(
             val before = previous ?: store.read(record.id)
             check(before == null || record.commitRevision == before.commitRevision) { "会话已变化，拒绝过期写入" }
             val updated = if (activity) record.copy(updatedAtEpochMillis = now()) else record
-            val saved = store.save(updated, before, activity, finishStream)
-            if (finishStream == null) saved else saved.releaseOldPlans()
+            store.save(updated, before, activity, finishStream)
         }
     }
 
@@ -286,7 +285,7 @@ class ConversationRepository(
     suspend fun collectUnusedBlobs() = withContext(ioDispatcher) {
         mutex.withLock {
             initializeLocked()
-            // Bound the write-ahead log. Explicit compaction drains any outstanding batches.
+            // Limit write-ahead log growth during normal play.
             store.dao.collectUnusedBlobs()
         }
     }
@@ -300,50 +299,36 @@ class ConversationRepository(
         )
     }
 
-    /** One checked replacement per transaction. Leaving the screen stops at a plan boundary. */
-    internal suspend fun compactStorage(progress: (Int, Int) -> Unit): CompactionResult = withContext(ioDispatcher) {
+    /** Resume the one-time cleanup between conversations. Never run VACUUM during a reply. */
+    internal suspend fun retireOldContexts() = withContext(ioDispatcher) {
         maintenance.withLock {
-            val ids = mutex.withLock { initializeLocked(); store.dao.legacyPlans() }
-            for ((index, id) in ids.withIndex()) {
+            val ids = mutex.withLock {
+                initializeLocked()
+                if (store.dao.imported(LATEST_CONTEXT_MARKER) != null) return@withContext
+                store.dao.summaries().map { it.id }
+            }
+            for (id in ids) {
                 currentCoroutineContext().ensureActive()
-                progress(index, ids.size)
                 mutex.withLock {
-                    if (store.dao.hasStreams()) return@withContext CompactionResult.BUSY
-                    if (store.file.usableSpace < STORAGE_RESERVE) return@withContext CompactionResult.LOW_SPACE
-                    store.repackPlan(id)
+                    if (store.file.usableSpace < STORAGE_RESERVE) return@withContext
+                    store.retireHistory(id)
                 }
                 yield()
             }
-            progress(ids.size, ids.size)
             do {
                 currentCoroutineContext().ensureActive()
                 val removed = mutex.withLock {
-                    if (store.dao.hasStreams()) return@withContext CompactionResult.BUSY
+                    if (store.dao.hasStreams() || store.file.usableSpace < STORAGE_RESERVE) return@withContext
                     store.dao.collectUnusedBlobs()
                 }
                 yield()
             } while (removed > 0)
             mutex.withLock {
-                if (store.dao.hasStreams()) return@withContext CompactionResult.BUSY
-                store.reclaimSpace()
+                if (!store.dao.hasStreams() && store.reclaimSpace() == CompactionResult.DONE)
+                    store.dao.put(ImportRow(LATEST_CONTEXT_MARKER, "1"))
             }
         }
     }
 
     override fun close() = store.close()
-}
-
-// Keep the latest response immediately inspectable. Older requests can be large and
-// their exact immutable details are now on disk, including unselected candidates.
-private fun ConversationRecord.releaseOldPlans(): ConversationRecord {
-    val current = turns.lastOrNull()?.selected?.id
-    return copy(turns = turns.map { turn ->
-        if (turn.variants.none { it.id != current && it.generationPlan?.deferredPartsVariantId == null && it.generationPlan != null })
-            return@map turn
-        turn.copy(variants = turn.variants.map { variant ->
-            val plan = variant.generationPlan
-            if (plan == null || variant.id == current || plan.deferredPartsVariantId != null) variant
-            else variant.copy(generationPlan = plan.forDeferredRead(variant.id))
-        })
-    })
 }

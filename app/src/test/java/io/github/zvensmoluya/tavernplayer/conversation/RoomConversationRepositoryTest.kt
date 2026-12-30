@@ -200,7 +200,8 @@ class RoomConversationRepositoryTest {
                 contextNotes = emptyList(), sentPassages = emptyList(), sentStructure = emptyList(), tools = emptyList(),
                 deferredPartsVariantId = last.id), header)
             assertTrue(detailReads.isEmpty())
-            assertEquals(plan, repository.readPlan(last.id))
+            val latest = plan.copy(trace = emptyList(), diagnostics = emptyList())
+            assertEquals(latest, repository.readPlan(last.id))
             assertEquals(listOf(listOf(last.id)), detailReads)
 
             val edited = opened.turns.first().selected.let {
@@ -210,8 +211,11 @@ class RoomConversationRepositoryTest {
             val renamed = tail.selected.copy(generationPlan = header.copy(presetName = "Renamed"))
             val changed = listOf(opened.turns.first().copy(variants = listOf(edited)), tail.copy(variants = listOf(renamed)))
             val saved = repository.save(opened.copy(turns = changed), opened)
-            assertEquals(plan, repository.readPlan(first.id))
-            val expectedLast = plan.copy(presetName = "Renamed")
+            val historical = requireNotNull(repository.readPlan(first.id))
+            assertTrue(historical.summaryOnly)
+            assertTrue(historical.messages.isEmpty())
+            assertTrue(repository.store.dao.planParts(first.id).isEmpty())
+            val expectedLast = latest.copy(presetName = "Renamed")
             assertEquals(expectedLast, repository.readPlan(last.id))
             repository.save(saved.copy(turns = listOf(saved.turns.first().copy(
                 variants = listOf(edited.copy(generationPlan = null))), saved.turns.last())), saved)

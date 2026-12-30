@@ -151,17 +151,27 @@ interface ConversationDao {
     @Query("INSERT INTO generation_part (generationId, kind, position, metadata, content) " +
         "SELECT :target, kind, position, metadata, content FROM generation_part WHERE generationId = :source")
     fun copyPlanParts(source: String, target: String)
-    // Probe each candidate's composite primary key once. A long chat can have millions
-    // of legacy detail rows and only a few hundred candidates to compact.
-    @Query("""SELECT v.id FROM variant v JOIN conversation_turn t ON t.id = v.turnId
-        JOIN conversation_summary s ON s.id = t.conversationId
-        WHERE s.executionMode = 'BROWSER' AND EXISTS (
-            SELECT 1 FROM generation_part p WHERE p.generationId = v.id
-            AND p.kind IN ('message', 'sent', 'trace', 'sent-structure')
-        ) ORDER BY v.id""")
-    fun legacyPlans(): List<String>
-    @Query("SELECT EXISTS(SELECT 1 FROM generation_part WHERE generationId = :id AND kind IN ('message', 'sent', 'trace', 'sent-structure'))")
-    fun hasLegacyParts(id: String): Boolean
+    @Query("""SELECT t.id FROM conversation_turn t WHERE t.conversationId = :conversation
+        AND t.role = 'ASSISTANT' AND EXISTS (
+            SELECT 1 FROM variant v JOIN generation g ON g.id = v.id WHERE v.turnId = t.id
+        ) ORDER BY t.position DESC, t.id DESC LIMIT 2""")
+    fun latestGeneratedTurns(conversation: String): List<String>
+    @Query("""SELECT g.id FROM generation g JOIN variant v ON g.id=v.id
+        JOIN conversation_turn t ON t.id=v.turnId WHERE t.conversationId=:conversation
+        AND t.id NOT IN (:keep)""")
+    fun expiredPlans(conversation: String, keep: List<String>): List<String>
+    // A fork or a regenerated candidate may still share exactly the same compressed request.
+    @Query("""DELETE FROM content_blob WHERE id = (
+        SELECT content FROM generation_part WHERE generationId=:id AND kind='reply-context' AND position=0
+    ) AND id GLOB 'reply:*' AND NOT EXISTS (
+        SELECT 1 FROM generation_part p WHERE p.kind='reply-context'
+        AND p.generationId != :id AND p.content = content_blob.id
+    )""")
+    fun releaseExclusiveReply(id: String)
+    @Query("DELETE FROM generation_part WHERE generationId=:id")
+    fun clearDetails(id: String)
+    @Query("DELETE FROM generation_part WHERE generationId=:id AND kind IN ('trace','trace-v2','diagnostic')")
+    fun clearDebug(id: String)
     @Query("""SELECT EXISTS(SELECT 1 FROM stream_progress p JOIN conversation_summary s
         ON p.conversationId = s.id WHERE s.executionMode = 'BROWSER')""")
     fun hasStreams(): Boolean
@@ -188,7 +198,6 @@ interface ConversationDao {
     @Query("DELETE FROM conversation_turn WHERE id = :id") fun deleteTurn(id: String)
     @Query("DELETE FROM variant WHERE id = :id") fun deleteVariant(id: String)
     @Query("DELETE FROM generation WHERE id = :id") fun deletePlan(id: String)
-    @Query("DELETE FROM generation_part WHERE generationId = :id AND kind = :kind") fun deletePlanParts(id: String, kind: String)
     @Query("DELETE FROM runtime_operation WHERE id = :id") fun deleteOperation(id: String)
     @Query("DELETE FROM stream_progress WHERE id = :id") fun deleteStream(id: String)
 }

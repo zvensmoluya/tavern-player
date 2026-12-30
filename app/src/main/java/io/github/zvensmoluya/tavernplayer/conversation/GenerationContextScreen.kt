@@ -57,6 +57,7 @@ internal fun GenerationContextScreen(
     var search by rememberSaveable { mutableStateOf("") }
     val pending = variantId != null && details == null
     val title = when {
+        plan?.summaryOnly == true -> "生成摘要"
         pending || plan?.nativeToolCall != null -> "上一轮上下文"
         !plan?.sentPassages.isNullOrEmpty() -> "上一轮发送内容"
         plan != null -> "编排后的内容"
@@ -115,6 +116,7 @@ internal fun GenerationContextScreen(
                                     }
                                     Text(when {
                                         uncertain == null -> "这轮没有保存条目核对记录。"
+                                        uncertain > 0 && plan.summaryOnly -> "这轮有 ${uncertain} 项未加入或无法确认，详细原因已过期。"
                                         uncertain > 0 -> "这轮有 ${uncertain} 项世界书内容未加入或无法确认，旧记录没有保存条目名称和原因。"
                                         else -> "这轮没有记录到未加入或待确认的条目。"
                                     })
@@ -122,7 +124,9 @@ internal fun GenerationContextScreen(
                                 items(notes) { note -> TraceBlock(note.title, note.text) }
                             }
                             else -> {
-                                if (plan == null) item {
+                                if (plan?.summaryOnly == true) item {
+                                    Text("这轮只保留了生成摘要。完整请求正文仅保留在每场对话最近一轮回复及其候选中。")
+                                } else if (plan == null) item {
                                     Text(trace.compileDiagnostics.firstOrNull { it.severity == DiagnosticSeverity.ERROR }?.message
                                         ?: "这轮没有可读取的请求正文。")
                                 } else {
@@ -285,7 +289,7 @@ private fun LazyListScope.technicalDetails(trace: GenerationTraceState) {
 private fun ReasoningDetails(trace: GenerationTraceState) {
     val plan = trace.plan
     val preset = plan?.presetReasoningEffort
-    val effective = plan?.generationSettings?.effectiveReasoningEffort
+    val effective = plan?.takeUnless { it.summaryOnly }?.generationSettings?.effectiveReasoningEffort
     val request = plan?.sentReasoning ?: trace.providerPreview?.reasoning
     val followUp = plan?.nativeToolCall?.takeIf { it.followUpConfirmed }
     val usage = trace.usage?.reasoningTokens?.let { "${NumberFormat.getIntegerInstance(Locale.CHINA).format(it)} tokens" }
@@ -306,6 +310,7 @@ private fun ReasoningDetails(trace: GenerationTraceState) {
             }
             HorizontalDivider()
             val label = when {
+                plan?.summaryOnly == true && plan.sentReasoning == null -> "请求参数（未记录）"
                 plan?.sentReasoning == null && plan?.sentPassages.isNullOrEmpty() -> "请求参数（尚未确认发送）"
                 followUp != null -> "首次请求参数"
                 else -> "实际请求参数"

@@ -13,6 +13,8 @@ import io.github.zvensmoluya.tavernplayer.conversation.PromptCompiler
 import io.github.zvensmoluya.tavernplayer.personas.PersonaRepository
 import io.github.zvensmoluya.tavernplayer.presets.PresetRepository
 import io.github.zvensmoluya.tavernplayer.transfer.ShelfTransferClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,7 +71,18 @@ class AppGraph(context: Context) {
             compiler = promptCompiler,
             mvuRuntime = mvuRuntime,
             prepareBrowser = browserEnvironment::prepare,
-        )
+        ).also { repository ->
+            appScope.launch {
+                try {
+                    repository.retireOldContexts()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    // No content in logcat. Without a completion marker, next launch resumes cleanup.
+                    android.util.Log.w("ConversationStorage", "Context cleanup deferred: ${error.javaClass.simpleName}")
+                }
+            }
+        }
     }
     val conversationGenerator by lazy {
         ModelGatewayConversationGenerator(gateway, connectionRepository)

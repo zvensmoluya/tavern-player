@@ -88,16 +88,16 @@ session 使用后台协程串行消费控制命令，事务期间只允许它改
 | `variant_checkpoint` | variantId；before、projectionBefore、after、actionHead 等 checkpoint 引用 | 候选状态事务 |
 | `runtime_operation` | operationId；所属 variant、状态、提交顺序与 checkpoint 引用 | Native/作者操作；保留现有逐次提交语义 |
 | `generation` | generationId；所属 variant、模型/预设引用、evaluation context、usage、状态、输入快照引用 | 准备与结束 |
-| `generation_message` / `generation_trace` | generationId + ordinal；role、origin、required、正文/diagnostic blob 引用 | 请求确定后、诊断产生后 |
+| `generation_part` | 最近一轮各候选的压缩请求引用 | 请求确定与确认后，在下一轮回复提交时移除旧引用 |
 | `stream_chunk` | generationId + seq；有序原始事件数据或连续同类文本批 | 流式进度保存 |
 | `stream_progress` | generationId；persistedThroughSeq、projectedThroughSeq、最近 canonical 预览与临时投影状态 | 流式进度保存 |
 | `content_blob` | kind + formatVersion + SHA-256；不可变 UTF-8/JSON bytes | 新文本、程序、角色/运行快照产生时 |
 
 索引至少包括 `conversation_summary(assetId, lastActivityAt, conversationId)`、`turn(conversationId, position, turnId)`、`variant(turnId, candidateOrder)` 和各外键列。按稳定游标读取消息窗口；移动/删除历史允许在一次结构事务中调整位置，这是低频全量操作，不发生在流式更新中。
 
-已完成消息正文直接引用 blob。source 与 canonical 相同则复用；生成计划中相同 prepared text 再次出现也复用。不同运行状态先保存完整不可变 blob，候选只保存引用；首版不引入 patch 回放链。哈希只对新产生的内容计算，编码后的 bytes 同时用于落库，不重复序列化。
+已完成消息正文直接引用 blob。source 与 canonical 相同则复用。不同运行状态先保存完整不可变 blob，候选只保存引用。哈希只对新产生的内容计算，编码后的 bytes 同时用于落库，不重复序列化。
 
-完整生成诊断继续保留，但按需加载。相同正文得到去重，不保证完整请求的顺序/origin 元数据不再随轮数增长；保持精确历史请求本身有存储成本。孤立 blob 在会话操作稳定后按引用做分批回收，不在按键、流式或提交关键路径扫全库。
+完整请求只保留每场对话最近一轮回复的所有候选，按需读取。历史保留生成摘要和剧情检查点。逐步编排轨迹与编译诊断仅存于内存。更新请求时释放独占的压缩内容，分支与其他候选共享的内容继续保留。其余无引用 blob 在空闲时分批回收。详见[会话存储与事务实现](conversation-storage.md)。
 
 数据库列表 Flow 只观察 summary 表，输入和 stream 表变化不唤醒它。Room 的观察查询可能因同表其他行修改而重跑，结果使用 `distinctUntilChanged`，不依赖它提供单行精确失效。[Room 异步查询说明](https://developer.android.com/training/data-storage/room/async-queries)。
 

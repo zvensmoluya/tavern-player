@@ -59,15 +59,10 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
     private inline fun <reified T> value(id: String): T = json.decodeFromString(text(id))
     private fun obj(value: String): JsonObject = json.parseToJsonElement(value).jsonObject
 
-    private inner class Reader(private val verifyOriginal: Boolean = false) {
+    private inner class Reader {
         private val texts = HashMap<String, String>()
         private val runtimes = HashMap<String, ConversationRuntimeState>()
-        fun text(id: String): String = texts.getOrPut(id) {
-            if (!verifyOriginal) return@getOrPut this@RoomConversationStore.text(id)
-            val raw = bytes(id)
-            if ("v1:" + sha256(raw) != id) throw InvalidArchiveException()
-            raw.decodeToString(throwOnInvalidSequence = true)
-        }
+        fun text(id: String): String = texts.getOrPut(id) { this@RoomConversationStore.text(id) }
         inline fun <reified T> value(id: String): T = json.decodeFromString(text(id))
         fun runtime(id: String): ConversationRuntimeState = runtimes.getOrPut(id) { value(id) }
     }
@@ -79,9 +74,14 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
         val draft = requireNotNull(dao.draft(id)) { "对话草稿记录缺失" }
         val metadata = obj(head.metadata)
         val reader = Reader()
+        // A conversation may open before background cleanup reaches it. Never inflate old archives.
+        val recent = if (plans == PlanRead.FULL && dao.imported(LATEST_CONTEXT_MARKER) == null)
+            retainedTurns(id) else null
         ConversationRecord(schemaVersion = metadata.getValue("schemaVersion").jsonPrimitive.int, id = head.id,
             character = reader.value(head.character), persona = reader.value(head.persona),
-            turns = dao.turns(id).map { readTurn(it, plans, reader) }, runtimeState = reader.runtime(head.runtime),
+            turns = dao.turns(id).map { row ->
+                readTurn(row, if (recent != null && row.id !in recent) PlanRead.HEADER else plans, reader)
+            }, runtimeState = reader.runtime(head.runtime),
             createdAtEpochMillis = metadata.getValue("createdAtEpochMillis").jsonPrimitive.long,
             updatedAtEpochMillis = metadata.getValue("updatedAtEpochMillis").jsonPrimitive.long,
             draft = draft.text, draftGuidance = draft.guidance, draftSeq = draft.seq, commitRevision = head.revision,
@@ -91,6 +91,7 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
             diceToolEnabled = metadata["diceToolEnabled"]?.jsonPrimitive?.booleanOrNull ?: false,
             presetToolsAuthorization = metadata["presetToolsAuthorization"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             executionMode = ConversationExecutionMode.valueOf(metadata.getValue("executionMode").jsonPrimitive.content))
+            .retainReplyContext()
     })
 
     fun page(id: String, before: Int = Int.MAX_VALUE, limit: Int = 50): List<ConversationTurn> = database.runInTransaction(Callable {
@@ -124,11 +125,12 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
     fun readPlan(id: String): GenerationPlan? = database.runInTransaction(Callable { readPlan(id, Reader()) })
     private fun readPlan(id: String, reader: Reader, plans: PlanRead = PlanRead.FULL): GenerationPlan? {
         val row = dao.plan(id) ?: return null
-        val header = json.decodeFromJsonElement<GenerationPlan>(JsonObject(obj(row.metadata) + mapOf(
-            "messages" to JsonArray(emptyList()), "trace" to JsonArray(emptyList()), "diagnostics" to JsonArray(emptyList())
-        ))).copy(runtimeState = reader.runtime(row.runtime))
-        if (plans == PlanRead.HEADER) return header.forDeferredRead(id)
+        val header = header(row).copy(runtimeState = reader.runtime(row.runtime))
+        if (header.summaryOnly) return header
+        if (plans == PlanRead.HEADER) return header.copy(deferredPartsVariantId = id)
         val parts = dao.planParts(id)
+        parts.firstOrNull { it.kind == ReplyContext.KIND }?.let { return ReplyContext.read(header, it, bytes(it.content)) }
+        // Legacy unpaged rows and v2 pages remain readable until the next reply.
         val injections = parts.filter { it.kind == "injection" }.associate {
             it.position to reader.value<SPresetMessageInjection>(it.content)
         }
@@ -139,22 +141,45 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
             contextNotes = parts.firstOrNull { it.kind == "context-notes" }?.let { reader.value<List<ContextPassage>>(it.content) }.orEmpty(),
             messages = parts.filter { it.kind == "message" }.map { json.decodeFromJsonElement<PreparedMessage>(
                 JsonObject(obj(it.metadata) + ("content" to JsonPrimitive(reader.text(it.content))))).copy(injection = injections[it.position]) },
-            trace = parts.filter { it.kind == "trace" }.map { reader.value(it.content) },
-            diagnostics = parts.filter { it.kind == "diagnostic" }.map { reader.value(it.content) })
-        return GenerationArchive.read(base, parts, ::bytes)
+        )
+        return LegacyContextPages.read(base, parts, ::bytes)
     }
 
-    /** Repack only request messages, trace and protocol details. Keep the header and unrelated parts verbatim. */
-    internal fun repackPlan(id: String): Boolean = transaction {
-        if (!dao.hasLegacyParts(id)) return@transaction false
-        val original = requireNotNull(readPlan(id, Reader(verifyOriginal = true)))
-        GenerationArchive.write(dao, id, original, null)
-        if (readPlan(id, Reader()) != original) throw InvalidArchiveException()
-        true
+    private fun header(row: PlanRow) = json.decodeFromJsonElement<GenerationPlan>(JsonObject(obj(row.metadata) + mapOf(
+        "messages" to JsonArray(emptyList()), "trace" to JsonArray(emptyList()), "diagnostics" to JsonArray(emptyList())
+    )))
+
+    private val headerJson = Json { encodeDefaults = false }
+    private fun metadata(plan: GenerationPlan) = JsonObject(headerJson.encodeToJsonElement(
+        plan.withoutDetails().copy(runtimeState = ConversationRuntimeState())
+    ).jsonObject - setOf("messages", "trace", "diagnostics", "runtimeState")).toString()
+
+    private fun retainedTurns(conversation: String): List<String> {
+        val latest = dao.latestGeneratedTurns(conversation)
+        val pending = latest.firstOrNull()?.let { turn ->
+            val selected = requireNotNull(dao.turn(turn)).selectedVariantId
+            obj(requireNotNull(dao.variant(selected)).metadata)["status"]?.jsonPrimitive?.content == "STREAMING"
+        } == true
+        return if (pending) latest else latest.take(1)
     }
 
-    fun save(record: ConversationRecord, previous: ConversationRecord?, activity: Boolean = true,
+    /** Only headers are decoded. Retiring a large legacy history never loads its prompt bodies. */
+    internal fun retireHistory(conversation: String) = transaction {
+        val keep = retainedTurns(conversation)
+        for (turn in keep) dao.variants(turn).forEach { dao.clearDebug(it.id) }
+        for (id in dao.expiredPlans(conversation, keep)) {
+            val row = requireNotNull(dao.plan(id))
+            val plan = header(row)
+            if (!plan.summaryOnly) {
+                dao.put(row.copy(metadata = metadata(plan.summary())))
+                dao.clearDetails(id)
+            }
+        }
+    }
+
+    fun save(input: ConversationRecord, previous: ConversationRecord?, activity: Boolean = true,
         finishStream: String? = null, origin: ConversationBranch? = null): ConversationRecord = transaction {
+        val record = input.retainReplyContext()
         val oldHead = dao.head(record.id)
         check(oldHead?.revision == previous?.commitRevision) { "对话已被其他写入修改，请重新打开" }
         require(record.turns.map { it.id }.distinct().size == record.turns.size) { "Duplicate turn identity" }
@@ -268,11 +293,11 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
     }
 
     private fun putPlan(codec: Codec, id: String, plan: GenerationPlan, previous: GenerationPlan?) {
-        val meta = json.encodeToJsonElement(plan.copy(messages = emptyList(), trace = emptyList(), diagnostics = emptyList(),
-            contextNotes = emptyList(), sentPassages = emptyList(), runtimeState = ConversationRuntimeState(),
-            tools = emptyList(), sentStructure = emptyList()))
-            .jsonObject.filterKeys { it !in setOf("messages", "trace", "diagnostics", "runtimeState") }
-        dao.put(PlanRow(id, JsonObject(meta).toString(), codec.value(plan.runtimeState)))
+        dao.put(PlanRow(id, metadata(plan), codec.value(plan.runtimeState)))
+        if (plan.summaryOnly) {
+            if (previous != null) clearRequest(id)
+            return
+        }
         if (plan.deferredPartsVariantId != null) {
             check(plan.deferredPartsVariantId == id && previous != null) { "生成明细引用无效" }
             check(plan.messages.isEmpty() && plan.trace.isEmpty() && plan.diagnostics.isEmpty() &&
@@ -280,20 +305,17 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
                 plan.sentStructure.isEmpty()) { "修改生成明细前需要完整读取" }
             return
         }
-        val old = previous?.takeIf { it.deferredPartsVariantId == null }
-        if (plan.tools !== old?.tools) {
-            if (previous != null && old?.tools?.isEmpty() != true) dao.deletePlanParts(id, "tools")
-            if (plan.tools.isNotEmpty()) dao.put(PlanPartRow(id, "tools", 0, "{}", codec.value(plan.tools)))
-        }
-        GenerationArchive.write(dao, id, plan, old)
-        if (plan.contextNotes !== old?.contextNotes) {
-            dao.deletePlanParts(id, "context-notes")
-            if (plan.contextNotes.isNotEmpty()) dao.put(PlanPartRow(id, "context-notes", 0, "{}", codec.value(plan.contextNotes)))
-        }
-        if (plan.diagnostics !== old?.diagnostics) {
-            dao.deletePlanParts(id, "diagnostic")
-            plan.diagnostics.forEachIndexed { index, item -> dao.put(PlanPartRow(id, "diagnostic", index, "{}", codec.value(item))) }
-        }
+        if (previous != null && previous.deferredPartsVariantId == null && !previous.summaryOnly &&
+            plan.messages === previous.messages && plan.sentPassages === previous.sentPassages &&
+            plan.contextNotes === previous.contextNotes && plan.sentStructure === previous.sentStructure &&
+            plan.tools === previous.tools) return
+        if (previous != null) clearRequest(id)
+        ReplyContext.write(dao, id, plan)
+    }
+
+    private fun clearRequest(id: String) {
+        dao.releaseExclusiveReply(id)
+        dao.clearDetails(id)
     }
 
     fun startStream(id: String, conversationId: String, variantId: String, context: String) = transaction {

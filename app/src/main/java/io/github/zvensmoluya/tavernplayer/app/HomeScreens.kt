@@ -193,7 +193,7 @@ internal fun MyScreen(persona: Persona, onOpenPersona: () -> Unit, onOpenPresets
             }
             if (notifications != null) item { ReplyNotificationSetting(notifications) }
             if (storage != null) item {
-                SettingsEntry("存储空间", "查看本机占用，整理对话数据库", PlayerSymbol.GRID, "openStorage") { showStorage = true }
+                SettingsEntry("存储空间", "查看对话、角色与网页资源占用", PlayerSymbol.GRID, "openStorage") { showStorage = true }
             }
             item { Text("Tavern Player", Modifier.fillMaxWidth().padding(top = 24.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
