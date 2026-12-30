@@ -1487,9 +1487,9 @@ class PromptCompiler(
         private const val DIALOGUE_EXAMPLES_MARKER = "dialogueExamples"
         private const val CHAT_HISTORY_MARKER = "chatHistory"
         private val FIELD_MACROS = mapOf(
-            CHAR_DESCRIPTION_MARKER to Regex("""\{\{\s*(?:char)?description\s*}}""", RegexOption.IGNORE_CASE),
-            CHAR_PERSONALITY_MARKER to Regex("""\{\{\s*(?:char)?personality\s*}}""", RegexOption.IGNORE_CASE),
-            SCENARIO_MARKER to Regex("""\{\{\s*(?:char)?scenario\s*}}""", RegexOption.IGNORE_CASE),
+            CHAR_DESCRIPTION_MARKER to Regex("""\{\{\s*(?:char)?description\s*\}\}""", RegexOption.IGNORE_CASE),
+            CHAR_PERSONALITY_MARKER to Regex("""\{\{\s*(?:char)?personality\s*\}\}""", RegexOption.IGNORE_CASE),
+            SCENARIO_MARKER to Regex("""\{\{\s*(?:char)?scenario\s*\}\}""", RegexOption.IGNORE_CASE),
         )
         private val ORIGINAL_MACRO = Regex("""\{\{\s*original\b""", RegexOption.IGNORE_CASE)
         private const val JAILBREAK_MARKER = "jailbreak"
