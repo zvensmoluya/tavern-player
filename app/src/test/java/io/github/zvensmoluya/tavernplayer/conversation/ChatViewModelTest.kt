@@ -587,6 +587,7 @@ class ChatViewModelTest {
             var prompt = ""
             val generator = FakeGenerator { _, plan -> flow {
                 prompt = plan.messages.joinToString("\n") { it.content }
+                assertFalse(plan.messages.any { it.origin.stage == "mvu-state" })
                 emit(GenerationEvent.TextDelta(text(delta)))
                 emit(GenerationEvent.Finished("stop"))
             } }

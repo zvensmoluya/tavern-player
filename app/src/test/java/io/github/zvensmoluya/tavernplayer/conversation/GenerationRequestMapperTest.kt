@@ -15,10 +15,13 @@ import io.github.zvensmoluya.modelgateway.anthropic.toJson
 import io.github.zvensmoluya.modelgateway.gemini.toJson
 import kotlinx.serialization.json.*
 import io.github.zvensmoluya.tavernplayer.connections.StoredConnection
+import io.github.zvensmoluya.tavernplayer.content.BuiltInPresets
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationParameter
 import io.github.zvensmoluya.tavernplayer.content.PresetGenerationSettings
 import io.github.zvensmoluya.tavernplayer.content.PresetReasoningEffort
 import io.github.zvensmoluya.tavernplayer.content.PresetVerbosity
+import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
+import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -27,18 +30,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GenerationRequestMapperTest {
+    private fun PreparedGenerationRequest.body() = when (this) {
+        is PreparedGenerationRequest.Responses -> request.toJson()
+        is PreparedGenerationRequest.Chat -> request.toJson()
+        is PreparedGenerationRequest.Anthropic -> request.toJson()
+        is PreparedGenerationRequest.Interactions -> request.toJson()
+        is PreparedGenerationRequest.GenerateContent -> request.toJson()
+    }
+
     @Test fun `reasoning details match serialized provider controls including budget and level fallbacks`() {
         fun checkRequest(protocol: ModelProtocol, model: String, effort: PresetReasoningEffort,
             vararg paths: String, note: Boolean = false) {
             val mapped = GenerationRequestMapper.map(connection(protocol, model), plan().copy(
                 maxOutputTokens = 4096, generationSettings = PresetGenerationSettings(reasoningEffort = effort)))
-            val body = when (mapped) {
-                is PreparedGenerationRequest.Responses -> mapped.request.toJson()
-                is PreparedGenerationRequest.Chat -> mapped.request.toJson()
-                is PreparedGenerationRequest.Anthropic -> mapped.request.toJson()
-                is PreparedGenerationRequest.Interactions -> mapped.request.toJson()
-                is PreparedGenerationRequest.GenerateContent -> mapped.request.toJson()
-            }
+            val body = mapped.body()
             val actual = requireNotNull(mapped.preview.reasoning)
             val expected = paths.associateWith { path ->
                 path.split('.').fold<String, JsonElement>(body) { obj, field ->
@@ -114,7 +119,7 @@ class GenerationRequestMapperTest {
         assertEquals(original.request.input, direct.request.input)
         assertEquals(original.request.instructions, direct.request.instructions)
         assertEquals(listOf("submit_response"), tool.tools.map { it.name })
-        val state = PreparedMessage(MessageRole.SYSTEM, "current stat_data", PromptOrigin("mvu-state", emptyList()))
+        val state = PreparedMessage(MessageRole.SYSTEM, "score: 5", PromptOrigin("world-book", listOf("score")))
         val withState = base.copy(messages = base.messages + state)
         val wrapped = withState
             .withReplyOutput(connection.copy(replyOutputMode = ReplyOutputMode.READ_WRITE), false)
@@ -213,7 +218,26 @@ class GenerationRequestMapperTest {
     }
 
     @Test
-    fun responsesKeepsBrowserMvuInItsOriginalSystemPosition() {
+    fun `protocol bodies only include the MVU fields rendered by the card`() {
+        val entry = WorldBookEntryDefinition("state", constant = true, content = "{{format_message_variable::stat_data}}")
+        val card = CharacterAsset(id = "card", name = "Guide", worldBooks = listOf(WorldBookDefinition("book", entries = listOf(entry))))
+        val data = Json.parseToJsonElement("""{"stat_data":{"location":"harbor","${'$'}flag":"hidden-event"}}""").jsonObject
+        val input = NormalGenerationInput(
+            card.snapshot(), Persona("p", "Reader"), listOf(ConversationMessage("u", MessageRole.USER, "go", "Reader")),
+            BuiltInPresets.default, runtimeState = ConversationRuntimeState(mvuState = MvuStateSnapshot("bundle", "program", data)),
+        )
+        val plan = (PromptCompiler().compile(input) as CompilationResult.Success).plan
+        val connections = ModelProtocol.entries.map { connection(it) } +
+            connection(ModelProtocol.OPENAI_RESPONSES).copy(replyOutputMode = ReplyOutputMode.READ_WRITE)
+        for (target in connections) {
+            val body = GenerationRequestMapper.map(target, plan.withReplyOutput(target, false)).body().toString()
+            assertTrue("location: harbor" in body)
+            assertFalse("hidden-event" in body)
+        }
+    }
+
+    @Test
+    fun savedMvuMessagesKeepTheirOriginalContextLabel() {
         val base = plan()
         val state = PreparedMessage(MessageRole.SYSTEM, "current stat_data", PromptOrigin("mvu-state", listOf("mvu-stat-data")))
         for (index in listOf(2, 3)) {

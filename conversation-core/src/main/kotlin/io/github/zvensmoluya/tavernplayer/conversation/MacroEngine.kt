@@ -158,11 +158,10 @@ class MacroEngine {
         text: String,
         context: MacroContext,
         transaction: MacroTransaction,
-        onRootState: ((String) -> Unit)? = null,
     ): MacroEvaluation {
         if (text.isEmpty()) return MacroEvaluation(text, emptyList())
         val diagnostics = mutableListOf<CompilationDiagnostic>()
-        val expanded = resolveDocument(text, context, transaction, diagnostics, 0, onRootState)
+        val expanded = resolveDocument(text, context, transaction, diagnostics, 0)
         val postProcessed = TRIM_MARKER.replace(expanded, "")
         val bounded = if (postProcessed.length > MAX_OUTPUT_CHARS) {
             diagnostics += warning("MACRO_OUTPUT_LIMIT", "Macro 展开结果超过 1 MiB，已截断")
@@ -179,13 +178,12 @@ class MacroEngine {
         transaction: MacroTransaction,
         diagnostics: MutableList<CompilationDiagnostic>,
         depth: Int,
-        onRootState: ((String) -> Unit)? = null,
     ): String {
         if (depth >= MAX_DEPTH) {
             diagnostics += warning("MACRO_DEPTH_LIMIT", "Macro 嵌套超过 $MAX_DEPTH 层，剩余内容保持原文")
             return source
         }
-        var current = resolveScopedIf(SCOPED_COMMENT.replace(source, ""), context, transaction, diagnostics, depth, onRootState)
+        var current = resolveScopedIf(SCOPED_COMMENT.replace(source, ""), context, transaction, diagnostics, depth)
         repeat(MAX_DEPTH - depth) {
             var resolvedAny = false
             val next = buildString {
@@ -206,22 +204,16 @@ class MacroEngine {
                     }
                     val replacement = resolveToken(token, match.value, context, transaction, diagnostics, depth + 1)
                     if (replacement != match.value) resolvedAny = true
-                    val start = length
                     if (parsed.name.equals("format_message_variable", true) && replacement != match.value) {
                         // Upstream counts the whole expanded prefix on the original source line,
                         // including newlines produced by an earlier formatted macro.
                         val prefixLength = length - sourceLineOutputStart
                         append(replacement.replace("\n", "\n" + " ".repeat(prefixLength)))
                     } else append(replacement)
-                    // Record only a rendered root in the document, never a condition, argument or subpath.
-                    if (onRootState != null && replacement != match.value && parsed.arguments.singleOrNull() == "stat_data" &&
-                        (parsed.name.equals("get_message_variable", true) || parsed.name.equals("format_message_variable", true))) {
-                        onRootState(substring(start))
-                    }
                 }
                 append(current, cursor, current.length)
             }
-            val scoped = resolveScopedIf(next, context, transaction, diagnostics, depth, onRootState)
+            val scoped = resolveScopedIf(next, context, transaction, diagnostics, depth)
             if (scoped != next) resolvedAny = true
             current = scoped
             if (!resolvedAny) return current
@@ -236,14 +228,13 @@ class MacroEngine {
         transaction: MacroTransaction,
         diagnostics: MutableList<CompilationDiagnostic>,
         depth: Int,
-        onRootState: ((String) -> Unit)?,
     ): String {
         var current = source
         repeat(MAX_DEPTH - depth) {
             val opening = current.findScopedIfOpening() ?: return current
             if (opening.first > 0) {
                 val prefix = current.substring(0, opening.first)
-                val resolvedPrefix = resolveDocument(prefix, context, transaction, diagnostics, depth + 1, onRootState)
+                val resolvedPrefix = resolveDocument(prefix, context, transaction, diagnostics, depth + 1)
                 if (resolvedPrefix != prefix) {
                     current = resolvedPrefix + current.substring(opening.first)
                     return@repeat
@@ -316,7 +307,7 @@ class MacroEngine {
             } else {
                 ""
             }
-            val replacement = resolveDocument(chosen, context, transaction, diagnostics, depth + 1, onRootState).trim()
+            val replacement = resolveDocument(chosen, context, transaction, diagnostics, depth + 1).trim()
             current = current.replaceRange(opening.first, close.last + 1, replacement)
         }
         return current

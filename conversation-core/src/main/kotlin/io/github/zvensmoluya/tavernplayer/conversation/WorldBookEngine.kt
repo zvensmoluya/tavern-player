@@ -52,7 +52,6 @@ data class WorldBookEntryText(
     val bookId: String,
     val entryId: String,
     val content: String,
-    val carriesFullState: Boolean = false,
 )
 
 data class WorldBookActivationResult(
@@ -94,11 +93,6 @@ class WorldBookEngine(
 
         val preparedContent = java.util.IdentityHashMap<WorldBookEntryDefinition, String>()
         val sourceBooks = java.util.IdentityHashMap<WorldBookEntryDefinition, String>()
-        val stateSources = mutableSetOf<Pair<String, String>>()
-        // The macro hides private fields recursively. Only an unfiltered object can replace the full checkpoint.
-        val completeState by lazy {
-            macroContext.legacyStateJson?.let { it.startsWith('{') && MessageVariableFormatter.format(it, yaml = false) == it } == true
-        }
         books.forEach { book ->
             activationOverrides.books[book.id]?.let { enabled ->
                 trace += CompilationTraceEntry(
@@ -124,14 +118,9 @@ class WorldBookEngine(
                 forcedEntries[book.id].orEmpty(),
             ) { originalEntry ->
                 val prepared = prepareEntry(book.id, originalEntry, transaction)
-                var rootState: String? = null
-                val content = prepared?.content ?: run {
-                    macroEngine.evaluate(originalEntry.content, macroContext, transaction) { rootState = it }.also {
-                        diagnostics += it.diagnostics
-                    }.text
-                }
+                val content = prepared?.content ?: macroEngine.evaluate(originalEntry.content, macroContext, transaction)
+                    .also { diagnostics += it.diagnostics }.text
                 val entry = originalEntry.copy(content = content)
-                if (rootState?.let { it in content } == true && completeState) stateSources += book.id to entry.id
                 sourceBooks[entry] = book.id
                 if (prepared != null) preparedContent[entry] = prepared.promptText
                 activated += entry
@@ -195,7 +184,7 @@ class WorldBookEngine(
                 // Depth groups trim the outside of the joined text before restoring literal
                 // markers. Verify the visible entry, keeping all whitespace inside its body.
                 val visible = if (entry.position == WorldBookPosition.AT_DEPTH && !required(entry)) text.trim() else text
-                WorldBookEntryText(bookId, entry.id, visible, text == entry.content && (bookId to entry.id) in stateSources)
+                WorldBookEntryText(bookId, entry.id, visible)
             },
         )
     }

@@ -183,7 +183,9 @@ C-05 JSON SHA-256 为 `68c9429e69a9c38d8e8b79cace03675c99ca48830ed25a49ac89ce61d
 
 `test/browser/complex.test.mjs` 按原件哈希读取四个复杂 PNG 样本的原始页面，验证开局候选选择、五次点击后改 Regex 并选择另一个开局、状态面板、标签切换及省略 body 结束标签的 HTML。测试使用生产网页外壳及接口；桥接保存模拟，初始变量由原件 initvar YAML 构造，装饰媒体/字体不加载；不把它宣称为完整 Android 或真实模型验收。另有 Kotlin 核心测试验证实际存储模型与 Display/Prompt 分离，应用测试验证真实保存、延迟刷新与后续消息操作。
 
-`get_message_variable` / `format_message_variable` 现在也读取 `stat_data` 下的点路径和数字数组下标；精确对象键优先，缺失值输出 null，继续过滤私有字段。MVU QuickJS 宿主的 `substitudeMacros` 在解析初始化 YAML 和回复更新前替换当前 `user` / `char`，避免未展开占位符被 YAML 当作复杂映射键。其他 ST 宏并未因此全部接入。
+`get_message_variable` / `format_message_variable` 支持 `stat_data` 下的点路径和数字数组下标。精确对象键优先，缺失值输出 null，展开时递归过滤以 `$` 开头的键。Player 不另发完整状态或固定提醒。卡片需要模型看到某个数值时，可在对应设定条目中写入 `{{get_message_variable::stat_data.score}}` 等宏。只用 EJS 根据分数选择一段描述时，模型看到的是模板输出的描述。
+
+MVU QuickJS 宿主的 `substitudeMacros` 在解析初始化 YAML 和回复更新前替换当前 `user` / `char`，避免未展开占位符被 YAML 当作复杂映射键。其他 ST 宏并未因此全部接入。
 
 原生测试 `localComplexOriginalsPrepareCompileAndAcceptACompletedReply` 按哈希读取四份原件，执行真实导入与程序准备、MVU 初始化、显示投影和 Prompt/EJS 编排，再用确定性 JSONPatch 回复修改一个数值字段，保存恢复检查点并编排下一轮。它不请求真实模型，也不执行 Android WebView；浏览器测试和原生测试是两侧互补证据，不等于已在手机上完成所有剧情分支。
 

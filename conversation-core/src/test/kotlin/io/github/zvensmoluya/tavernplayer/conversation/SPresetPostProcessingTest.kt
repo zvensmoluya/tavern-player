@@ -75,12 +75,12 @@ class SPresetPostProcessingTest {
     }
 
     @Test
-    fun requiredContentStateContractsAndSignedMessagesRemainBoundaries() {
+    fun requiredContentTurnGuidanceAndSignedMessagesRemainBoundaries() {
         val protected = listOf(
             message(SYSTEM, "pinned").copy(required = true),
             message(ASSISTANT, "signed").copy(reasoning = listOf(ReasoningBlock("r", "s")), adapterId = "adapter"),
-        ) + listOf(TURN_GUIDANCE_STAGE, "mvu-state")
-            .map { message(SYSTEM, it).copy(origin = PromptOrigin(it, listOf("id"))) }
+            message(SYSTEM, "guidance").copy(origin = PromptOrigin(TURN_GUIDANCE_STAGE, listOf("id"))),
+        )
         for (mode in listOf("merge", "single", "strict")) {
             val result = (listOf(message(USER, "before")) + protected + message(USER, "after")).processed(mode)
             for ((index, message) in protected.withIndex()) assertSame(message, result[index + 1])

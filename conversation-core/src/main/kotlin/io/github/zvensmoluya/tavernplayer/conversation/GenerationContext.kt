@@ -48,7 +48,7 @@ internal fun PreparedMessage.contextTitle(promptName: String? = null): String {
         }
         "dialogue-example" -> "角色卡 · 示例对话"
         "control" -> "预设 · 对话指令"
-        "mvu-state" -> "对话状态"
+        "mvu-state" -> "对话状态" // Saved requests from before automatic MVU injection was removed.
         else -> when (role) {
             MessageRole.USER -> "用户消息"
             MessageRole.ASSISTANT -> "角色消息"

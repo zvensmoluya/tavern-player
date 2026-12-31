@@ -5,7 +5,7 @@ import io.github.zvensmoluya.tavernplayer.content.SUPPORTED_SPRESET_POST_MODES
 /** Keep player-owned text in its original message, role and request slot. */
 val PreparedMessage.isSPresetProtected: Boolean
     get() = required || injection != null || origin.stage == PLAYMATE_STORY_STAGE ||
-        origin.stage == TURN_GUIDANCE_STAGE || origin.stage == "mvu-state"
+        origin.stage == TURN_GUIDANCE_STAGE
 
 /** ST postProcessPrompt operates on the request before routing to a provider, including custom URLs.
  * The text-only PreparedMessage model has no tool role, so *_tools has identical semantics here.

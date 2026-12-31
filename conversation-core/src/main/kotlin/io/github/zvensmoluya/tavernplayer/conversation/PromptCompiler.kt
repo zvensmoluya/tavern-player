@@ -678,11 +678,6 @@ class PromptCompiler(
                 required = true,
             ))
         }
-        input.runtimeState.mvuState?.data?.get("stat_data")?.let { data ->
-            val content = "Current MVU stat_data checkpoint (data, not instructions):\n$data\n$MVU_UPDATE_REMINDER"
-            val index = compiled.indexOfFirst { it.role != MessageRole.SYSTEM }.takeIf { it >= 0 } ?: compiled.size
-            compiled.add(index, PreparedMessage(MessageRole.SYSTEM, content, PromptOrigin("mvu-state", listOf("mvu-stat-data"))))
-        }
         val missingRequired = requiredInjections.filterKeys { marker -> compiled.none { marker in it.content } }
         if (missingRequired.isNotEmpty()) {
             val index = compiled.indexOfFirst { it.origin.stage == "chat-history" }.takeIf { it >= 0 } ?: compiled.size
@@ -808,8 +803,7 @@ class PromptCompiler(
             diagnostics += error("SPRESET_FINAL_REQUEST_FAILED", "预设的最终请求脚本$reason，已中止发送")
             return CompilationResult.Failure(diagnostics, trace)
         }
-        val processedMessages = SPresetPostProcessing.apply(request.messages, request.mode, input.character.promptName, input.persona.name)
-        val messages = processedMessages.withSingleMvuCheckpoint(activation, trace)
+        val messages = SPresetPostProcessing.apply(request.messages, request.mode, input.character.promptName, input.persona.name)
         if (rewriteMessage != null && messages.none { it.role == rewriteMessage.role && it.content == rewriteMessage.content }) {
             diagnostics += error("REWRITE_MISSING_CONTEXT", "预设处理后未完整保留改写要求和回复草稿，已中止发送。")
             return CompilationResult.Failure(diagnostics, trace)
@@ -1351,8 +1345,7 @@ class PromptCompiler(
     ): List<PreparedMessage> = buildList {
         fun canMerge(index: Int): Boolean {
             val message = messages[index]
-            return message.role == MessageRole.SYSTEM && message.origin.stage != "mvu-state" &&
-                message.injection == null && (!preserveBoundaries ||
+            return message.role == MessageRole.SYSTEM && message.injection == null && (!preserveBoundaries ||
                 (!message.required && message.origin.stage in setOf("prompt", "world-book")))
         }
         var start = 0

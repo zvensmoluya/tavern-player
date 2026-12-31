@@ -32,17 +32,16 @@ class GenerationProjectionTest {
     private val rootEntry = WorldBookEntryDefinition("root", constant = true,
         content = "state={{get_message_variable::stat_data}}", position = WorldBookPosition.AT_DEPTH, depth = 0)
 
-    @Test fun `full MVU macros retain both author placements and the fixed reminder`() {
+    @Test fun `full MVU macros retain author placements without adding or pinning messages`() {
         val yaml = rootEntry.copy(id = "yaml", content = "variables:\n  {{format_message_variable::stat_data}}",
             position = WorldBookPosition.BEFORE_CHARACTER)
         val padded = rootEntry.copy(content = "  \n${rootEntry.content}\n\n")
         for (entries in listOf(listOf(rootEntry), listOf(padded), listOf(yaml), listOf(yaml, rootEntry))) {
             val request = withState().withEntries(*entries.toTypedArray())
             val result = plan(request)
-            val detail = result.messages.single { it.origin.stage == "mvu-state" }
-            assertEquals(MVU_UPDATE_REMINDER, detail.content)
+            assertFalse(result.messages.any { it.origin.stage == "mvu-state" })
             assertEquals(entries.size, result.messages.count { "harbor" in it.content })
-            assertTrue(result.messages.any { it.required && "harbor" in it.content })
+            assertFalse(result.messages.any { it.required && "harbor" in it.content })
             assertEquals(entries.size, result.worldBookEvidence.size)
             assertTrue(result.worldBookEvidence.all { e -> e.messageIndices.any { e.text in result.messages[it].content } })
             if (rootEntry in entries) assertTrue(result.messages.last().content.contains("state=$state"))
@@ -50,49 +49,55 @@ class GenerationProjectionTest {
         }
     }
 
-    @Test fun `partial changed or absent MVU data keeps the full checkpoint even with matching literals`() {
-        val rule = RegexDefinition("edit", "edit", "harbor", "elsewhere",
-            placements = setOf(RegexPlacement.WORLD_INFO), promptOnly = true)
+    @Test fun `stored MVU state alone never adds messages when the entry is absent or disabled`() {
         val base = withState()
         val before = rootEntry.copy(position = WorldBookPosition.BEFORE_CHARACTER)
         val disabled = input.preset.copy(promptOrder = input.preset.promptOrder.map {
             if (it.identifier == "worldInfoBefore") it.copy(enabled = false) else it
         })
-        val changed = base.withEntries(rootEntry)
+        val playerDisabled = ConversationWorldBookState(playerOverrides = mapOf(
+            "book" to mapOf("root" to WorldBookEntryOverride(mode = WorldBookEntryMode.DISABLED))))
         val requests = listOf(
             base,
-            base.withEntries(rootEntry.copy(content = "{{get_message_variable::stat_data.score}}")),
-            base.withEntries(rootEntry.copy(content = "literal $state")),
+            base.withEntries(rootEntry).copy(worldBookState = playerDisabled),
             base.withEntries(rootEntry.copy(content = "{{if false}}{{get_message_variable::stat_data}}{{/if}}")),
             base.withEntries(rootEntry.copy(probability = 0)),
             base.withEntries(before).copy(preset = disabled),
-            changed.copy(character = changed.character.copy(regexScripts = listOf(rule))),
         )
         for (request in requests) {
-            val checkpoint = plan(request).messages.single { it.origin.stage == "mvu-state" }
-            assertTrue(checkpoint.content, state in checkpoint.content)
-            assertTrue(MVU_UPDATE_REMINDER in checkpoint.content)
+            val result = plan(request)
+            assertEquals(plan(request.copy(runtimeState = input.runtimeState)).messages, result.messages)
+            assertEquals(base.runtimeState.mvuState, result.runtimeState.mvuState)
         }
-        val filtered = withState("""{"nested":{"${'$'}private":4,"score":1}}""").withEntries(rootEntry)
-        assertTrue(plan(filtered).messages.single { it.origin.stage == "mvu-state" }.content.contains("${'$'}private"))
     }
 
-    @Test fun `MVU proof follows the chosen branch and requires an intact row after the final script`() {
+    @Test fun `partial reads and world book regex edits do not bring back omitted MVU values`() {
+        val partial = plan(withState().withEntries(rootEntry.copy(content = "score={{get_message_variable::stat_data.score}}")))
+        assertEquals("score=5", partial.messages.last().content)
+        assertFalse(partial.messages.any { "harbor" in it.content })
+
+        val rule = RegexDefinition("edit", "edit", "harbor", "elsewhere",
+            placements = setOf(RegexPlacement.WORLD_INFO), promptOnly = true)
+        val base = withState().withEntries(rootEntry)
+        val changed = plan(base.copy(character = base.character.copy(regexScripts = listOf(rule))))
+        assertTrue("elsewhere" in changed.messages.last().content)
+        assertFalse(changed.messages.any { "harbor" in it.content })
+    }
+
+    @Test fun `private fields stay in the checkpoint and out of the preset script and final messages`() {
         val config = Json.parseToJsonElement("""
             {"extensions":{"SPreset":{"FinalRequestProcessing":{"enabled":true,"script":"x => x"}}}}
         """.trimIndent()).jsonObject
-        val request = withState().withEntries(rootEntry.copy(content = "{{if true}}${rootEntry.content}{{/if}}"))
+        val request = withState("""{"nested":{"${'$'}private":"hidden","score":1}}""")
+            .withEntries(rootEntry.copy(content = "{{if true}}${rootEntry.content}{{/if}}"))
             .copy(preset = input.preset.copy(source = config))
-        fun checkpoint(transform: (PreparedMessage) -> PreparedMessage?): String {
-            val result = plan(request.copy(spresetFinalRequest = SPresetFinalRequest { draft ->
-                draft.copy(messages = draft.messages.mapNotNull { if (it.origin.stage == "world-book") transform(it) else it })
-            }))
-            return result.messages.single { it.origin.stage == "mvu-state" }.content
-        }
-        assertEquals(MVU_UPDATE_REMINDER, checkpoint { it })
-        assertTrue(state in checkpoint { null })
-        assertTrue(state in checkpoint { it.copy(content = "rewritten") })
-        assertTrue(state in checkpoint { it.copy(origin = PromptOrigin("spreset-final-request", emptyList())) })
+        val result = plan(request.copy(spresetFinalRequest = SPresetFinalRequest { draft ->
+            assertEquals("""state={"nested":{"score":1}}""", draft.messages.last().content)
+            assertFalse(draft.messages.any { "hidden" in it.content || it.origin.stage == "mvu-state" })
+            draft.copy(messages = draft.messages.dropLast(1))
+        }))
+        assertFalse(result.messages.any { "hidden" in it.content || "score" in it.content || it.origin.stage == "mvu-state" })
+        assertEquals(request.runtimeState.mvuState, result.runtimeState.mvuState)
     }
 
     @Test fun `history and prompt regex writes are visible in this turn without becoming new checkpoint changes`() {

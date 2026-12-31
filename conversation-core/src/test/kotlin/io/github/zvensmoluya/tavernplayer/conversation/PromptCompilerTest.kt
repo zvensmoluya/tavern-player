@@ -254,7 +254,10 @@ class PromptCompilerTest {
     fun retiredStateDoesNotInjectAnExtraContractOrOverrideBrowserState() {
         val base = baseInput()
         val input = base.copy(
-            character = base.character.copy(nativeAdaptation = NativeAdaptation(sourceSha256 = base.character.sourceSha256)),
+            character = base.character.copy(
+                nativeAdaptation = NativeAdaptation(sourceSha256 = base.character.sourceSha256),
+                description = "Day: {{get_message_variable::stat_data.day}}",
+            ),
             runtimeState = base.runtimeState.copy(
                 conversationState = ConversationStateSnapshot(mapOf("retired" to JsonPrimitive("old-value"))),
                 mvuState = MvuStateSnapshot("bundle", "program", kotlinx.serialization.json.Json.parseToJsonElement(
@@ -262,7 +265,7 @@ class PromptCompilerTest {
             ),
         )
         val plan = (compiler.compile(input) as CompilationResult.Success).plan
-        assertTrue(plan.messages.any { "active-value" in it.content })
+        assertTrue(plan.messages.any { "Day: active-value" in it.content })
         assertFalse(plan.messages.any { "old-value" in it.content || it.origin.stage.startsWith("assistant-state") })
     }
 
