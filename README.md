@@ -16,7 +16,7 @@
 
 <p align="center">
   <strong>简体中文</strong> · <a href="readme-en.md">English</a><br>
-  <a href="https://github.com/zvensmoluya/tavern-player/releases">下载 APK</a> · <a href="#开始使用">开始使用</a> · <a href="docs/README.md">项目文档</a> · <a href="https://github.com/zvensmoluya/tavern-player/issues">反馈问题</a>
+  <strong><a href="https://github.com/zvensmoluya/tavern-player/releases/download/v0.2.0/tavern-player-0.2.0.apk">下载 APK · 0.2.0</a></strong> · <a href="https://github.com/zvensmoluya/tavern-player/releases/latest">版本说明</a> · <a href="#开始使用">开始使用</a> · <a href="docs/README.md">项目文档</a> · <a href="https://github.com/zvensmoluya/tavern-player/issues">反馈问题</a>
 </p>
 
 ---
@@ -26,8 +26,6 @@
 Tavern Player 是我自己每天都在用的 Android 原生酒馆客户端。用自己的 API 连接模型，不用部署酒馆服务器，也不用折腾 Termux。熟悉的 SillyTavern 角色卡、世界书、预设和正则都可以带过来。
 
 卡了，或者哪张卡跑不起来，[来找我](https://github.com/zvensmoluya/tavern-player/issues/new?template=bug_report.yml)。告诉我卡在哪一步就好，记得隐去密钥和私人对话。
-
-> 下文介绍的是正在准备发布的 **0.2.0**。[GitHub Releases](https://github.com/zvensmoluya/tavern-player/releases) 上的 0.1.0 试验版是早期版本，功能和界面有差异。
 
 ## 角色、预设、模型，然后聊天
 
@@ -65,7 +63,7 @@ Tavern Player 是我自己每天都在用的 Android 原生酒馆客户端。用
 
 ## 开始使用
 
-在 Android 8.0 及以上手机上打开 [GitHub Releases](https://github.com/zvensmoluya/tavern-player/releases)，下载附件里的 `.apk` 文件，打开后按系统提示安装。
+用 Android 8.0 及以上手机[下载 APK](https://github.com/zvensmoluya/tavern-player/releases/download/v0.2.0/tavern-player-0.2.0.apk)，打开文件，按系统提示安装。用过早期试验版的玩家可以保留原应用，两版的角色和对话各自保存。
 
 1. **导入角色**：在角色库选择 PNG / JSON 角色卡，或扫描 Tavern Shelf。没有模型连接也能先浏览角色内容。
 2. **连接模型**：在“模型”中添加连接。使用 OpenRouter 时只需填写 API Key 并选一个模型。其他服务可选择“自定义连接”。预设可以先使用内置“默认”。

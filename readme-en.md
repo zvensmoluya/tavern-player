@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="README.md">简体中文</a> · <strong>English</strong><br>
-  <a href="https://github.com/zvensmoluya/tavern-player/releases">Download APK</a> · <a href="#getting-started">Get started</a> · <a href="docs/README.md">Documentation</a> · <a href="https://github.com/zvensmoluya/tavern-player/issues">Report an issue</a>
+  <strong><a href="https://github.com/zvensmoluya/tavern-player/releases/download/v0.2.0/tavern-player-0.2.0.apk">Download APK · 0.2.0</a></strong> · <a href="https://github.com/zvensmoluya/tavern-player/releases/latest">Release notes</a> · <a href="#getting-started">Get started</a> · <a href="docs/README.md">Documentation</a> · <a href="https://github.com/zvensmoluya/tavern-player/issues">Report an issue</a>
 </p>
 
 ---
@@ -26,8 +26,6 @@
 Tavern Player is the native Android roleplay client I use every day. Bring your own model API and your favorite SillyTavern character cards, lorebooks, presets, and regex scripts. There's no server to set up and no need for Termux.
 
 If the app slows down or a card won't run, [let me know where you got stuck](https://github.com/zvensmoluya/tavern-player/issues/new?template=bug_report.yml). Keep API keys and private chats out of your report.
-
-> This page covers the upcoming **0.2.0** release. The earlier 0.1.0 preview on [GitHub Releases](https://github.com/zvensmoluya/tavern-player/releases) has a different interface and fewer features.
 
 ## Character, preset, model. Then chat.
 
@@ -60,7 +58,7 @@ What happens to variables when you switch replies? In our [ERA 1.4.6 test](docs/
 
 ## Getting started
 
-On Android 8.0 or later, download the `.apk` attachment from [GitHub Releases](https://github.com/zvensmoluya/tavern-player/releases). Open it and follow the installation prompts. The app interface is in Chinese.
+On Android 8.0 or later, [download the APK](https://github.com/zvensmoluya/tavern-player/releases/download/v0.2.0/tavern-player-0.2.0.apk), open it, and follow the installation prompts. The app interface is in Chinese. If you used the early preview, keep it installed to access your old characters and conversations. The two apps store their data separately.
 
 1. **Import a character.** Pick a PNG / JSON card in the character library, or scan Tavern Shelf. You can browse character content before connecting a model.
 2. **Connect a model.** In model settings, add an OpenRouter connection with your API key or choose a custom connection. Select a model and start with the built-in default preset.
