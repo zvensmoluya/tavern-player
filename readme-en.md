@@ -11,7 +11,6 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Android-8.0%2B-782C40?style=flat-square" alt="Android 8.0 and above">
-  <img src="https://img.shields.io/badge/Status-In_Development-54434B?style=flat-square" alt="In development">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-782C40?style=flat-square" alt="AGPL-3.0-only"></a>
 </p>
 
@@ -22,9 +21,13 @@
 
 ---
 
-Tavern Player is an Android-native roleplay client built for the ecosystem that grew around SillyTavern.
+**Download the APK, install it, import a character card, and play.**
 
-Character cards carry lore, regex, presentation tricks, and years of community experimentation. We want to keep those capabilities without asking players to manage them all.
+Tavern Player is the native Android roleplay client I use every day. Bring your own model API and your favorite SillyTavern character cards, lorebooks, presets, and regex scripts. There's no server to set up and no need for Termux.
+
+If the app slows down or a card won't run, [let me know where you got stuck](https://github.com/zvensmoluya/tavern-player/issues/new?template=bug_report.yml). Keep API keys and private chats out of your report.
+
+> This page covers the upcoming **0.2.0** release. The earlier 0.1.0 preview on [GitHub Releases](https://github.com/zvensmoluya/tavern-player/releases) has a different interface and fewer features.
 
 ## Character, preset, model. Then chat.
 
@@ -47,22 +50,26 @@ The complicated parts can stay underneath. They don't all need to become setting
 | **Find a conversation again** | Early player messages supply the conversation title. Tap the pencil in the list to pick another line you wrote or enter a name. |
 | **Export a conversation** | Preview the whole conversation or keep only character replies to leave out writing instructions. Edit the title, replace your name, or select a passage. Save as Word (DOCX), plain text (TXT), or EPUB, copy the text, or open it in a reader. |
 | **Choose how replies read** | Use the built-in default or import an ST OpenAI / Chat Completion Preset. Adjust, restore, save copies, and export without losing imported fields. Connect services using supported OpenAI, Anthropic, and Gemini protocols. |
-| **Experience authored interactions** | A native input bar accompanies a web message surface. Author HTML/JS runs within declared host capabilities, with compilation-free MVU/EJS preparation. |
+| **Play interactive cards** | Use the creator's HTML/JS panels, pick story options, and follow changing stats as you play. |
 | **Keep the conversation going** | Choose greetings, regenerate replies, switch variants, edit history, or fork from an original or edited message and revisit its source. Character snapshots and runtime state persist across process restarts. |
+| **Invite a playmate** | React to a twist, talk about a character, or get help writing your next line. The side chat stays separate from the story. |
 
-The project is in development. The single-character conversation loop is available; see the [product scope](docs/product-direction.md) and [web runtime contract](docs/web-runtime.md) for compatibility boundaries.
+The library, conversation management, and composer are native Android UI. A WebView renders messages and interactive pages. Tavern Player assembles the model request and saves the story state. It supports MVU, EJS, and a [subset of Tavern Helper APIs](docs/web-runtime.md#接口范围).
+
+What happens to variables when you switch replies? In our [ERA 1.4.6 test](docs/reference/community-samples.md#2026-11-26-发送路径核查) on an Android emulator, two simulated replies left the player with 8 or 15 coins. After we switched back to the first reply and reloaded the conversation, the next request still had 8 coins in the lorebook text.
 
 ## Getting started
 
-Download the experimental `.apk` from [GitHub Releases](https://github.com/zvensmoluya/tavern-player/releases), open it on Android 8.0 or later, and allow installation from that source when prompted. Choose the APK attachment, not the automatically generated Source code archive.
-
-The experimental app uses a separate application ID and a debug signing key. It can coexist with a future release app, but data is not migrated automatically and a different signature prevents an in-place update. The first build passed compilation, lint, and signature checks; installation and chat on a physical device have not yet been verified. See the [experimental build guide](docs/experimental-build.md).
+On Android 8.0 or later, download the `.apk` attachment from [GitHub Releases](https://github.com/zvensmoluya/tavern-player/releases). Open it and follow the installation prompts. The app interface is in Chinese.
 
 1. **Import a character.** Pick a PNG / JSON card in the character library, or scan Tavern Shelf. You can browse character content before connecting a model.
 2. **Connect a model.** In model settings, add an OpenRouter connection with your API key or choose a custom connection. Select a model and start with the built-in default preset.
 3. **Start a conversation.** Open the character details and start a new conversation with one of the card's greetings.
 
-Your default identity, global world books, and imported presets are optional. To build the app from source, see [Development and verification](#development-and-verification).
+Your default identity, global world books, and imported presets are optional. Generating a reply sends the conversation and relevant character settings to your chosen model service. Your provider may charge for requests.
+
+<details>
+<summary><strong>While you play — model switching, writing guidance, rewrites, side chat, and notifications</strong></summary>
 
 To keep several models handy, open **模型**, tap **添加模型** under a connection, and star the models you use. In chat, open **更多 → 模型** and pick a model under its connection. All conversations share one selection for new replies, regenerations, and rewrites. The model name appears beside **正在生成…** while the reply is in progress.
 
@@ -81,6 +88,8 @@ Edit the built-in playmate’s name and personality under **内置玩伴人设**
 The playmate follows your main model by default and can use a different connection, model, and player identity. Its preset library is separate. Import a preset or copy one from the main library. Under **批量调整**, search prompts or text processing rules, delete selected entries, keep only selected entries, or remove disabled entries. The last two actions cover the entire category, including hidden search results. Check the preview before confirming. You can undo a deletion before the next edit. Save the draft to apply it.
 
 Enable background reply notifications under **My** to hear when a reply finishes, ends early or fails while the app is in the background. Notifications hide names and chat content. Tap to return to the conversation. Android may stop the app before a reply finishes.
+
+</details>
 
 ## Capability and compatibility details
 
@@ -114,8 +123,6 @@ Conversations use the web message surface. Provider, endpoint, custom headers/bo
 
 Shelf reception is available from the character library. Android 17 requests local network permission before the first reception.
 
-The legacy character-card adaptation pipeline (Native Adaptation) is deprecated. New conversations run author pages in a WebView. The conversation list shows web conversations only. Start a new conversation from the character details to play a character previously used in native mode.
-
 See the [architecture](docs/architecture.md) for implementation details, the [web runtime contract](docs/web-runtime.md) for execution and recovery limits, and the [documentation index](docs/README.md) for verification records.
 
 </details>
@@ -134,15 +141,13 @@ Most technical documentation is currently in Chinese.
 
 ## Development and verification
 
-For an installable trial APK, run `./gradlew.bat :app:assembleExperimental`. It uses a separate application ID and the local debug signing key, so it can coexist with the release app. Data is separate, and a different signing key prevents an in-place update. See the [experimental build guide](docs/experimental-build.md) (Chinese).
-
 Build with the repository's Gradle Wrapper. Configure the Android SDK and make Node.js and npm available on the command line; the build prepares the web and MVU runtime assets.
 
 ```powershell
 .\gradlew.bat :app:assembleDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Development and release builds install side by side and keep separate data. See [building and updating releases](docs/release.md) (Chinese).
 
 <details>
 <summary><strong>Regression checks and local compatibility fixtures</strong></summary>

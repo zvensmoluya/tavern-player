@@ -11,7 +11,6 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Android-8.0%2B-782C40?style=flat-square" alt="Android 8.0 及以上">
-  <img src="https://img.shields.io/badge/Status-In_Development-54434B?style=flat-square" alt="开发中">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-782C40?style=flat-square" alt="AGPL-3.0-only"></a>
 </p>
 
@@ -22,11 +21,13 @@
 
 ---
 
-Tavern Player 是一个面向 Android 的原生角色扮演客户端。
+**下载，安装，导入角色卡，开玩。**
 
-SillyTavern 和社区已经积累了非常丰富的内容生态：角色卡、世界书、预设、Regex，以及各种长期演化出来的玩法。
+Tavern Player 是我自己每天都在用的 Android 原生酒馆客户端。用自己的 API 连接模型，不用部署酒馆服务器，也不用折腾 Termux。熟悉的 SillyTavern 角色卡、世界书、预设和正则都可以带过来。
 
-我们想保留这些能力，但不希望玩家必须先学会管理它们。
+卡了，或者哪张卡跑不起来，[来找我](https://github.com/zvensmoluya/tavern-player/issues/new?template=bug_report.yml)。告诉我卡在哪一步就好，记得隐去密钥和私人对话。
+
+> 下文介绍的是正在准备发布的 **0.2.0**。[GitHub Releases](https://github.com/zvensmoluya/tavern-player/releases) 上的 0.1.0 试验版是早期版本，功能和界面有差异。
 
 ## 角色、预设、模型，然后聊天
 
@@ -54,22 +55,26 @@ SillyTavern 和社区已经积累了非常丰富的内容生态：角色卡、�
 | **导出对话** | 在聊天「更多 → 导出对话」预览完整对话，或选「仅角色回复」去掉写作指令。可修改标题、替换名字、截取片段，保存为 Word 文档（DOCX）、纯文本（TXT）或电子书（EPUB），也能直接复制或用阅读器打开。 |
 | **调整回复风格** | 使用内置默认预设，或导入 ST OpenAI / Chat Completion Preset；支持调整、恢复、另存为和无损导出。连接支持 OpenAI、Anthropic、Gemini 协议的模型服务。 |
 | **按剧情调整提示词** | 预设、角色设定与世界书可以通过 [EJS 提示词模板](docs/reference/prompt-template.md)读取本轮变量、选择内容并插入消息。 |
-| **体验作者的玩法** | 原生输入栏搭配网页消息区，在已声明的宿主范围内运行作者 HTML/JS，并免编译准备 MVU/EJS。 |
+| **玩前端卡** | 直接运行作者写的 HTML/JS，操作互动面板、选择剧情选项、查看随剧情变化的状态栏。 |
 | **让对话继续下去** | 选择开场、重新生成、切换候选、修正历史文字，或从某句原话或改写另开分支，再回到分叉原处；保存角色快照和运行状态，进程重启后恢复。 |
+| **和玩伴聊剧情** | 在场外一起吐槽角色、讨论剧情，或者请她帮你想想下一句怎么回。侧聊单独保存，不会写进故事。 |
 
-项目仍在开发中。单角色对话闭环已可用，具体兼容范围见[产品边界](docs/product-direction.md)和[网页运行契约](docs/web-runtime.md)。
+角色库、对话管理和输入栏都是原生界面。消息区用 WebView 展示正文和作者设计的互动页面。播放器负责对话编排和存档，支持 MVU、EJS 和部分酒馆助手接口。依赖特定扩展的卡片，可以对照[接口范围](docs/web-runtime.md#接口范围)。
+
+切回另一条回复，变量也会跟着回去吗？我们在 Android 模拟器上用 ERA 1.4.6 做过[候选切换与读档测试](docs/reference/community-samples.md#2026-11-26-发送路径核查)。两条模拟回复里的余额分别是 8 和 15，切回第一条再读档，下一轮请求的世界书里仍是 8。
 
 ## 开始使用
 
-先从 [GitHub Releases](https://github.com/zvensmoluya/tavern-player/releases) 下载试验版 `.apk`，在 Android 8.0 及以上手机上打开并按提示允许安装来源。请下载 APK 附件，不是页面自动提供的 Source code 压缩包。
-
-当前试验版使用独立包名和调试签名，可与未来正式版并存，数据不自动迁移；换签名不能直接覆盖更新。首版已通过构建、lint 和签名检查，尚未完成真机安装与聊天验收。详见[试验版说明](docs/experimental-build.md)。
+在 Android 8.0 及以上手机上打开 [GitHub Releases](https://github.com/zvensmoluya/tavern-player/releases)，下载附件里的 `.apk` 文件，打开后按系统提示安装。
 
 1. **导入角色**：在角色库选择 PNG / JSON 角色卡，或扫描 Tavern Shelf。没有模型连接也能先浏览角色内容。
 2. **连接模型**：在“模型”中添加连接。使用 OpenRouter 时只需填写 API Key 并选一个模型。其他服务可选择“自定义连接”。预设可以先使用内置“默认”。
 3. **开始对话**：进入角色详情，选择“开始新对话”，从角色提供的开场进入故事。
 
-“我的身份”可以按需填写；全局世界书和导入预设也都是可选项。需要从源码构建时，见下方[开发与验证](#开发与验证)。
+“我的身份”、全局世界书和导入预设都是可选项。生成回复会把对话和相关设定发给你选择的模型服务，可能产生费用。
+
+<details>
+<summary><strong>边玩边看 · 切换模型、本轮提示、改写、玩伴和后台通知</strong></summary>
 
 想轮换几个模型，可以在「模型」页找到对应连接，点「添加模型」，给常用的模型点星标。聊天时打开「更多 → 模型」，按连接直接点选。所有对话共用一个当前模型，发送、重新生成和改写都使用它。「正在生成…」旁会显示这次使用的模型名，回复结束后消失。
 
@@ -90,6 +95,8 @@ SillyTavern 和社区已经积累了非常丰富的内容生态：角色卡、�
 「玩伴预设」可以导入或从主笔预设复制。想精简预设，在「批量调整」选「提示词」或「文本处理」，按名字和内容搜索，勾选后点「删除」。更多菜单里的「仅保留所选」会删除这一类中未选中的可删项，包含搜索结果以外的内容。「清理已停用」保留条件控制和未编排的提示词。确认前可以核对清单，继续编辑前可以撤销，返回预设页保存后生效。改动玩伴预设不会影响主笔。
 
 在「我的」打开「后台回复通知」，应用退到后台后会在主对话回复完成、中断或失败时提醒。通知隐藏角色名与聊天内容，点击可回到原对话。提醒默认关闭，系统回收进程后无法继续接收或发出提醒。
+
+</details>
 
 ## 能力与兼容细节
 
@@ -142,8 +149,6 @@ SillyTavern 和社区已经积累了非常丰富的内容生态：角色卡、�
 
 Shelf 接收入口位于角色库首页。Android 17 会在首次接收前请求本地网络权限；独立 World Book 导入全局世界书列表，默认不启用。
 
-旧的角色卡原生适配（Native Adaptation）已弃用。新对话通过 WebView 运行作者页面，旧原生会话退出对话列表。要继续游玩该角色，请从角色详情新建网页对话。
-
 </details>
 
 ## 项目文档
@@ -158,15 +163,13 @@ Shelf 接收入口位于角色库首页。Android 17 会在首次接收前请求
 
 ## 开发与验证
 
-想先打一个可直接安装的试验包，可以使用 `./gradlew.bat :app:assembleExperimental`。试验版使用独立包名和本机调试签名，可与正式版并存；数据独立，换签名不能直接覆盖。详见[本地试验版说明](docs/experimental-build.md)。
-
 使用仓库内的 Gradle Wrapper 构建 Android 工程。需要配置 Android SDK，并让 Node.js 与 npm 在命令行可用；构建会准备网页与 MVU 运行资源。
 
 ```powershell
 .\gradlew.bat :app:assembleDebug
 ```
 
-生成的调试 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。
+生成的开发版位于 `app/build/outputs/apk/debug/app-debug.apk`。开发版与正式版可以同时安装，数据各自保存。详见[正式版构建与更新](docs/release.md)。
 
 <details>
 <summary><strong>回归检查与本地兼容性材料</strong></summary>

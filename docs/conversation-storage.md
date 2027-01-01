@@ -89,6 +89,8 @@ Room 2.8.4 使用 KSP 生成 DAO，开启 WAL。schema 1 至 4 保存在 `app/sc
 
 2026-11-28 大字段恢复验证：Room 回归用例把超过 2 MiB 的多字节预设写入生成日志，关闭数据库后重开，校验预设内容、部分回复、中断状态和再次打开的结果。`RoomConversationRepositoryTest` 与 `ChatViewModelTest` 共 42 项通过。在读取窗口为 2 MiB 的 Android 手机上覆盖更新后，原会话成功打开；前序历史校验值相同，末条回复原文与更新前按序拼接的已保存正文事件逐字节一致，界面可见恢复正文。
 
+### 2026-09-15 首次接入 Room 的本地验证
+
 新增真实文件 SQLite 测试覆盖完整旧数据对照、损坏导入续跑、草稿隔离/过期拒绝、跨会话身份拒绝、事件连续性、最终事务回滚，以及原始文本/推理签名/尾随用量恢复。Session 测试在最终事务内部制造失败，断言 UI 和数据库仍为 STREAMING，重试后一次完成且模型调用次数不增加。
 
 已执行并通过：
@@ -98,4 +100,4 @@ Room 2.8.4 使用 KSP 生成 DAO，开启 WAL。schema 1 至 4 保存在 `app/sc
 - `tools/web-runtime` 下执行 `npm test`（43 项）与 `node --test --test-concurrency=1 test/browser/*.test.mjs`（14 项），全部通过。
 - 最终 lint 为 0 errors、16 warnings；`git diff --check` 与七份相关 Markdown 的本地链接检查通过。
 
-lint 曾发生一次 JAR 类路径读取异常；JAR 完整性检查正常，随后使用新 Gradle 进程完成验证，没有禁用规则。`adb devices` 无设备，未执行仪器测试、真机进程终止、旋转/导航、WebView 完成页面、键盘输入、PSS/耗电或真实 Provider 验收。上述 JVM/浏览器结果不代表 Android 设备耗时。
+当日使用新 Gradle 进程解决了 lint 的 JAR 类路径读取异常，没有禁用规则。验证环境为 JVM 和桌面浏览器，未接入设备或真实 Provider。后续手机覆盖更新和大字段恢复结果见上方 11 月 28 日记录。

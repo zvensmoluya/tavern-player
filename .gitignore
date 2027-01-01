@@ -12,6 +12,10 @@ captures/
 local.properties
 *.keystore
 *.jks
+*.p12
+*.pfx
+*.apk
+*.apk.idsig
 .env
 .env.*
 !.env.example

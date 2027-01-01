@@ -13,7 +13,7 @@ Tavern Player 面向角色对话和剧情体验。请先阅读 [README](README.m
 ## 提交改动
 
 - 保持改动聚焦，说明用户可观察的变化；涉及行为边界时同步更新文档。
-- 使用仓库内 Gradle Wrapper。构建与试验包说明见 [README](README.md#开发与验证)和[试验版指南](docs/experimental-build.md)。
+- 使用仓库内 Gradle Wrapper。开发版构建见 [README](README.md#开发与验证)，发布流程见[正式版构建与更新](docs/release.md)。
 - 执行与改动直接相关的最小验证，在 PR 中列出实际执行的命令与结果。设备、权限、生命周期和安装更新行为需注明设备验证情况。
 - 不提交密钥、签名私钥、填入真实值的 `.env`、`local.properties`、本机绝对路径、构建产物或缓存。
 - 测试与文档中的社区素材使用中性编号和匿名称谓，通过夹具路径、哈希与实验记录追溯。

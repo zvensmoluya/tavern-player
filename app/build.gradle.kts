@@ -15,18 +15,19 @@ android {
         applicationId = "io.github.zvensmoluya.tavernplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
-        create("experimental") {
-            initWith(getByName("debug"))
-            applicationIdSuffix = ".experimental"
-            versionNameSuffix = "-experimental.1"
-            signingConfig = signingConfigs.getByName("debug")
-            matchingFallbacks += listOf("debug")
+        getByName("debug") {
+            versionNameSuffix = "-dev"
+        }
+        getByName("release") {
+            // The original application ID holds existing development conversations.
+            applicationIdSuffix = ".app"
+            isDebuggable = false
         }
     }
 
