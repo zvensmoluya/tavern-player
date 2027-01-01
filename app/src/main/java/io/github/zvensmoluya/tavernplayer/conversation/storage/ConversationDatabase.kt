@@ -92,6 +92,7 @@ data class VariantRow(@PrimaryKey val id: String, val turnId: String, val positi
 data class BlobRow(@PrimaryKey val id: String, val bytes: ByteArray)
 
 data class BlobSlice(val byteCount: Int, val bytes: ByteArray)
+data class BlobSize(val id: String, val byteCount: Int)
 
 @Entity(tableName = "generation", foreignKeys = [ForeignKey(entity = VariantRow::class,
     parentColumns = ["id"], childColumns = ["id"], onDelete = ForeignKey.CASCADE)])
@@ -117,6 +118,8 @@ data class ChunkRow(val generationId: String, val seq: Long, val kind: String, v
 @Entity(tableName = "legacy_import")
 data class ImportRow(@PrimaryKey val id: String, val sha256: String)
 
+internal const val BLOB_SWEEP_BATCH = 2048
+
 @Dao
 interface ConversationDao {
     @Query("SELECT * FROM conversation_summary WHERE id = :id") fun summary(id: String): ConversationSummary?
@@ -138,7 +141,13 @@ interface ConversationDao {
     @Query("SELECT * FROM conversation_turn WHERE conversationId = :id AND position < :before ORDER BY position DESC, id DESC LIMIT :limit")
     fun page(id: String, before: Int, limit: Int): List<TurnRow>
     @Query("SELECT * FROM variant WHERE turnId = :id ORDER BY position, id") fun variants(id: String): List<VariantRow>
+    @Query("SELECT id FROM variant WHERE turnId IN (:turnIds) ORDER BY turnId, position, id")
+    fun variantIds(turnIds: List<String>): List<String>
+    @Query("SELECT * FROM variant WHERE id IN (:ids)") fun variantsById(ids: List<String>): List<VariantRow>
     @Query("SELECT * FROM variant WHERE id = :id") fun variant(id: String): VariantRow?
+    @Query("SELECT id, length(bytes) AS byteCount FROM content_blob WHERE id IN (:ids)")
+    fun blobSizes(ids: List<String>): List<BlobSize>
+    @Query("SELECT * FROM content_blob WHERE id IN (:ids)") fun blobs(ids: List<String>): List<BlobRow>
     @Query("""
         SELECT length(bytes) AS byteCount,
                CASE WHEN :offset = 0 AND length(bytes) <= :limit THEN bytes
@@ -176,13 +185,15 @@ interface ConversationDao {
         ON p.conversationId = s.id WHERE s.executionMode = 'BROWSER')""")
     fun hasStreams(): Boolean
     @Query("SELECT * FROM generation WHERE id = :id") fun plan(id: String): PlanRow?
+    @Query("SELECT * FROM generation WHERE id IN (:ids)") fun plans(ids: List<String>): List<PlanRow>
     @Query("SELECT * FROM generation_part WHERE generationId = :id ORDER BY kind, position") fun planParts(id: String): List<PlanPartRow>
-    @Query("SELECT * FROM runtime_operation WHERE variantId = :id ORDER BY position, id") fun operations(id: String): List<OperationRow>
+    @Query("SELECT * FROM runtime_operation WHERE variantId IN (:ids) ORDER BY variantId, position, id")
+    fun operations(ids: List<String>): List<OperationRow>
     @Query("SELECT * FROM stream_progress WHERE conversationId = :id") fun streams(id: String): List<StreamRow>
     @Query("SELECT * FROM stream_progress WHERE id = :id") fun stream(id: String): StreamRow?
     @Query("SELECT * FROM stream_chunk WHERE generationId = :id ORDER BY seq") fun chunks(id: String): List<ChunkRow>
     @Query("SELECT * FROM legacy_import WHERE id = :id") fun imported(id: String): ImportRow?
-    @Query("DELETE FROM content_blob WHERE rowid IN (SELECT rowid FROM content_blob WHERE id NOT IN (SELECT ref FROM (SELECT `character` AS ref FROM conversation_head UNION ALL SELECT `persona` AS ref FROM conversation_head UNION ALL SELECT `runtime` AS ref FROM conversation_head UNION ALL SELECT `worldBook` AS ref FROM conversation_head UNION ALL SELECT `source` AS ref FROM variant UNION ALL SELECT `canonical` AS ref FROM variant UNION ALL SELECT `reasoning` AS ref FROM variant UNION ALL SELECT `confirmation` AS ref FROM variant UNION ALL SELECT `before` AS ref FROM variant UNION ALL SELECT `projectionBefore` AS ref FROM variant UNION ALL SELECT `after` AS ref FROM variant UNION ALL SELECT `browserHead` AS ref FROM variant UNION ALL SELECT `runtime` AS ref FROM generation UNION ALL SELECT `content` AS ref FROM generation_part UNION ALL SELECT `content` AS ref FROM runtime_operation UNION ALL SELECT `context` AS ref FROM stream_progress UNION ALL SELECT `preview` AS ref FROM stream_progress UNION ALL SELECT `content` AS ref FROM stream_chunk) WHERE ref IS NOT NULL) LIMIT 2048)") fun collectUnusedBlobs(): Int
+    @Query("DELETE FROM content_blob WHERE rowid IN (SELECT rowid FROM content_blob WHERE id NOT IN (SELECT ref FROM (SELECT `character` AS ref FROM conversation_head UNION ALL SELECT `persona` AS ref FROM conversation_head UNION ALL SELECT `runtime` AS ref FROM conversation_head UNION ALL SELECT `worldBook` AS ref FROM conversation_head UNION ALL SELECT `source` AS ref FROM variant UNION ALL SELECT `canonical` AS ref FROM variant UNION ALL SELECT `reasoning` AS ref FROM variant UNION ALL SELECT `confirmation` AS ref FROM variant UNION ALL SELECT `before` AS ref FROM variant UNION ALL SELECT `projectionBefore` AS ref FROM variant UNION ALL SELECT `after` AS ref FROM variant UNION ALL SELECT `browserHead` AS ref FROM variant UNION ALL SELECT `runtime` AS ref FROM generation UNION ALL SELECT `content` AS ref FROM generation_part UNION ALL SELECT `content` AS ref FROM runtime_operation UNION ALL SELECT `context` AS ref FROM stream_progress UNION ALL SELECT `preview` AS ref FROM stream_progress UNION ALL SELECT `content` AS ref FROM stream_chunk) WHERE ref IS NOT NULL) LIMIT $BLOB_SWEEP_BATCH)") fun collectUnusedBlobs(): Int
     @Upsert fun put(value: HeadRow)
     @Upsert fun put(value: ConversationSummary)
     @Upsert fun put(value: DraftRow)
@@ -199,6 +210,13 @@ interface ConversationDao {
     @Query("DELETE FROM variant WHERE id = :id") fun deleteVariant(id: String)
     @Query("DELETE FROM generation WHERE id = :id") fun deletePlan(id: String)
     @Query("DELETE FROM runtime_operation WHERE id = :id") fun deleteOperation(id: String)
+    // Older v1: references can be shared by messages or other journals and still use general GC.
+    @Query("""DELETE FROM content_blob WHERE id IN (
+        SELECT context FROM stream_progress WHERE id = :id AND context GLOB 'stream:*'
+        UNION ALL
+        SELECT content FROM stream_chunk WHERE generationId = :id AND content GLOB 'stream:*'
+    )""")
+    fun releaseStreamContent(id: String)
     @Query("DELETE FROM stream_progress WHERE id = :id") fun deleteStream(id: String)
 }
 

@@ -137,6 +137,8 @@ data class ChatUiState(
     val presetToolKey: String = "",
     val presetToolsEnabled: Boolean = false,
     val presetToolsPaused: Boolean = false,
+    /** Shared only while every row before the last is unchanged in both the UI and author snapshot. */
+    val messagePrefixKey: Any? = null,
 ) {
     val running: Boolean get() = !browserOperationRunning && generationPhase != GenerationPhase.IDLE
     val browserGenerating: Boolean get() = browserOperationRunning && generationPhase != GenerationPhase.IDLE
@@ -182,6 +184,7 @@ class ConversationSession(
     private val presetRefreshMutex = Mutex()
     @Volatile private var displayRevision = 0L
     private var record: ConversationRecord = fallbackRecord(characterAsset, persona, currentPreset)
+    private var publishedRecord = record
     private val displayCache = record.selectedMessages().associate { it.id to it.content }.toMutableMap()
     private val displayReasoningCache = record.selectedMessages()
         .associate { message -> message.id to message.reasoning.map(ReasoningBlock::text) }
@@ -344,7 +347,9 @@ class ConversationSession(
             return
         }
         if (_uiState.value.loadingConversation || _uiState.value.preparingTurn) return
-        record = record.withDraft(text ?: record.draft, guidance ?: record.draftGuidance)
+        val previous = record
+        record = previous.withDraft(text ?: previous.draft, guidance ?: previous.draftGuidance)
+        if (publishedRecord === previous) publishedRecord = record
         _uiState.update { state ->
             state.copy(input = record.draft, turnGuidance = record.draftGuidance, message = null,
                 browserSnapshot = JsonObject(state.browserSnapshot + mapOf(
@@ -1192,6 +1197,7 @@ class ConversationSession(
                 displayCache.clear()
                 displayReasoningCache.clear()
                 val state = _uiState.value
+                publishedRecord = record
                 _uiState.value = record.toUiState(
                     loadingConnections = state.loadingConnections,
                     activePreset = sessionPreset,
@@ -1362,7 +1368,7 @@ class ConversationSession(
             ),
         )
         val priorSelection = if (appendAssistantTurn) null else lastVisibleTurn?.selectedVariantIndex
-        val activeJournal = StreamJournal(generationId, variant.id)
+        val activeJournal = StreamJournal(generationId)
         try {
             withContext(NonCancellable) {
                 persistNow()
@@ -1388,7 +1394,7 @@ class ConversationSession(
             val issue = replyIssue(streamFinishReason, error)
             val success = cancelled == null && issue == null
             val changes = tools.proposal?.takeIf { success }
-            val output = reprojectAssistantOutput(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId,
+            val output = reprojectAssistantOutput(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId, history,
                 changes?.runtimeState, incomplete = !success)
             val silent = success && tools.stealthCompleted && record.findVariant(variant.id)?.message?.content.isNullOrBlank()
             if (silent) {
@@ -1404,7 +1410,7 @@ class ConversationSession(
             } else if (success) {
                 val mvu = if (rawAssistant.isNotBlank()) applyMvuUpdate(rawAssistant, output) else null
                 val runtime = if (mvu == null) output else reprojectAssistantOutput(variant.id, generationId, connection,
-                    preset, evaluationInstant, evaluationZoneId, changes?.runtimeState, mvu = mvu)
+                    preset, evaluationInstant, evaluationZoneId, history, changes?.runtimeState, mvu = mvu)
                 finishIfStreamEnded(variant.id, priorSelection, runtime)
                 updateVariant(variant.id) { it.copy(finishReason = streamFinishReason) }
                 if (changes != null && record.findVariant(variant.id)?.status == PersistedMessageStatus.COMPLETE) {
@@ -1437,7 +1443,7 @@ class ConversationSession(
                 val updatedPlan = confirmed.copy(nativeToolCall = call ?: planBefore.nativeToolCall)
                     .withContinuationDetails(continuation)
                 updateVariant(variant.id) { it.copy(generationPlan = updatedPlan) }
-                // Stream previews omit plans. Never start the next request before the result is durable.
+                // The journal omits request bodies. Commit the plan before starting a follow-up.
                 record = commit(record)
                 updateTrace { copy(plan = updatedPlan) }
             }
@@ -1463,6 +1469,8 @@ class ConversationSession(
             }
             val output = finalPlan.replyTextFunction?.let { reply.restoreToolReply(it) }
                 ?: reply.preprocessSPresetOutput(preset.sPreset.outputPreprocessing, connection.spresetSource(), connection.selectedModel)
+            // Author/tool edits are staged until completion. Each preview sees the same visible history.
+            val preview = { requestPreview(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId, history) }
             output.collect { event ->
                 if (event is GenerationEvent.ToolCalls) throw GatewayException.Protocol("收到未启用转正文的工具调用，未执行")
                 if (event is GenerationEvent.RequestPrepared) {
@@ -1475,7 +1483,7 @@ class ConversationSession(
                     updateTrace { copy(plan = pending) }
                 } else if (event !is GenerationEvent.Diagnostic && mappedRequest != null) saveRequest()
                 activeJournal.receive(event)
-                applyEvent(variant.id, generationId, connection, preset, evaluationInstant, evaluationZoneId, event)
+                applyEvent(variant.id, event, preview)
                 schedulePersist()
                 if (activeJournal.pendingChars >= 64 * 1024 || activeJournal.pending.size >= 256) persistNow()
             }
@@ -1507,7 +1515,9 @@ class ConversationSession(
             if (storageFailure == null) {
                 scope.launch {
                     delay(1000)
-                    if (!_uiState.value.busy) runCatching { conversationRepository?.collectUnusedBlobs() }
+                    if (!_uiState.value.busy && replies.generatingId.value == null) {
+                        runCatching { conversationRepository?.collectUnusedBlobs(onlyIfDue = true) }
+                    }
                 }
             }
         }
@@ -1518,14 +1528,10 @@ class ConversationSession(
         _uiState.update { it.copy(storageFailed = true, message = "对话保存失败，可重试保存：${error.userMessage()}") }
     }
 
-    private suspend fun applyEvent(
+    private fun applyEvent(
         variantId: String,
-        generationId: String,
-        connection: StoredConnection,
-        preset: PresetAsset,
-        evaluationInstant: Instant,
-        evaluationZoneId: ZoneId,
         event: GenerationEvent,
+        preview: () -> Unit,
     ) {
         when (event) {
             is GenerationEvent.RequestPrepared -> updateTrace { copy(providerPreview = event.preview) }
@@ -1534,7 +1540,7 @@ class ConversationSession(
             is GenerationEvent.TextDelta -> {
                 if (event.replace) assistantBuffer.setLength(0)
                 assistantBuffer.append(event.text)
-                requestPreview(variantId, generationId, connection, preset, evaluationInstant, evaluationZoneId)
+                preview()
                 schedulePersist()
             }
             GenerationEvent.ReasoningStarted -> {
@@ -1550,7 +1556,7 @@ class ConversationSession(
                 if (rawReasoning.isEmpty()) rawReasoning += BufferedReasoning()
                 val lastIndex = rawReasoning.lastIndex
                 rawReasoning[lastIndex].text.append(event.text)
-                requestPreview(variantId, generationId, connection, preset, evaluationInstant, evaluationZoneId)
+                preview()
                 schedulePersist()
             }
             is GenerationEvent.ReasoningSignature -> {
@@ -1580,7 +1586,7 @@ class ConversationSession(
             }
             is GenerationEvent.AssistantStateConfirmed -> {
                 rawStateConfirmation = event.envelope
-                requestPreview(variantId, generationId, connection, preset, evaluationInstant, evaluationZoneId)
+                preview()
                 schedulePersist()
             }
             is GenerationEvent.Finished -> {
@@ -1596,7 +1602,7 @@ class ConversationSession(
     }
 
     private fun requestPreview(variantId: String, generationId: String, connection: StoredConnection,
-        preset: PresetAsset, evaluationInstant: Instant, evaluationZoneId: ZoneId) {
+        preset: PresetAsset, evaluationInstant: Instant, evaluationZoneId: ZoneId, history: List<ConversationMessage>) {
         if (previewJob?.isActive == true) return
         val active = journal ?: return
         previewJob = scope.launch {
@@ -1605,7 +1611,7 @@ class ConversationSession(
                     val waitMillis = ((50_000_000L - (System.nanoTime() - lastPreviewAt)) / 1_000_000).coerceAtLeast(0)
                     if (waitMillis > 0) delay(waitMillis)
                     val through = active.seq
-                    reprojectAssistantOutput(variantId, generationId, connection, preset, evaluationInstant, evaluationZoneId,
+                    reprojectAssistantOutput(variantId, generationId, connection, preset, evaluationInstant, evaluationZoneId, history,
                         incomplete = true)
                     active.projectedThrough = through
                     lastPreviewAt = System.nanoTime()
@@ -1637,6 +1643,7 @@ class ConversationSession(
         preset: PresetAsset,
         evaluationInstant: Instant,
         evaluationZoneId: ZoneId,
+        history: List<ConversationMessage>,
         toolRuntime: ConversationRuntimeState? = null,
         incomplete: Boolean = false,
         mvu: MvuMessageResult? = null,
@@ -1645,7 +1652,6 @@ class ConversationSession(
         val blocks = rawReasoning.map { ReasoningBlock(it.text.toString(), it.signature) }
         val confirmation = rawStateConfirmation
         val snapshot = record
-        val history = record.copy(turns = record.turns.dropLast(1)).promptMessages()
         val projectionRuntime = toolRuntime ?: record.findVariant(variantId)?.projectionRuntimeStateBefore ?: record.runtimeState
         val projection = withContext(projectionDispatcher) {
             compiler.projectAssistantOutput(
@@ -1785,15 +1791,16 @@ class ConversationSession(
     }
 
     private fun updateVariant(id: String, transform: (MessageVariant) -> MessageVariant) {
-        val index = record.turns.indexOfFirst { turn -> turn.variants.any { it.id == id } }
+        val index = record.turns.indexOfLast { turn -> turn.variants.any { it.id == id } }
         if (index < 0) return
         val turn = record.turns[index]
         val position = turn.variants.indexOfFirst { it.id == id }
         val variant = transform(turn.variants[position])
         if (variant === turn.variants[position]) return
         val variants = turn.variants.toMutableList().also { it[position] = variant }
+        val tailOnly = index == record.turns.lastIndex && publishedRecord === record
         record = record.copy(turns = record.turns.toMutableList().also { it[index] = turn.copy(variants = variants) })
-        syncRecord()
+        syncRecord(tailOnly = tailOnly)
     }
 
     private fun removeVariant(id: String, priorSelection: Int?) {
@@ -1814,6 +1821,7 @@ class ConversationSession(
         message: String? = _uiState.value.message,
         trace: GenerationTraceState? = _uiState.value.lastTrace,
         streamingModelName: String? = _uiState.value.streamingModelName,
+        tailOnly: Boolean = false,
     ) {
         if (deferPublication) return
         val current = _uiState.value
@@ -1826,6 +1834,7 @@ class ConversationSession(
             retryAvailable = retryAvailable,
             message = message,
             lastTrace = trace,
+            unchangedPrefix = current.takeIf { tailOnly },
             displayContents = displayCache,
             displayReasoning = displayReasoningCache,
         ).copy(readOnlyReason = current.readOnlyReason, loadingConversation = current.loadingConversation,
@@ -1836,6 +1845,7 @@ class ConversationSession(
             toolProgress = current.toolProgress,
             anotherGenerating = replies.generatingId.value?.let { it != record.id } == true,
             browserOperationRunning = current.browserOperationRunning, browserGeneration = current.browserGeneration, storageFailed = storageFailure != null)
+        publishedRecord = record
     }
 
     private fun showCompilationFailure(
@@ -1992,10 +2002,9 @@ class ConversationSession(
         if (active != null) {
             val batch = active.pending.toList()
             val through = batch.lastOrNull()?.seq ?: active.seq
-            val preview = record.findVariant(active.variantId)
-            conversationRepository?.appendStream(active.id, batch, active.projectedThrough, preview)
+            conversationRepository?.appendStream(active.id, batch, active.projectedThrough)
             active.persisted(through)
-            conversationRepository?.saveDraft(record)
+            if (record.draftSeq != persistedRecord?.draftSeq) conversationRepository?.saveDraft(record)
             return@withLock
         }
         val before = persistedRecord
@@ -2133,7 +2142,7 @@ class ConversationSession(
     }
 }
 
-private fun ConversationRecord.selectedMessages(): List<ConversationMessage> = turns.map(ConversationTurn::selected).map(MessageVariant::message)
+private fun ConversationRecord.selectedMessages(): List<ConversationMessage> = turns.map { it.selected.message }
 
 /**
  * 候选自己的变量来源：显式变量或该候选的最新 MVU 检查点。
@@ -2142,7 +2151,7 @@ private fun ConversationRecord.selectedMessages(): List<ConversationMessage> = t
 private fun MessageVariant.displayVariables(): JsonObject? =
     if (browserOwnVariables || nativeHead()?.mvuState != null) BrowserConversation.variables(this) else null
 
-private fun ConversationRecord.findVariant(id: String): MessageVariant? = turns.asSequence()
+private fun ConversationRecord.findVariant(id: String): MessageVariant? = turns.asReversed().asSequence()
     .flatMap { it.variants.asSequence() }
     .firstOrNull { it.id == id }
 
@@ -2179,6 +2188,44 @@ private class SessionPreset(val asset: PresetAsset, val library: JsonObject?) {
     }
 }
 
+private fun ConversationTurn.toMessageState(
+    displayContents: Map<String, String>,
+    displayReasoning: Map<String, List<String>>,
+): ChatMessageState {
+    val variant = selected
+    val presetId = variant.presetId
+    val adapterId = variant.adapterId
+    val model = variant.model
+    return ChatMessageState(
+        message = variant.message,
+        displayContent = displayContents[variant.message.id] ?: variant.message.content,
+        displayReasoning = displayReasoning[variant.message.id] ?: variant.message.reasoning.map(ReasoningBlock::text),
+        status = variant.status.toUiStatus(),
+        replyNotice = variant.replyIssue?.label(),
+        metadata = if (presetId != null && adapterId != null && model != null) {
+            AssistantGenerationMetadata(
+                presetId = presetId,
+                presetName = variant.presetName ?: variant.generationPlan?.presetName.orEmpty(),
+                presetContentSha256 = variant.presetContentSha256
+                    ?: variant.generationPlan?.presetContentSha256.orEmpty(),
+                adapterId = adapterId,
+                model = model,
+                usage = variant.recordedUsage(),
+                finishReason = variant.finishReason,
+            )
+        } else null,
+        variantIndex = selectedVariantIndex,
+        variantCount = variants.size,
+        edited = variant.edited,
+        turnId = this.id,
+        hidden = variant.browserHidden,
+        displayChanges = variant.browserDisplayChanges,
+        turnGuidance = variant.turnGuidance,
+    )
+}
+
+private fun <T> List<T>.replacingLast(value: T): List<T> = toMutableList().also { it[lastIndex] = value }
+
 private fun ConversationRecord.toUiState(
     loadingConnections: Boolean,
     activePreset: SessionPreset,
@@ -2189,9 +2236,16 @@ private fun ConversationRecord.toUiState(
     lastTrace: GenerationTraceState? = null,
     displayContents: Map<String, String> = emptyMap(),
     displayReasoning: Map<String, List<String>> = emptyMap(),
+    unchangedPrefix: ChatUiState? = null,
 ): ChatUiState = ChatUiState(
     executionMode = executionMode,
-    browserSnapshot = buildJsonObject {
+    messagePrefixKey = unchangedPrefix?.messagePrefixKey ?: Any(),
+    browserSnapshot = if (unchangedPrefix != null) {
+        val snapshot = unchangedPrefix.browserSnapshot
+        val messages = snapshot.getValue("messages").jsonArray
+        val tail = BrowserConversation.message(turns.lastIndex, turns.last())
+        JsonObject(snapshot + ("messages" to JsonArray(messages.replacingLast(tail))))
+    } else buildJsonObject {
         BrowserConversation.snapshot(this@toUiState).forEach { (key, value) -> put(key, value) }
         put("program", Json.encodeToJsonElement(BrowserProgram.serializer(), character.browserProgram ?: BrowserProgram()))
         activePreset.browserFields(character).forEach { (key, value) -> put(key, value) }
@@ -2200,38 +2254,8 @@ private fun ConversationRecord.toUiState(
     character = character,
     worldBookState = worldBookState,
     persona = persona,
-    messages = turns.map { turn ->
-        val variant = turn.selected
-        val presetId = variant.presetId
-        val adapterId = variant.adapterId
-        val model = variant.model
-        ChatMessageState(
-            message = variant.message,
-            displayContent = displayContents[variant.message.id] ?: variant.message.content,
-            displayReasoning = displayReasoning[variant.message.id] ?: variant.message.reasoning.map(ReasoningBlock::text),
-            status = variant.status.toUiStatus(),
-            replyNotice = variant.replyIssue?.label(),
-            metadata = if (presetId != null && adapterId != null && model != null) {
-                AssistantGenerationMetadata(
-                    presetId = presetId,
-                    presetName = variant.presetName ?: variant.generationPlan?.presetName.orEmpty(),
-                    presetContentSha256 = variant.presetContentSha256
-                        ?: variant.generationPlan?.presetContentSha256.orEmpty(),
-                    adapterId = adapterId,
-                    model = model,
-                    usage = variant.recordedUsage(),
-                    finishReason = variant.finishReason,
-                )
-            } else null,
-            variantIndex = turn.selectedVariantIndex,
-            variantCount = turn.variants.size,
-            edited = variant.edited,
-            turnId = turn.id,
-            hidden = variant.browserHidden,
-            displayChanges = variant.browserDisplayChanges,
-            turnGuidance = variant.turnGuidance,
-        )
-    },
+    messages = unchangedPrefix?.messages?.replacingLast(turns.last().toMessageState(displayContents, displayReasoning))
+        ?: turns.map { it.toMessageState(displayContents, displayReasoning) },
     input = draft,
     turnGuidance = draftGuidance,
     readyConnections = readyConnections,
@@ -2246,7 +2270,7 @@ private fun ConversationRecord.toUiState(
     loadingConnections = loadingConnections,
     retryAvailable = retryAvailable,
     regenerateAvailable = turns.lastOrNull()?.role == MessageRole.ASSISTANT &&
-        turns.dropLast(1).lastOrNull()?.role == MessageRole.USER,
+        turns.getOrNull(turns.lastIndex - 1)?.role == MessageRole.USER,
     variantNavigationAvailable = turns.lastOrNull()?.let { it.role == MessageRole.ASSISTANT && it.variants.size > 1 } == true,
     message = message,
     lastTrace = lastTrace?.takeIf { trace -> trace.replyMessageId == null ||

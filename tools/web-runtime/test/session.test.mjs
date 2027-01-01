@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSession } from '../src/session.mjs';
+import { applyMessageDelta, createSession } from '../src/session.mjs';
 import { createHost } from '../src/host.mjs';
 
 const initial = () => ({ revision: 'r0', chatVariables: {}, scriptVariables: {}, messages: [], worldbooks: [], mvu: null });
@@ -30,11 +30,42 @@ test('draft deltas preserve historical payloads and message deltas isolate incom
   const updated = { turnId: 'b', variantId: 'b1', data: { score: 3 } };
   session.receiveDelta({ messages: [updated], changes: { revision: 'r2' } });
   updated.data.score = 99;
+  assert.notEqual(session.state.messages, history);
+  assert.equal(history[1].data.score, 2);
   assert.equal(session.state.messages[0], first);
   assert.equal(session.state.messages[1].data.score, 3);
   session.state.messages[1].data.score = 100;
   session.stop(new Error('failed'));
   assert.equal(session.state.messages[1].data.score, 3);
+});
+
+test('tail replacement does not read earlier payloads or mutate the previous array', () => {
+  const first = { get turnId() { throw new Error('Historical payload was read'); } };
+  const before = Object.freeze([first, { turnId: 'b', variantId: 'old' }]);
+  const changed = { turnId: 'b', variantId: 'new' };
+  const result = applyMessageDelta(before, { messages: [changed] });
+  assert.equal(result[0], first);
+  assert.equal(result[1], changed);
+  assert.equal(before[1].variantId, 'old');
+});
+
+test('a cached candidate lookup follows tail swaps, earlier edits, order changes and full replacements', () => {
+  const a = { turnId: 'a', variantId: 'a1' }, b = { turnId: 'b', variantId: 'b1' };
+  const session = createSession({ ...initial(), messages: [a, b] });
+  const first = session.attach(undefined, a), last = session.attach(undefined, b);
+  session.receiveDelta({ messages: [{ ...b, message: 'preview' }] });
+  assert.ok(first.active && last.active);
+  const b2 = { ...b, variantId: 'b2' }, a2 = { ...a, variantId: 'a2' };
+  session.receiveDelta({ messages: [b2] });
+  assert.ok(first.active && !last.active);
+  const replacement = session.attach(undefined, b2);
+  session.receiveDelta({ messages: [a2] });
+  assert.ok(!first.active && replacement.active);
+  const other = session.attach(undefined, a2);
+  session.receiveDelta({ order: ['a'] });
+  assert.ok(other.active && !replacement.active);
+  session.receive({ ...initial(), messages: [a] });
+  assert.ok(!other.active);
 });
 
 test('deltas retain pending writes and restore the latest committed state on failure', async () => {

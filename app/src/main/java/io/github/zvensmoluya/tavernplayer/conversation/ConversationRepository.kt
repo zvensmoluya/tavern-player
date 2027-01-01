@@ -18,6 +18,9 @@ import kotlinx.serialization.json.jsonPrimitive
 
 internal data class OpenedConversation(val record: ConversationRecord, val readOnlyReason: String? = null)
 
+private const val BLOB_SWEEP_MARKER = "__blob_sweep_v1__"
+private const val BLOB_SWEEP_INTERVAL_MS = 60L * 60 * 1000
+
 class ConversationRepository(
     filesDir: File,
     private val compiler: PromptCompiler,
@@ -162,7 +165,7 @@ class ConversationRepository(
                         "生成进度在恢复期间发生变化，请重新打开会话"
                     }
                     val result = store.save(recovered, loaded, activity = false)
-                    streams.forEach { store.dao.deleteStream(it.progress.id) }
+                    streams.forEach { store.deleteStream(it.progress.id) }
                     result
                 }
             }
@@ -276,17 +279,28 @@ class ConversationRepository(
     suspend fun startStream(id: String, record: ConversationRecord, variantId: String, context: StreamContext) = withContext(ioDispatcher) {
         mutex.withLock { initializeLocked(); store.startStream(id, record.id, variantId, json.encodeToString(context)) }
     }
-    suspend fun appendStream(id: String, chunks: List<StreamChunk>, projectedThrough: Long, preview: MessageVariant?) = withContext(ioDispatcher) {
-        mutex.withLock { store.appendStream(id, chunks, projectedThrough, preview) }
+    suspend fun appendStream(id: String, chunks: List<StreamChunk>, projectedThrough: Long) = withContext(ioDispatcher) {
+        mutex.withLock { store.appendStream(id, chunks, projectedThrough) }
     }
     suspend fun readMessages(id: String, before: Int = Int.MAX_VALUE, limit: Int = 50) = withContext(ioDispatcher) {
         ensureInitialized(); store.page(id, before, limit)
     }
-    suspend fun collectUnusedBlobs() = withContext(ioDispatcher) {
+    // Stream data and exclusive reply bodies go away in their own transactions. Only
+    // shared content left behind by edits, forks, etc. needs a full reference scan.
+    internal suspend fun collectUnusedBlobs(onlyIfDue: Boolean = false): Int = withContext(ioDispatcher) {
         mutex.withLock {
             initializeLocked()
-            // Limit write-ahead log growth during normal play.
-            store.dao.collectUnusedBlobs()
+            val dao = store.dao
+            val timestamp = now()
+            if (onlyIfDue) {
+                val last = dao.imported(BLOB_SWEEP_MARKER)?.sha256?.toLongOrNull()
+                if (last != null && timestamp - last in 0 until BLOB_SWEEP_INTERVAL_MS) return@withLock 0
+                if (dao.hasStreams()) return@withLock 0
+            }
+            val removed = dao.collectUnusedBlobs()
+            // A full batch might have more work. Continue at the next idle opportunity.
+            if (removed < BLOB_SWEEP_BATCH) dao.put(ImportRow(BLOB_SWEEP_MARKER, timestamp.toString()))
+            removed
         }
     }
     internal suspend fun storageUsage(): ConversationStorageUsage = withContext(ioDispatcher) {
@@ -324,8 +338,10 @@ class ConversationRepository(
                 yield()
             } while (removed > 0)
             mutex.withLock {
-                if (!store.dao.hasStreams() && store.reclaimSpace() == CompactionResult.DONE)
+                if (!store.dao.hasStreams() && store.reclaimSpace() == CompactionResult.DONE) {
+                    store.dao.put(ImportRow(BLOB_SWEEP_MARKER, now().toString()))
                     store.dao.put(ImportRow(LATEST_CONTEXT_MARKER, "1"))
+                }
             }
         }
     }

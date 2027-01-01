@@ -641,7 +641,12 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
         val taps = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String?>>()
         lateinit var web: WebView
         lateinit var session: BrowserSession
+        // Exercise the same coalesced tail path as a live session, then change the prefix on append.
+        var prefix = Any()
         fun state(running: Boolean = false) = ChatUiState(conversationId = record.id, character = character,
+            messagePrefixKey = prefix,
+            messages = record.turns.map { ChatMessageState(it.selected.message,
+                ChatMessageStatus.valueOf(it.selected.status.name), turnId = it.id) },
             executionMode = ConversationExecutionMode.BROWSER, browserSnapshot = BrowserConversation.snapshot(record),
             generationPhase = if (running) GenerationPhase.ACTIVE else GenerationPhase.IDLE, loadingConnections = false)
         fun evaluate(script: String): String {
@@ -708,7 +713,8 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
                 status = PersistedMessageStatus.STREAMING)
             val next = ConversationTurn("turn-long", MessageRole.ASSISTANT, listOf(reply))
             record = record.copy(turns = record.turns + next)
-            val live = state(true).copy(messages = listOf(ChatMessageState(reply.message, ChatMessageStatus.STREAMING)))
+            prefix = Any()
+            val live = state(true)
             compose.runOnUiThread { session.update(live, branchLinks = BranchLinks()) }
             compose.waitUntil(10_000) { evaluate("document.body.innerText.includes('Long answer') && $atStart") == "true" }
             assertEquals("false", evaluate("document.getElementById('bottom').hidden"))
@@ -732,7 +738,7 @@ const previous=getVariables();replaceVariables({...previous,boots:(previous.boot
                 session = BrowserSession(web, graph.browserEnvironment, live, { _, _, _, _ -> error("No script mutations") },
                     { _, _ -> }, errors::add)
                 session.start()
-                session.update(state().copy(messages = listOf(ChatMessageState(done.message))))
+                session.update(state())
             }
             compose.waitUntil(20_000) { evaluate("document.body?.innerText.includes('End of reply') && $atStart") == "true" }
             assertTrue(errors.toString(), errors.isEmpty())

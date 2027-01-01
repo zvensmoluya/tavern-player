@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
@@ -53,6 +54,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertNotSame
 import org.junit.Rule
 import org.junit.Test
 
@@ -311,6 +314,52 @@ class ChatViewModelTest {
             androidx.lifecycle.ViewModelStore().apply { put("test", vm); clear() }
         }
         directory.deleteRecursively()
+    }
+
+    @Test fun `draft and coalesced reply previews share the entire unchanged history`() = runTest {
+        val next = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val vm = viewModel(FakeGenerator { _, _ -> flow {
+            emit(GenerationEvent.TextDelta("first"))
+            next.await()
+            emit(GenerationEvent.TextDelta(" second"))
+            emit(GenerationEvent.Usage(GenerationUsage(outputTokens = 4)))
+            finish.await()
+            emit(GenerationEvent.Finished("stop"))
+        } })
+        try {
+            vm.updateInput("question")
+            vm.send()
+            testScheduler.advanceUntilIdle()
+            val before = vm.uiState.value
+            assertEquals("first", before.messages.last().displayContent)
+            vm.updateInput("my draft")
+            next.complete(Unit)
+            testScheduler.advanceUntilIdle()
+            val after = vm.uiState.value
+            assertNotNull(before.messagePrefixKey)
+            assertSame(before.messagePrefixKey, after.messagePrefixKey)
+            val raw = before.browserSnapshot.getValue("messages").jsonArray
+            val updated = after.browserSnapshot.getValue("messages").jsonArray
+            assertTrue(raw.size >= 3)
+            for (index in 0 until raw.lastIndex) {
+                assertSame(raw[index], updated[index])
+                assertSame(before.messages[index], after.messages[index])
+            }
+            for (key in listOf("program", "worldbooks", "characterRegexes")) {
+                assertSame(before.browserSnapshot.getValue(key), after.browserSnapshot.getValue(key))
+            }
+            assertEquals("first", raw.last().jsonObject.getValue("message").jsonPrimitive.content)
+            assertEquals("first second", updated.last().jsonObject.getValue("message").jsonPrimitive.content)
+            assertEquals("my draft", after.browserSnapshot.getValue("draft").jsonPrimitive.content)
+            assertEquals(4L, after.messages.last().metadata!!.usage!!.outputTokens)
+            finish.complete(Unit)
+            testScheduler.advanceUntilIdle()
+            assertNotSame(before.messagePrefixKey, vm.uiState.value.messagePrefixKey)
+            assertEquals(ChatMessageStatus.COMPLETE, vm.uiState.value.messages.last().status)
+        } finally {
+            androidx.lifecycle.ViewModelStore().apply { put("test", vm); clear() }
+        }
     }
 
     @Test fun `finish waits for trailing usage and atomic persistence before publishing complete`() = runTest {

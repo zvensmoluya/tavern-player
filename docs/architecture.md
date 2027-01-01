@@ -201,13 +201,13 @@ app mapper 先拔除 Preset 中已关闭的 generation settings，再在 adapter
 
 `PersonaRepository` 原子保存一份全局默认 Persona。「我的」中的身份编辑器允许修改 name、description 与可选头像；创建 Conversation 时捕获当前值，之后修改默认身份不会改写已有 Conversation。当前没有身份列表、选择器或 Character 绑定。
 
-`ConversationRepository` 通过 `RoomConversationStore` 保存角色与身份快照、消息、候选、运行检查点、世界书意图和生成摘要，不保存会话级预设绑定。会话头、摘要、草稿、消息、候选、生成记录、原生操作、原始流日志与不可变内容引用分表。正文与检查点按内容哈希复用。列表只读摘要，聊天按需读取最近一轮各候选的完整请求。编排轨迹和详细诊断只用于当前会话的即时排查。保留范围、流式事务和升级清理见[会话存储与事务实现](conversation-storage.md)。
+`ConversationRepository` 通过 `RoomConversationStore` 保存角色与身份快照、消息、候选、运行检查点、世界书意图和生成摘要，不保存会话级预设绑定。会话头、摘要、草稿、消息、候选、生成记录、原生操作、原始流日志与不可变内容引用分表。正文与检查点按内容哈希复用。列表只读摘要。聊天批量读取楼层、候选、操作、检查点和生成摘要，按需解压最近一轮各候选的完整请求。请求内与编排消息逐字相同的发送段落通过包内下标复用正文。编排轨迹和详细诊断只用于当前会话的即时排查。保留范围、流式事务和升级清理见[会话存储与事务实现](conversation-storage.md)。
 
 数据库位于应用私有目录 `tavern/conversation.db`，Room schema 1 至 4 导出在 `app/schemas`。旧 `tavern/conversations/*.json` 首次逐份导入、完整字段回读比较，全部成功后激活；损坏文件阻止激活，原文件始终保留。JSON 导入格式仍为 Conversation record schema v3，不支持更早的 `adaptationState` 名称。正常写入不再生成会话 JSON 文件。
 
 `ChatViewModel` 由 Activity 持有。进入另一场对话时，如果当前会话正在生成，保留其 `ConversationSession`，用第二个 Session 打开目标对话。最多同时保留两个，按会话 ID 复用。回到正在生成的会话直接观察内存状态，避免将活动日志当作崩溃恢复。离开聊天页释放 WebView，普通生成仍由 Session 执行。依赖网页生命周期的辅助生成期间保留页面。两个 Session 共用 `ReplyTracker`，生成、停止和最终写入期间均不受理第二次生成。
 
-每个 `ConversationSession` 独占本会话业务写入，持有 `commitRevision` 和独立 `draftSeq`。普通打字仅更新 draft 表，不改最近活动时间。流式事件按序进入独立日志，预览最多约每 50 ms 更新，进度每 500 ms 或达到批次门槛写入。Finished 后继续接收尾随 usage。最终投影、正文、用量、运行状态与日志删除在同一事务提交，完整输出才执行 MVU 并发布 COMPLETE。部分回复保存为 PARTIAL，存储失败可重试保存。最终销毁时取消任务并等待落盘，进程意外退出后重建 INTERRUPTED 正文，不重新调用模型、MVU 或作者动作。详细边界见[会话存储与事务实现](conversation-storage.md)。
+每个 `ConversationSession` 独占本会话业务写入，持有 `commitRevision` 和独立 `draftSeq`。普通打字仅更新 draft 表，不改最近活动时间。流式事件按序进入本次生成的独立日志，进度每 500 ms 或达到批次门槛写入。累计预览只在内存中保留，最多约每 50 ms 更新。连续末楼更新复用已有历史行、设定与程序，网页桥只比较末楼，作者脚本仍能读取完整历史。Finished 后继续接收尾随 usage。最终投影、正文、用量、运行状态与日志删除在同一事务提交，完整输出才执行 MVU 并发布 COMPLETE。部分回复保存为 PARTIAL，存储失败可重试保存。最终销毁时取消任务并等待落盘，进程意外退出后重建 INTERRUPTED 正文，不重新调用模型、MVU 或作者动作。详细边界见[会话存储与事务实现](conversation-storage.md)。
 
 `ReplyNotifications` 只接收会话 ID 和结果类别。开关保存在 player_ui，Android 13 起在玩家启用时请求通知权限。主对话收尾时按 Activity 可见性、屏幕与锁屏状态决定是否提醒，同一会话的通知相互替换。点击使用指向非导出 Activity 别名的不可变 PendingIntent，冷启动与已打开应用共用导航。通知不延长进程生命周期。
 

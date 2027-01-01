@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify';
 import { tavernEvents, mvuEvents, iframeEvents, settledHistoryEvent } from './host.mjs';
-import { applyPresetSelection } from './session.mjs';
+import { applyMessageDelta, applyPresetSelection, isTailDelta } from './session.mjs';
 import { segmentMarkdown } from './markdown.mjs';
 import { patchChildren } from './dom-patch.mjs';
 import { applyDisplayChanges } from './displayed-message.mjs';
@@ -24,12 +24,16 @@ const receivedDuringGeneration = new Set();
 function lifecycle(name, args) { broadcast(name, args).catch(error => notice(error.message)); }
 // Both native notifications and command replies can carry the same saved state.
 // Observe facts once independently of which transport delivers that state first.
-function publishMessageFacts(next) {
+function publishMessageFacts(next, tailBase) {
   const previous = factSnapshot; factSnapshot = next;
   if (!previous) return;
-  if (previous.messages !== next.messages && (previous.messages.length !== next.messages.length ||
-      next.messages.some((message, index) => message.variantId !== previous.messages[index]?.variantId ||
-        message.status !== previous.messages[index]?.status))) historyPending = true;
+  // A command receipt can publish a different snapshot while rendering awaits a frame.
+  // Use the short comparison only if the last facts still describe this delta's base.
+  const prior = previous === tailBase ? [previous.messages.at(-1)] : previous.messages;
+  const current = previous === tailBase ? [next.messages.at(-1)] : next.messages;
+  if (prior !== current && (prior.length !== current.length ||
+      current.some((message, index) => message.variantId !== prior[index]?.variantId ||
+        message.status !== prior[index]?.status))) historyPending = true;
   if (historyPending && !next.generating && !next.messages.some(message => message.status === 'STREAMING')) {
     historyPending = false;
     lifecycle(settledHistoryEvent, [next.messages.length - 1]);
@@ -41,9 +45,9 @@ function publishMessageFacts(next) {
     }
     receivedDuringGeneration.clear();
   }
-  if (previous.messages === next.messages && previous.mvu === next.mvu) return;
-  const previousMessages = new Map(previous.messages.map(message => [message.turnId, message]));
-  for (const message of next.messages) {
+  if (prior === current && previous.mvu === next.mvu) return;
+  const previousMessages = new Map(prior.map(message => [message.turnId, message]));
+  for (const message of current) {
     const before = previousMessages.get(message.turnId);
     if (!before && message.status === 'COMPLETE' && message.role === 'user') lifecycle(tavernEvents.MESSAGE_SENT, [message.message_id]);
     if (before && before.swipe_id !== message.swipe_id) lifecycle(tavernEvents.MESSAGE_SWIPED, [message.message_id]);
@@ -54,7 +58,8 @@ function publishMessageFacts(next) {
     }
     if (before && before.message !== message.message && message.status === 'COMPLETE') lifecycle(tavernEvents.MESSAGE_UPDATED, [message.message_id]);
   }
-  if (JSON.stringify(previous.mvu) !== JSON.stringify(next.mvu) && next.mvu) lifecycle(mvuEvents.VARIABLE_UPDATE_ENDED, [next.mvu, previous.mvu]);
+  if (previous.mvu !== next.mvu && next.mvu && JSON.stringify(previous.mvu) !== JSON.stringify(next.mvu))
+    lifecycle(mvuEvents.VARIABLE_UPDATE_ENDED, [next.mvu, previous.mvu]);
 }
 function rpc(method, args = {}, extra = {}) {
   const id = String(++sequence);
@@ -698,16 +703,12 @@ async function apply(packet) {
     for (const row of rows.values()) { row.frames.forEach(dispose); row.element.remove(); }
     rows.clear();
   }
+  let tailBase;
   if (packet.type === 'delta') {
     if (!snapshot) throw new Error('Missing initial conversation snapshot');
     const changes = applyPresetSelection(snapshot.presetLibrary, packet.changes, packet.presetSelection);
-    let ordered = snapshot.messages;
-    if (packet.messages.length || packet.order) {
-      const messages = new Map(snapshot.messages.map(m => [m.turnId, m]));
-      for (const message of packet.messages) messages.set(message.turnId, message);
-      ordered = (packet.order ?? snapshot.messages.map(message => message.turnId)).map(id => messages.get(id));
-    }
-    snapshot = { ...snapshot, ...changes, messages: ordered };
+    if (isTailDelta(snapshot.messages, packet)) tailBase = snapshot;
+    snapshot = { ...snapshot, ...changes, messages: applyMessageDelta(snapshot.messages, packet) };
   } else snapshot = packet.snapshot;
   if (entered && readingOpening && snapshot.messages.length > shown) historyEnd = shown;
   if (!entered && previous && readingOpening && snapshot.messages.length > previous.messages.length &&
@@ -741,7 +742,7 @@ async function apply(packet) {
   const draftOnly = packet.type === 'delta' && !packet.messages.length && !packet.order && !packet.presetSelection &&
     Object.keys(packet.changes).every(key => key === 'draft' || key === 'revision') && JSON.stringify(oldFlags) === JSON.stringify(flags);
   if (!draftOnly || avatarsChanged || packet.turnGuidance !== undefined) await render();
-  publishMessageFacts(snapshot);
+  publishMessageFacts(snapshot, tailBase);
   if (!previous) { lifecycle(tavernEvents.CHAT_CHANGED, [snapshot.conversationId]); return; }
   const generation = snapshot.generation, prior = previous.generation;
   if (generation?.id && generation.id !== prior?.id) lifecycle(iframeEvents.GENERATION_STARTED, [generation.id]);

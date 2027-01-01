@@ -6,6 +6,28 @@ import toPath from 'lodash/toPath.js';
 
 const clone = value => JSON.parse(JSON.stringify(value));
 
+export function isTailDelta(history, delta) {
+  return !delta.order && delta.messages?.length === 1 && history.length > 0 &&
+    delta.messages[0].turnId === history.at(-1).turnId;
+}
+
+// Publish a new array, preserving both the old view and the identities of unchanged rows.
+// The coordinator clones each new payload separately for its committed and optimistic views.
+export function applyMessageDelta(history, delta, copy = message => message) {
+  if (!delta.messages?.length && !delta.order) return history;
+  if (isTailDelta(history, delta)) {
+    const next = history.slice();
+    next[next.length - 1] = copy(delta.messages[0]);
+    return next;
+  }
+  const messages = new Map(history.map(message => [message.turnId, message]));
+  for (const message of delta.messages ?? []) messages.set(message.turnId, copy(message));
+  return (delta.order ?? history.map(message => message.turnId)).map(id => {
+    if (!messages.has(id)) throw new Error('Missing message in author delta');
+    return messages.get(id);
+  });
+}
+
 // A selection packet shares the receiver's own items. Shell, committed state and optimistic
 // state each keep their separate copy, and a late packet cannot undo a newer write receipt.
 export function applyPresetSelection(library, changes, selection) {
@@ -20,7 +42,7 @@ export function applyPresetSelection(library, changes, selection) {
 /** One author session: live objects and callbacks never pass through JSON or the native bridge. */
 export function createSession(initial) {
   let base = clone(initial), state = clone(initial), failed = null, queue = Promise.resolve();
-  let appReadyArgs;
+  let appReadyArgs, candidates;
   const pending = [], owners = new Set(), listeners = new Map(), globals = {}, globalOwners = new Map(), waiters = [];
   // A page can retire itself by selecting a different swipe. Keep the receipt in the
   // conversation's realm until the native operation has returned its committed revision.
@@ -44,27 +66,25 @@ export function createSession(initial) {
     function apply(current) {
       const changes = applyPresetSelection(current.presetLibrary, clone(delta.changes ?? {}), delta.presetSelection);
       if (changes.presetLibrary?.version < base.presetLibrary?.version) delete changes.presetLibrary;
-      if (!delta.messages?.length && !delta.order) return { ...current, ...changes };
-      const messages = new Map(current.messages.map(message => [message.turnId, message]));
-      for (const message of delta.messages ?? []) messages.set(message.turnId, clone(message));
-      const order = delta.order ?? current.messages.map(message => message.turnId);
-      return { ...current, ...changes, messages: order.map(id => {
-        if (!messages.has(id)) throw new Error('Missing message in author delta');
-        return messages.get(id);
-      }) };
+      return { ...current, ...changes, messages: applyMessageDelta(current.messages, delta, clone) };
     }
     const nextBase = apply(base), nextState = pending.length ? null : apply(state);
     base = nextBase;
     accept(() => {
       if (nextState && !pending.length) { state = nextState; changed(); } else rebuild();
-    }, Boolean(delta.messages?.length || delta.order));
+    }, delta);
   }
-  function accept(update, checkCandidates = true) {
+  function accept(update, delta) {
     // Invalidate a retired candidate before replaying optimistic writes onto the new one.
-    if (checkCandidates) {
-      const candidates = new Map(base.messages.map(message => [message.turnId, message.variantId]));
-      for (const owner of [...owners]) if (owner.actor.variantId &&
-        candidates.get(owner.actor.turnId) !== owner.actor.variantId) dispose(owner);
+    if (!delta || delta.order || delta.messages?.length) {
+      if (!delta || delta.order) candidates = null;
+      else if (candidates) for (const message of delta.messages) {
+        if (candidates.has(message.turnId)) candidates.set(message.turnId, message.variantId);
+      }
+      for (const owner of [...owners]) if (owner.actor.variantId) {
+        candidates ??= new Map(base.messages.map(message => [message.turnId, message.variantId]));
+        if (candidates.get(owner.actor.turnId) !== owner.actor.variantId) dispose(owner);
+      }
     }
     update();
     for (const waiter of [...waiters]) if (has(globals, waiter.name) || (waiter.name === 'Mvu' && state.mvu)) {

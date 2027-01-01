@@ -133,6 +133,43 @@ test('turn guidance remains private, literal and expandable across later replies
   } finally { await browser.close(); }
 });
 
+test('tail deltas keep earlier history and publish swipe, completion and settled events in order', async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  try {
+    const history = Array.from({ length: 200 }, (_, i) => message('row ' + i, i));
+    const { page } = await open(browser, { width: 420, height: 700 }, history);
+    await page.waitForFunction(() => document.querySelectorAll('article').length === 50);
+    const session = page.frame({ name: 'player_author_session' });
+    await session.evaluate(() => {
+      window.before = PlayerAuthorSession.state.messages;
+      window.events = [];
+      addEventListener('message', ({ data }) => {
+        if (data.type === 'event') events.push(data);
+      });
+    });
+    const candidate = (text, status) => message(text, 199, { variantId: 'second', status, swipe_id: 1,
+      swipes: ['row 199', text], swipes_data: [{}, {}], swipes_info: [{}, {}] });
+    await page.evaluate(({ epoch, updates }) => {
+      for (const [index, row] of updates.entries()) {
+        const running = Boolean(row);
+        Player.receive({ type: 'delta', epoch, flags: { busy: running, running }, messages: row ? [row] : [],
+          changes: { revision: 'r' + (index + 1), generating: running, ...(row?.status === 'COMPLETE' ? { mvu: { score: 4 } } : {}) } });
+      }
+    }, { epoch, updates: [candidate('A', 'STREAMING'), candidate('AB', 'STREAMING'), candidate('ABC', 'COMPLETE'), null] });
+    await session.waitForFunction(() => events.some(event => event.name === 'generation_ended'), null, { polling: 100 });
+    assert.deepEqual(await session.evaluate(() => {
+      const view = PlayerAuthorSession.state;
+      return {
+        old: before.at(-1).message, current: view.messages.at(-1).message, all: view.messages.length,
+        events: events.filter(event => ['message_swiped', 'message_updated', 'mag_variable_update_ended',
+          'player_history_settled', 'message_received', 'generation_ended'].includes(event.name)).map(event => event.name),
+      };
+    }), { old: 'row 199', current: 'ABC', all: 200, events: ['message_swiped', 'message_updated',
+      'mag_variable_update_ended', 'player_history_settled', 'message_received', 'generation_ended'] });
+    assert.equal(await page.locator('article').last().locator('.message-segment').innerText(), 'ABC');
+  } finally { await browser.close(); }
+});
+
 test('history restart deltas remove the old suffix before adding a new reply', async () => {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {

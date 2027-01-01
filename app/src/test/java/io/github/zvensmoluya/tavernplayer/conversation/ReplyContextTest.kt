@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import java.util.zip.DeflaterOutputStream
+import java.util.zip.InflaterInputStream
 import java.io.ByteArrayOutputStream
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -50,6 +51,65 @@ class ReplyContextTest {
         listOf(MessageVariant(id, ConversationMessage(id, MessageRole.ASSISTANT, "answer", "A"), generationPlan = plan)))
 
     private fun GenerationPlan.persisted() = copy(trace = emptyList(), diagnostics = emptyList())
+
+    @Test fun sentTextUsesOnlyExactMatchesWithinTheRequestAndStillReadsLiteralArchives() = runBlocking(Dispatchers.IO) {
+        val first = plan(history(3))
+        val text = first.messages[1].content
+        val plan = first.copy(sentPassages = listOf(
+            ContextPassage("one", text), ContextPassage("two", text), ContextPassage("changed", text + " "),
+            ContextPassage("empty", ""), ContextPassage("different", "独立段落")))
+        open().use { repo ->
+            val start = create(repo)
+            repo.save(start.copy(turns = listOf(turn("v", plan))), start)
+            val dao = repo.store.dao
+            val part = dao.planParts("v").single()
+            val bytes = dao.blobSlice(part.content, 0, 256 * 1024)!!.bytes
+            val packed = Json.parseToJsonElement(InflaterInputStream(bytes.inputStream()).use {
+                it.readBytes().decodeToString()
+            }).jsonObject
+            val sent = packed.getValue("sent").jsonArray
+            assertEquals(listOf(1, 1, null, null, null), sent.map { it.jsonObject["index"]?.jsonPrimitive?.int })
+            assertTrue(sent.take(2).none { "text" in it.jsonObject })
+            assertEquals(plan.persisted(), repo.readPlan("v"))
+
+            // The 0.2.0 representation stored every sent passage literally.
+            val legacy = JsonObject(packed + ("sent" to Json.encodeToJsonElement(plan.sentPassages)))
+            val output = ByteArrayOutputStream()
+            DeflaterOutputStream(output).use { it.write(legacy.toString().encodeToByteArray()) }
+            val old = output.toByteArray()
+            val key = "reply:" + RoomConversationStore.sha256(old)
+            dao.put(BlobRow(key, old))
+            dao.put(part.copy(content = key))
+        }
+        open().use { repo -> assertEquals(plan.persisted(), repo.readPlan("v")) }
+    }
+
+    @Test fun idleSweepsSkipActiveStreamsAndRememberTheLastScanAcrossRestarts() = runBlocking(Dispatchers.IO) {
+        var timestamp = 100_000_000L
+        fun timed() = ConversationRepository(root, PromptCompiler(), now = { timestamp })
+        timed().use { repo ->
+            create(repo)
+            repo.collectUnusedBlobs(onlyIfDue = true)
+            repo.store.dao.put(BlobRow("orphan", byteArrayOf(1)))
+        }
+        timed().use { repo ->
+            val dao = repo.store.dao
+            assertEquals(0, repo.collectUnusedBlobs(onlyIfDue = true))
+            assertNotNull(dao.blobSlice("orphan", 0, 1))
+            timestamp += 3_600_000L
+            val start = create(repo)
+            val saved = repo.save(start.copy(turns = listOf(turn("v", plan(history(1))))), start)
+            repo.startStream("stream", saved, "v", StreamContext("stream", DemoConversationContent.preset.snapshot(),
+                "model", "2026-09-15T00:00:00Z", "UTC"))
+            assertEquals(0, repo.collectUnusedBlobs(onlyIfDue = true))
+            repo.save(saved, saved, finishStream = "stream")
+            assertTrue(repo.collectUnusedBlobs(onlyIfDue = true) > 0)
+            assertNull(dao.blobSlice("orphan", 0, 1))
+            dao.put(BlobRow("orphan", byteArrayOf(1)))
+            timestamp -= 1000
+            assertEquals(1, repo.collectUnusedBlobs(onlyIfDue = true))
+        }
+    }
 
     @Test fun latestCandidatesSurviveReopenAndBranchIndependently() = runBlocking(Dispatchers.IO) {
         val a = plan(history(3)).copy(runtimeState = ConversationRuntimeState(generationIndex = 7),

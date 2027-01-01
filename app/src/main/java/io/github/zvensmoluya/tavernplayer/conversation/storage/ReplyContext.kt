@@ -15,6 +15,14 @@ import java.util.zip.InflaterInputStream
 
 internal const val LATEST_CONTEXT_MARKER = "__latest_reply_v1__"
 
+// Text is always literal in 0.2.0. An index may only reference this immutable request,
+// never the corresponding chat row, which the player can subsequently edit or delete.
+@Serializable
+private data class SavedPassage(val title: String, val index: Int? = null, val text: String? = null) {
+    fun restore(messages: List<PreparedMessage>) =
+        ContextPassage(title, text ?: messages[requireNotNull(index)].content)
+}
+
 /** One compressed request per candidate of the most recent reply. No compiler trace on disk. */
 @OptIn(ExperimentalSerializationApi::class)
 internal object ReplyContext {
@@ -23,14 +31,20 @@ internal object ReplyContext {
 
     @Serializable private data class Details(
         val messages: List<PreparedMessage>,
-        val sent: List<ContextPassage>,
+        val sent: List<SavedPassage>,
         val notes: List<ContextPassage>,
         val structure: List<ContextPassage>,
         val tools: List<PresetToolDefinition>,
     )
 
     fun write(dao: ConversationDao, id: String, plan: GenerationPlan) {
-        val details = Details(plan.messages, plan.sentPassages, plan.contextNotes, plan.sentStructure, plan.tools)
+        val indices = if (plan.sentPassages.isEmpty()) emptyMap() else
+            plan.messages.indices.associateBy { plan.messages[it].content }
+        val sent = plan.sentPassages.map { passage ->
+            val index = indices[passage.text]
+            SavedPassage(passage.title, index, passage.text.takeIf { index == null })
+        }
+        val details = Details(plan.messages, sent, plan.contextNotes, plan.sentStructure, plan.tools)
         val output = ByteArrayOutputStream()
         val deflater = Deflater(Deflater.BEST_SPEED)
         try {
@@ -47,7 +61,7 @@ internal object ReplyContext {
     fun read(header: GenerationPlan, part: PlanPartRow, bytes: ByteArray): GenerationPlan {
         check("reply:" + RoomConversationStore.sha256(bytes) == part.content) { "上下文校验失败" }
         val details = InflaterInputStream(bytes.inputStream()).use { json.decodeFromStream<Details>(it) }
-        return header.copy(messages = details.messages, sentPassages = details.sent,
+        return header.copy(messages = details.messages, sentPassages = details.sent.map { it.restore(details.messages) },
             contextNotes = details.notes, sentStructure = details.structure, tools = details.tools)
     }
 }
@@ -60,13 +74,9 @@ internal object LegacyContextPages {
         val title: String, val message: Int? = null, val result: Int? = null, val text: String? = null,
     )
 
-    @Serializable private data class SavedPassage(val title: String, val index: Int? = null, val text: String? = null)
-
     fun read(base: GenerationPlan, parts: List<PlanPartRow>, bytes: (String) -> ByteArray): GenerationPlan {
         val messages = decode<PreparedMessage>(parts, "messages-v2", bytes) ?: base.messages
-        val sent = decode<SavedPassage>(parts, "sent-v2", bytes)?.map { passage ->
-            ContextPassage(passage.title, passage.text ?: messages[requireNotNull(passage.index)].content)
-        } ?: base.sentPassages
+        val sent = decode<SavedPassage>(parts, "sent-v2", bytes)?.map { it.restore(messages) } ?: base.sentPassages
         val structure = decode<SavedStructure>(parts, "structure-v2", bytes)?.map { item ->
             val content = item.text ?: requireNotNull(messages[requireNotNull(item.message)].injection)
                 .toolResults[requireNotNull(item.result)].content.toString()

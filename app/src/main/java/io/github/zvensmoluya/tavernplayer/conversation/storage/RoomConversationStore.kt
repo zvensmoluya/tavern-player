@@ -27,11 +27,11 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
         val result = block(); beforeCommit?.invoke(); result
     })
 
-    private inner class Codec {
+    private inner class Codec(private val prefix: String = "v1:") {
         val encoded = IdentityHashMap<Any, String>()
         fun text(value: String): String {
             val bytes = value.toByteArray(Charsets.UTF_8)
-            val id = "v1:" + sha256(bytes)
+            val id = prefix + sha256(bytes)
             dao.put(BlobRow(id, bytes))
             return id
         }
@@ -56,15 +56,67 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
         }
         return bytes
     }
-    private inline fun <reified T> value(id: String): T = json.decodeFromString(text(id))
     private fun obj(value: String): JsonObject = json.parseToJsonElement(value).jsonObject
 
     private inner class Reader {
         private val texts = HashMap<String, String>()
         private val runtimes = HashMap<String, ConversationRuntimeState>()
+        private val reasoning = HashMap<String, List<ReasoningBlock>>()
+        private val operations = HashMap<String, NativeOperationRecord>()
+        fun loadTexts(ids: Set<String>) = load(ids, texts) { it }
         fun text(id: String): String = texts.getOrPut(id) { this@RoomConversationStore.text(id) }
-        inline fun <reified T> value(id: String): T = json.decodeFromString(text(id))
+        inline fun <reified T> value(id: String): T = json.decodeFromString(texts[id] ?: this@RoomConversationStore.text(id))
         fun runtime(id: String): ConversationRuntimeState = runtimes.getOrPut(id) { value(id) }
+        fun reasoning(id: String) = reasoning.getValue(id)
+        fun operation(row: OperationRow) = operations.getValue(row.content)
+
+        fun prepare(rows: Collection<VariantRow>, plans: Collection<PlanRow>, actions: List<OperationRow>) {
+            loadTexts(buildSet {
+                for (row in rows) {
+                    add(row.source)
+                    add(row.canonical)
+                    row.confirmation?.let(::add)
+                }
+            })
+            load(buildSet {
+                for (row in rows) {
+                    row.before?.let(::add)
+                    row.projectionBefore?.let(::add)
+                    row.after?.let(::add)
+                    row.browserHead?.let(::add)
+                }
+                plans.forEach { add(it.runtime) }
+            }, runtimes) { json.decodeFromString(it) }
+            load(rows.mapTo(hashSetOf()) { it.reasoning }, reasoning) { json.decodeFromString(it) }
+            load(actions.mapTo(hashSetOf()) { it.content }, operations) { json.decodeFromString(it) }
+        }
+
+        // Measure BLOBs inside the same read transaction. Bound temporary bytes by payload,
+        // not just row count, and keep only the decoded objects used by the conversation.
+        private fun <T> load(ids: Set<String>, cache: MutableMap<String, T>, decode: (String) -> T) {
+            for (group in ids.asSequence().filterNot(cache::containsKey).chunked(READ_ID_LIMIT)) {
+                val sizes = dao.blobSizes(group)
+                check(sizes.size == group.size) { "对话内容引用缺失" }
+                val batch = ArrayList<String>()
+                var size = 0
+                fun flush() {
+                    if (batch.isEmpty()) return
+                    for (blob in dao.blobs(batch)) cache[blob.id] = decode(blob.bytes.decodeToString())
+                    batch.clear()
+                    size = 0
+                }
+                for ((id, length) in sizes) {
+                    if (length > BLOB_READ_BYTES) {
+                        cache[id] = decode(this@RoomConversationStore.text(id))
+                    } else {
+                        if (size + length > BLOB_READ_BYTES) flush()
+                        batch.add(id)
+                        size += length
+                    }
+                }
+                flush()
+            }
+        }
     }
 
     enum class PlanRead { FULL, HEADER, NONE }
@@ -79,9 +131,7 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
             retainedTurns(id) else null
         ConversationRecord(schemaVersion = metadata.getValue("schemaVersion").jsonPrimitive.int, id = head.id,
             character = reader.value(head.character), persona = reader.value(head.persona),
-            turns = dao.turns(id).map { row ->
-                readTurn(row, if (recent != null && row.id !in recent) PlanRead.HEADER else plans, reader)
-            }, runtimeState = reader.runtime(head.runtime),
+            turns = readTurns(dao.turns(id), reader, plans, recent), runtimeState = reader.runtime(head.runtime),
             createdAtEpochMillis = metadata.getValue("createdAtEpochMillis").jsonPrimitive.long,
             updatedAtEpochMillis = metadata.getValue("updatedAtEpochMillis").jsonPrimitive.long,
             draft = draft.text, draftGuidance = draft.guidance, draftSeq = draft.seq, commitRevision = head.revision,
@@ -96,35 +146,58 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
 
     fun page(id: String, before: Int = Int.MAX_VALUE, limit: Int = 50): List<ConversationTurn> = database.runInTransaction(Callable {
         require(limit in 1..200)
-        val reader = Reader()
-        dao.page(id, before, limit).asReversed().map { readTurn(it, PlanRead.NONE, reader) }
+        readTurns(dao.page(id, before, limit).asReversed(), Reader(), PlanRead.NONE)
     })
 
-    private fun readTurn(row: TurnRow, plans: PlanRead, reader: Reader): ConversationTurn {
-        val variants = dao.variants(row.id).map { readVariant(it, plans, reader) }
-        val selected = variants.indexOfFirst { it.id == row.selectedVariantId }
-        check(selected >= 0) { "消息的选中候选引用无效" }
-        return ConversationTurn(row.id, MessageRole.valueOf(row.role), variants, selected)
+    private fun readTurns(turns: List<TurnRow>, reader: Reader, plans: PlanRead,
+        recent: List<String>? = null): List<ConversationTurn> = buildList(turns.size) {
+        for (group in turns.asSequence().chunked(READ_ID_LIMIT)) {
+            val candidates = HashMap<String, MutableList<MessageVariant>>()
+            // One turn can itself contain many alternatives. Page the metadata by candidate
+            // count and use the ordered IDs, not the arbitrary order returned by SQL IN.
+            val ordered = dao.variantIds(group.map { it.id })
+            for (ids in ordered.asSequence().chunked(VARIANT_BATCH_SIZE)) {
+                val rows = dao.variantsById(ids).associateBy { it.id }
+                val headers = if (plans == PlanRead.NONE) emptyMap() else dao.plans(ids).associateBy { it.id }
+                val operations = dao.operations(ids)
+                reader.prepare(rows.values, headers.values, operations)
+                val byVariant = operations.groupBy { it.variantId }
+                for (id in ids) {
+                    val row = rows.getValue(id)
+                    val mode = if (recent != null && row.turnId !in recent) PlanRead.HEADER else plans
+                    val plan = headers[id]?.let { readPlan(it, reader, mode) }
+                    val actions = byVariant[id].orEmpty().map(reader::operation)
+                    candidates.getOrPut(row.turnId) { mutableListOf() }.add(readVariant(row, reader, plan, actions))
+                }
+            }
+            for (turn in group) {
+                val variants = candidates[turn.id].orEmpty()
+                val selected = variants.indexOfFirst { it.id == turn.selectedVariantId }
+                check(selected >= 0) { "消息的选中候选引用无效" }
+                add(ConversationTurn(turn.id, MessageRole.valueOf(turn.role), variants, selected))
+            }
+        }
     }
 
-    private fun readVariant(row: VariantRow, plans: PlanRead, reader: Reader): MessageVariant {
+    private fun readVariant(row: VariantRow, reader: Reader, plan: GenerationPlan?, actions: List<NativeOperationRecord>): MessageVariant {
         val message = JsonObject(obj(row.message) + mapOf("content" to JsonPrimitive(reader.text(row.canonical)),
             "sourceText" to JsonPrimitive(reader.text(row.source))))
         return json.decodeFromJsonElement<MessageVariant>(JsonObject(obj(row.metadata) + ("message" to message))).let { variant ->
-            variant.copy(message = variant.message.copy(reasoning = reader.value(row.reasoning),
+            variant.copy(message = variant.message.copy(reasoning = reader.reasoning(row.reasoning),
                 stateConfirmation = row.confirmation?.let(reader::text)),
                 runtimeStateBefore = row.before?.let(reader::runtime),
                 projectionRuntimeStateBefore = row.projectionBefore?.let(reader::runtime),
                 runtimeStateAfter = row.after?.let(reader::runtime),
-                browserHead = row.browserHead?.let { reader.value(it) },
-                nativeOperations = dao.operations(row.id).map { reader.value(it.content) },
-                generationPlan = if (plans == PlanRead.NONE) null else readPlan(row.id, reader, plans))
+                browserHead = row.browserHead?.let(reader::runtime),
+                nativeOperations = actions, generationPlan = plan)
         }
     }
 
-    fun readPlan(id: String): GenerationPlan? = database.runInTransaction(Callable { readPlan(id, Reader()) })
-    private fun readPlan(id: String, reader: Reader, plans: PlanRead = PlanRead.FULL): GenerationPlan? {
-        val row = dao.plan(id) ?: return null
+    fun readPlan(id: String): GenerationPlan? = database.runInTransaction(Callable {
+        dao.plan(id)?.let { readPlan(it, Reader(), PlanRead.FULL) }
+    })
+    private fun readPlan(row: PlanRow, reader: Reader, plans: PlanRead): GenerationPlan {
+        val id = row.id
         val header = header(row).copy(runtimeState = reader.runtime(row.runtime))
         if (header.summaryOnly) return header
         if (plans == PlanRead.HEADER) return header.copy(deferredPartsVariantId = id)
@@ -255,7 +328,7 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
         finishStream?.let { id ->
             val stream = requireNotNull(dao.stream(id)) { "生成进度不存在" }
             require(stream.conversationId == saved.id)
-            dao.deleteStream(id)
+            deleteStream(id)
         }
         saved
     }
@@ -318,30 +391,50 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
         dao.clearDetails(id)
     }
 
+    // Only identical payloads in this journal share a blob, so it is safe to release them at commit.
+    private fun streamCodec(id: String) = Codec("stream:$id:")
+
     fun startStream(id: String, conversationId: String, variantId: String, context: String) = transaction {
         val variant = requireNotNull(dao.variant(variantId))
         require(dao.turn(variant.turnId)?.conversationId == conversationId)
         require(dao.streams(conversationId).isEmpty())
         check(dao.stream(id) == null)
-        dao.put(StreamRow(id, conversationId, variantId, Codec().text(context)))
+        dao.put(StreamRow(id, conversationId, variantId, streamCodec(id).text(context)))
     }
-    fun appendStream(id: String, chunks: List<StreamChunk>, projectedThrough: Long, preview: MessageVariant?) = transaction {
+    fun appendStream(id: String, chunks: List<StreamChunk>, projectedThrough: Long) = transaction {
         val prior = requireNotNull(dao.stream(id))
-        val codec = Codec()
+        val codec = streamCodec(id)
         var seq = prior.persistedThrough
         chunks.forEach { chunk ->
             require(chunk.seq == seq + 1) { "生成原始事件序号不连续" }
             dao.put(ChunkRow(id, chunk.seq, chunk.kind, codec.text(chunk.payload))); seq = chunk.seq
         }
         require(projectedThrough in prior.projectedThrough..seq)
-        dao.put(prior.copy(persistedThrough = seq, projectedThrough = projectedThrough,
-            preview = preview?.let { codec.value(it.copy(generationPlan = null, nativeOperations = emptyList())) } ?: prior.preview))
+        if (seq != prior.persistedThrough || projectedThrough != prior.projectedThrough) {
+            dao.put(prior.copy(persistedThrough = seq, projectedThrough = projectedThrough))
+        }
     }
-    fun streamData(id: String): List<RecoveredStream> = dao.streams(id).map { row -> RecoveredStream(row,
-        text(row.context), dao.chunks(row.id).map { StreamChunk(it.seq, it.kind, text(it.content)) }, row.preview?.let { value<MessageVariant>(it) }) }
+    // Earlier journals may have a preview. Replay has always used the original ordered events.
+    fun streamData(id: String): List<RecoveredStream> = database.runInTransaction(Callable {
+        dao.streams(id).map { row ->
+            val chunks = dao.chunks(row.id)
+            val reader = Reader()
+            reader.loadTexts(chunks.mapTo(hashSetOf(row.context)) { it.content })
+            RecoveredStream(row, reader.text(row.context), chunks.map { StreamChunk(it.seq, it.kind, reader.text(it.content)) })
+        }
+    })
+
+    internal fun deleteStream(id: String) {
+        check(database.inTransaction())
+        dao.releaseStreamContent(id)
+        dao.deleteStream(id)
+    }
+
     override fun close() = database.close()
     companion object {
         private const val BLOB_READ_BYTES = 256 * 1024
+        private const val READ_ID_LIMIT = 512
+        private const val VARIANT_BATCH_SIZE = 64
         fun sha256(bytes: ByteArray): String = buildString(64) {
             val digits = "0123456789abcdef"
             for (byte in MessageDigest.getInstance("SHA-256").digest(bytes)) {
@@ -353,4 +446,4 @@ class RoomConversationStore(context: Context, filesDir: File, databaseOverride: 
 }
 
 data class StreamChunk(val seq: Long, val kind: String, val payload: String)
-data class RecoveredStream(val progress: StreamRow, val context: String, val chunks: List<StreamChunk>, val preview: MessageVariant?)
+data class RecoveredStream(val progress: StreamRow, val context: String, val chunks: List<StreamChunk>)

@@ -34,22 +34,7 @@ object BrowserConversation {
         put("scriptVariables", JsonObject(record.runtimeState.browserScriptVariables))
         put("mvu", record.runtimeState.mvuState?.data ?: JsonNull)
         putJsonArray("messages") {
-            record.turns.forEachIndexed { index, turn -> add(buildJsonObject {
-                val selected = turn.selected
-                put("message_id", index); put("turnId", turn.id); put("variantId", selected.id)
-                put("id", selected.message.id); put("role", turn.role.name.lowercase())
-                put("name", selected.message.authorName)
-                put("message", selected.message.content); put("sourceText", selected.message.sourceText)
-                if (selected.browserDisplayChanges.isNotEmpty()) putJsonObject("displayChanges") {
-                    selected.browserDisplayChanges.forEach { (source, replacement) -> put(source, replacement) }
-                }
-                put("is_hidden", selected.browserHidden); put("swipe_id", turn.selectedVariantIndex)
-                put("data", variables(selected)); put("extra", selected.browserExtra)
-                putJsonArray("swipes") { turn.variants.forEach { add(it.message.content) } }
-                putJsonArray("swipes_data") { turn.variants.forEach { add(variables(it)) } }
-                putJsonArray("swipes_info") { turn.variants.forEach { add(it.browserExtra) } }
-                put("status", selected.status.name)
-            }) }
+            record.turns.forEachIndexed { index, turn -> add(message(index, turn)) }
         }
         putJsonArray("worldbooks") {
             record.character.worldBooks.forEach { book ->
@@ -66,6 +51,23 @@ object BrowserConversation {
                 })
             }
         }
+    }
+
+    fun message(index: Int, turn: ConversationTurn): JsonObject = buildJsonObject {
+        val selected = turn.selected
+        put("message_id", index); put("turnId", turn.id); put("variantId", selected.id)
+        put("id", selected.message.id); put("role", turn.role.name.lowercase())
+        put("name", selected.message.authorName)
+        put("message", selected.message.content); put("sourceText", selected.message.sourceText)
+        if (selected.browserDisplayChanges.isNotEmpty()) putJsonObject("displayChanges") {
+            selected.browserDisplayChanges.forEach { (source, replacement) -> put(source, replacement) }
+        }
+        put("is_hidden", selected.browserHidden); put("swipe_id", turn.selectedVariantIndex)
+        put("data", variables(selected)); put("extra", selected.browserExtra)
+        putJsonArray("swipes") { turn.variants.forEach { add(it.message.content) } }
+        putJsonArray("swipes_data") { turn.variants.forEach { add(variables(it)) } }
+        putJsonArray("swipes_info") { turn.variants.forEach { add(it.browserExtra) } }
+        put("status", selected.status.name)
     }
 
     fun variables(variant: MessageVariant): JsonObject = if (variant.browserOwnVariables) variant.browserVariables

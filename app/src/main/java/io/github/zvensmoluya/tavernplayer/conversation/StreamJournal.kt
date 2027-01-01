@@ -18,7 +18,7 @@ internal fun MessageVariant.hasRetainedOutput(keepReasoning: Boolean): Boolean =
         (keepReasoning && message.reasoning.any { it.text.isNotBlank() })
 
 /** Ordered wire events and a latest projection have independent durable watermarks. */
-internal class StreamJournal(val id: String, val variantId: String) {
+internal class StreamJournal(val id: String) {
     val pending = ArrayList<StreamChunk>()
     var seq = 0L; private set
     var projectedThrough = 0L
@@ -54,9 +54,10 @@ private fun encodeStreamEvent(event: GenerationEvent): Pair<String, String> = wh
         event.value.cacheWriteTokens?.let { put("cacheWrite", it) }
         if (event.requests.isNotEmpty()) put("requests", Json.encodeToJsonElement(event.requests))
     }.toString()
+    // The plan stores the request. Recovery needs the event order, never another copy of the prompt.
     is GenerationEvent.RequestPrepared -> "request" to buildJsonObject {
         put("protocol", event.preview.protocol.name); put("model", event.preview.model)
-        put("systemInstruction", event.preview.systemInstruction?.let(::JsonPrimitive) ?: JsonNull)
+        put("messageCount", event.preview.messages.size)
         put("maxOutputTokens", event.preview.maxOutputTokens?.let(::JsonPrimitive) ?: JsonNull)
         put("store", event.preview.store); put("usesHostedState", event.preview.usesHostedState)
         put("assistantPrefillApplied", event.preview.assistantPrefillApplied)
@@ -64,13 +65,14 @@ private fun encodeStreamEvent(event: GenerationEvent): Pair<String, String> = wh
         putJsonArray("omittedPresetControls") { event.preview.omittedPresetControls.forEach { omission ->
             add(buildJsonObject { put("control", omission.control); put("reason", omission.reason) })
         } }
-        putJsonArray("messages") { event.preview.messages.forEach { m -> add(buildJsonObject {
-            put("role", m.role); put("content", m.content); put("hasThoughtSignature", m.hasThoughtSignature)
-        }) } }
     }.toString()
 }
 
 internal fun recoverConversation(record: ConversationRecord, streams: List<RecoveredStream>, compiler: PromptCompiler): ConversationRecord {
+    // A crash before the journal starts can leave a STREAMING placeholder even without a log.
+    if (streams.isEmpty() && record.turns.none { turn ->
+        turn.variants.any { it.status == PersistedMessageStatus.STREAMING }
+    }) return record
     val byVariant = streams.associateBy { it.progress.variantId }
     val head = record.turns.lastOrNull()?.selected
     var priorSelection: Int? = null

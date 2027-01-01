@@ -31,11 +31,12 @@ internal class BrowserProgramView(val original: JsonElement) {
 internal fun JsonObjectBuilder.putSnapshotChanges(previous: JsonObject, next: JsonObject) {
     val changes = linkedMapOf<String, JsonElement>()
     for ((key, value) in next) {
-        if (key == "messages" || value == previous[key]) continue
+        val prior = previous[key]
+        if (key == "messages" || value === prior || value == prior) continue
         // Only an active-only commit reuses the immutable items. Any content edit or missing
         // baseline sends the full library, even if several commits were coalesced.
         if (key == "presetLibrary" && value is JsonObject && value["items"] is JsonObject &&
-            value["items"] === (previous[key] as? JsonObject)?.get("items")
+            value["items"] === (prior as? JsonObject)?.get("items")
         ) {
             put("presetSelection", JsonObject(value - "items"))
         } else changes[key] = value
@@ -78,8 +79,7 @@ class BrowserSession(
     private data class OpeningCover(val file: File, val path: String = "/opening-cover/${UUID.randomUUID()}")
     @Volatile private var openingCover: OpeningCover? = null
     private var sentAvatars: JsonObject? = null
-    private var sentTurnGuidance: JsonObject? = null
-    private var sentSnapshot: JsonObject? = null
+    private var sentSnapshot: Snapshot? = null
     private var characterProgram = initial.browserSnapshot["program"]?.let(::BrowserProgramView)
     private var preparingProgram: JsonElement? = null
     private var preparedPresetId: JsonElement? = null
@@ -187,7 +187,7 @@ class BrowserSession(
     private fun preparePreset() {
         val raw = state.browserSnapshot["presetProgram"] ?: return
         val presetId = state.browserSnapshot["presetId"]
-        if (raw == preparingProgram && presetId == preparedPresetId) return
+        if ((raw === preparingProgram || raw == preparingProgram) && presetId == preparedPresetId) return
         preparingProgram = raw
         preparedPresetId = presetId
         prepareJob?.cancel()
@@ -206,60 +206,38 @@ class BrowserSession(
         }
     }
 
-    private fun snapshot(): JsonObject = buildJsonObject {
+    private class Snapshot(val fields: JsonObject, val messages: BrowserMessages) {
+        fun full() = JsonObject(fields + ("messages" to messages.all()))
+    }
+
+    private fun snapshot() = Snapshot(buildJsonObject {
         state.browserSnapshot.forEach { (key, value) ->
-            if (key != "program" && key != "presetProgram") put(key, value)
+            if (key != "messages" && key != "program" && key != "presetProgram") put(key, value)
         }
         characterProgram?.let { put("program", it.metadata) }
         put("presetProgram", preparedPreset.metadata)
         put("preparedPresetId", loadedPresetId ?: JsonNull)
         put("generation", state.browserGeneration)
         put("generating", state.running || state.browserGenerating)
-        val ui = state.messages.associateBy { it.message.id }
-        putJsonArray("messages") {
-            state.browserSnapshot["messages"]?.jsonArray?.forEach { raw ->
-                val message = raw.jsonObject
-                val display = ui[message["id"]?.jsonPrimitive?.content]
-                add(buildJsonObject {
-                    message.forEach { (key, value) -> put(key, value) }
-                    put("display", display?.displayContent ?: message["message"]?.jsonPrimitive?.content.orEmpty())
-                    display?.replyNotice?.let { put("replyNotice", it) }
-                    putJsonArray("reasoning") { display?.displayReasoning?.forEach { add(it) } }
-                })
-            }
-        }
-    }
+    }, BrowserMessages(state))
+
     private fun sendSnapshot() {
         if (!ready || released) return
         lastSend = android.os.SystemClock.uptimeMillis()
         val next = snapshot()
         val previous = sentSnapshot
-        sentSnapshot = next
         send(buildJsonObject {
             put("type", if (previous == null) "snapshot" else "delta"); put("epoch", epoch)
-            if (previous == null) put("snapshot", next) else {
-                putSnapshotChanges(previous, next)
-                val before = previous["messages"]!!.jsonArray.associateBy { it.jsonObject["turnId"] }
-                val messages = next["messages"]!!.jsonArray
-                put("messages", JsonArray(messages.filter { before[it.jsonObject["turnId"]] != it }))
-                val order = messages.map { it.jsonObject.getValue("turnId") }
-                if (order != previous["messages"]!!.jsonArray.map { it.jsonObject.getValue("turnId") }) {
-                    put("order", JsonArray(order))
-                }
+            if (previous == null) {
+                put("snapshot", next.full())
+                put("turnGuidance", next.messages.guidance())
+            } else {
+                putSnapshotChanges(previous.fields, next.fields)
+                next.messages.putDelta(this, previous.messages)
             }
             if (sentAvatars != avatars || previous == null) {
                 put("avatars", avatars)
                 sentAvatars = avatars
-            }
-            // snapshot() 也会发给作者程序。本轮提示只随可信消息外壳的展示数据传递。
-            val guidance = buildJsonObject {
-                for (item in state.messages) if (item.message.role == MessageRole.USER && item.turnGuidance.isNotBlank()) {
-                    put(item.message.id, item.turnGuidance)
-                }
-            }
-            if (sentTurnGuidance != guidance || previous == null) {
-                put("turnGuidance", guidance)
-                sentTurnGuidance = guidance
             }
             putJsonObject("flags") {
                 put("busy", state.busy || state.anotherGenerating); put("running", state.running); put("browserGenerating", state.browserGenerating)
@@ -284,6 +262,7 @@ class BrowserSession(
                 put("variantNavigationAvailable", state.variantNavigationAvailable); put("notice", state.message)
             }
         })
+        sentSnapshot = next
     }
     private fun send(packet: JsonObject) {
         if (!released) webView.evaluateJavascript("window.Player && window.Player.receive(JSON.parse(${JsonPrimitive(packet.toString())}))", null)
@@ -381,7 +360,7 @@ class BrowserSession(
         val actor = BrowserActor(token, message?.get("turnId")?.jsonPrimitive?.content, message?.get("variantId")?.jsonPrimitive?.content, sourceId)
         val html = source?.get("content")?.jsonPrimitive?.content ?: args["html"]?.jsonPrimitive?.content ?: error("缺少网页内容")
         require(html.length <= 2 * 1024 * 1024) { "网页超过 2 MiB" }
-        frames[token] = Frame(actor, html, kind!!, if (kind == "session") snapshot() else null,
+        frames[token] = Frame(actor, html, kind!!, if (kind == "session") snapshot().full() else null,
             args["viewportHeight"]?.jsonPrimitive?.intOrNull?.coerceIn(100, 5000) ?: 800, loadedPresetId, source?.get("sha256"))
         return buildJsonObject { put("token", token); put("url", "$authorOrigin/frame/$token") }
     }

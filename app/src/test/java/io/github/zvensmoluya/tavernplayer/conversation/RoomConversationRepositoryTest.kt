@@ -1,6 +1,11 @@
 package io.github.zvensmoluya.tavernplayer.conversation
 
+import io.github.zvensmoluya.modelgateway.ModelProtocol
+import io.github.zvensmoluya.tavernplayer.conversation.storage.BlobRow
+import io.github.zvensmoluya.tavernplayer.conversation.storage.ChunkRow
+import io.github.zvensmoluya.tavernplayer.conversation.storage.RoomConversationStore
 import io.github.zvensmoluya.tavernplayer.conversation.storage.StreamChunk
+import io.github.zvensmoluya.tavernplayer.conversation.storage.StreamRow
 import io.github.zvensmoluya.tavernplayer.content.WorldBookDefinition
 import io.github.zvensmoluya.tavernplayer.content.WorldBookEntryDefinition
 import io.github.zvensmoluya.tavernplayer.content.PresetToolDefinition
@@ -365,18 +370,109 @@ class RoomConversationRepositoryTest {
                 variants = listOf(turn.selected.copy(status = PersistedMessageStatus.STREAMING)), selectedVariantIndex = 0)))
             val variant = streaming.turns.last().selected
             repository.startStream("g", streaming, variant.id, context("g"))
-            repository.appendStream("g", listOf(StreamChunk(1, "text", "Partial")), 0, null)
+            repository.appendStream("g", listOf(StreamChunk(1, "text", "Partial")), 0)
+            val contextId = repository.store.dao.stream("g")!!.context
+            val textId = repository.store.dao.chunks("g").single().content
             val terminal = streaming.copy(turns = streaming.turns.dropLast(1) + streaming.turns.last().copy(
                 variants = listOf(variant.copy(status = PersistedMessageStatus.COMPLETE, message = variant.message.copy(content = "Partial")))))
             repository.store.beforeCommit = { throw IOException("disk full") }
             try { repository.save(terminal, streaming, finishStream = "g"); fail("Commit succeeded") } catch (_: IOException) { }
             assertEquals(streaming, repository.get(streaming.id))
-            assertEquals(1, repository.store.dao.chunks("g").size)
+            assertEquals("Partial", repository.store.streamData(streaming.id).single().chunks.single().payload)
             repository.store.beforeCommit = null
             val saved = repository.save(terminal, streaming, finishStream = "g")
             assertEquals(PersistedMessageStatus.COMPLETE, saved.turns.last().selected.status)
             assertNull(repository.store.dao.stream("g"))
             assertTrue(repository.store.dao.chunks("g").isEmpty())
+            assertNull(repository.store.dao.blobSlice(contextId, 0, 1))
+            assertNull(repository.store.dao.blobSlice(textId, 0, 1))
+            assertEquals(saved, repository.get(saved.id))
+        }
+    }
+
+    @Test fun `journal stores only incremental reply payloads and releases its own blobs on recovery`() = runBlocking {
+        val root = folder.newFolder()
+        val parts = List(120) { i -> ('一'.code + i).toChar().toString().repeat(100) }
+        val (a, b) = ConversationRepository(root, compiler).use { repo ->
+            suspend fun start(id: String): String {
+                val initial = create(repo)
+                val turn = initial.turns.single()
+                val pending = turn.selected.copy(status = PersistedMessageStatus.STREAMING)
+                val saved = repo.save(initial.copy(turns = listOf(turn.copy(variants = listOf(pending)))), initial)
+                repo.startStream(id, saved, pending.id, context(id))
+                return saved.id
+            }
+            val first = start("a")
+            val second = start("b")
+            val journal = StreamJournal("a")
+            journal.receive(GenerationEvent.RequestPrepared(ProviderRequestPreview(
+                protocol = ModelProtocol.OPENAI_CHAT_COMPLETIONS, model = "demo", systemInstruction = "private system",
+                messages = listOf(ProviderPreviewMessage("user", "private history".repeat(10_000))),
+                maxOutputTokens = 2048, store = false, usesHostedState = false, assistantPrefillApplied = false)))
+            val request = journal.pending.single()
+            assertEquals("request", request.kind)
+            assertFalse(request.payload.contains("private"))
+            assertTrue(request.payload.length < 1024)
+            repo.appendStream("a", journal.pending, 0)
+            repo.appendStream("b", listOf(StreamChunk(1, "text", parts.first())), 1)
+            val db = repo.store.database.openHelper.writableDatabase
+            fun payloadSize() = db.query("SELECT SUM(length(bytes)) FROM content_blob").use {
+                assertTrue(it.moveToFirst())
+                it.getLong(0)
+            }
+            val before = payloadSize()
+            parts.forEachIndexed { index, part ->
+                val seq = index + 2L
+                repo.appendStream("a", listOf(StreamChunk(seq, "text", part)), seq - 1)
+            }
+            assertEquals(parts.sumOf { it.encodeToByteArray().size.toLong() }, payloadSize() - before)
+            val progress = repo.store.dao.stream("a")!!
+            assertNull(progress.preview)
+            assertEquals(121L, progress.persistedThrough)
+            assertEquals(120L, progress.projectedThrough)
+            repo.appendStream("a", emptyList(), 121)
+            assertEquals(121L, repo.store.dao.stream("a")!!.projectedThrough)
+            first to second
+        }
+        ConversationRepository(root, compiler).use { repo ->
+            val dao = repo.store.dao
+            val keys = dao.chunks("a").map { it.content } + dao.stream("a")!!.context
+            val recovered = repo.open(a)!!
+            assertEquals(parts.joinToString(""), recovered.turns.single().selected.message.sourceText)
+            assertEquals(PersistedMessageStatus.INTERRUPTED, recovered.turns.single().selected.status)
+            assertTrue(keys.all { dao.blobSlice(it, 0, 1) == null })
+            assertEquals(parts.first(), repo.open(b)!!.turns.single().selected.message.sourceText)
+            assertEquals(recovered, repo.open(a))
+            assertSame(recovered, recoverConversation(recovered, emptyList(), compiler))
+        }
+    }
+
+    @Test fun `legacy journal ignores stale preview and preserves blobs shared with saved messages`() = runBlocking {
+        val root = folder.newFolder()
+        val record = ConversationRepository(root, compiler).use { repo ->
+            val initial = create(repo)
+            val turn = initial.turns.single()
+            val variant = turn.selected.copy(status = PersistedMessageStatus.STREAMING)
+            val streaming = repo.save(initial.copy(turns = listOf(turn.copy(variants = listOf(variant)))), initial)
+            val dao = repo.store.dao
+            fun legacy(text: String): String {
+                val bytes = text.encodeToByteArray()
+                val key = "v1:" + RoomConversationStore.sha256(bytes)
+                dao.put(BlobRow(key, bytes))
+                return key
+            }
+            dao.put(StreamRow("old", streaming.id, variant.id, legacy(Json.encodeToString(context("old"))),
+                persistedThrough = 2, projectedThrough = 1, preview = legacy("invalid legacy preview")))
+            dao.put(ChunkRow("old", 1, "request", legacy("""{"systemInstruction":"old","messages":[]}""")))
+            dao.put(ChunkRow("old", 2, "text", dao.variant(variant.id)!!.source))
+            streaming
+        }
+        ConversationRepository(root, compiler).use { repo ->
+            val recovered = repo.open(record.id)!!
+            assertEquals(record.turns.single().selected.message.sourceText, recovered.turns.single().selected.message.sourceText)
+            assertNull(repo.store.dao.stream("old"))
+            repo.collectUnusedBlobs()
+            assertEquals(recovered, repo.open(record.id))
         }
     }
 
@@ -387,14 +483,14 @@ class RoomConversationRepositoryTest {
             val streaming = repository.save(initial.copy(turns = initial.turns.map { turn -> turn.copy(
                 variants = turn.variants.map { it.copy(status = PersistedMessageStatus.STREAMING) }) }))
             repository.startStream("g", streaming, streaming.turns.last().selected.id, context("g"))
-            val journal = StreamJournal("g", streaming.turns.last().selected.id)
+            val journal = StreamJournal("g")
             journal.receive(GenerationEvent.TextDelta("transformed prefix"))
             journal.receive(GenerationEvent.ReasoningDelta("Private thought"))
             journal.receive(GenerationEvent.ReasoningSignature("opaque"))
             journal.receive(GenerationEvent.TextDelta("Recovered", replace = true))
             journal.receive(GenerationEvent.TextDelta(" text"))
             repository.appendStream("g", journal.pending + listOf(
-                StreamChunk(6, "finish", "\"stop\""), StreamChunk(7, "usage", "{\"input\":12,\"output\":3}")), 0, null)
+                StreamChunk(6, "finish", "\"stop\""), StreamChunk(7, "usage", "{\"input\":12,\"output\":3}")), 0)
             streaming.id
         }
         ConversationRepository(root, compiler).use { repository ->
@@ -420,8 +516,8 @@ class RoomConversationRepositoryTest {
             val saved = repo.save(initial.copy(diceToolEnabled = true, turns = initial.turns.map { turn ->
                 turn.copy(variants = turn.variants.map { it.copy(status = PersistedMessageStatus.STREAMING, generationPlan = plan) })
             }), initial)
-            val journal = StreamJournal("gen", saved.turns.last().selected.id)
-            repo.startStream("gen", saved, journal.variantId, context("gen"))
+            val journal = StreamJournal("gen")
+            repo.startStream("gen", saved, saved.turns.last().selected.id, context("gen"))
             journal.receive(GenerationEvent.TextDelta("before"))
             journal.receive(GenerationEvent.ReasoningSignature("only for this roll"))
             val usage = GenerationUsage(100, 5, 105, cachedTokens = 20, cacheWriteTokens = 10)
@@ -429,7 +525,7 @@ class RoomConversationRepositoryTest {
             journal.endToolStep()
             val next = GenerationUsage(200, 4, 204, cacheWriteTokens = 0)
             journal.receive(GenerationEvent.Usage(GenerationUsage(300, 9, 309, cacheWriteTokens = 10), listOf(usage, next)))
-            repo.appendStream("gen", journal.pending, 0, null)
+            repo.appendStream("gen", journal.pending, 0)
             saved.id
         }
         ConversationRepository(root, compiler).use { repo ->
@@ -462,7 +558,7 @@ class RoomConversationRepositoryTest {
             val streaming = repository.save(initial.copy(turns = initial.turns.dropLast(1) +
                 turn.copy(variants = listOf(variant), selectedVariantIndex = 0)))
             repository.startStream("g", streaming, variant.id, context)
-            repository.appendStream("g", listOf(StreamChunk(1, "text", "尚未结束的回复")), 0, null)
+            repository.appendStream("g", listOf(StreamChunk(1, "text", "尚未结束的回复")), 0)
             streaming.id
         }
         ConversationRepository(root, compiler).use { repository ->
@@ -484,7 +580,7 @@ class RoomConversationRepositoryTest {
             val other = create(repository)
             try { repository.save(other.copy(turns = original.turns)); fail("Foreign identities") } catch (_: IllegalArgumentException) { }
             repository.startStream("g", next, next.turns.last().selected.id, context("g"))
-            try { repository.appendStream("g", listOf(StreamChunk(2, "text", "gap")), 0, null); fail("Gap accepted") }
+            try { repository.appendStream("g", listOf(StreamChunk(2, "text", "gap")), 0); fail("Gap accepted") }
             catch (_: IllegalArgumentException) { }
             assertTrue(repository.store.dao.chunks("g").isEmpty())
             assertEquals(0L, repository.store.dao.stream("g")!!.persistedThrough)
@@ -515,7 +611,7 @@ class RoomConversationRepositoryTest {
                     repository.startStream("g", streaming, pending.id,
                         context("g").copy(priorSelection = if (mode == "swipe") 0 else null))
                     if (mode == "fragment") repository.appendStream("g",
-                        listOf(StreamChunk(1, "text", "kept {{incvar::output}}")), 0, null)
+                        listOf(StreamChunk(1, "text", "kept {{incvar::output}}")), 0)
                 }
                 streaming.id
             }
